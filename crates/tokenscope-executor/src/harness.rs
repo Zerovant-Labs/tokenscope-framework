@@ -159,9 +159,26 @@ impl Harness {
         mollusk_svm_programs_token::associated_token::add_program(&mut self.ctx.mollusk);
     }
 
+    /// Register the bundled legacy SPL Token program (mainnet ELF) at its canonical address, for
+    /// target programs whose IDL pins legacy SPL Token alongside or instead of Token-2022.
+    pub fn load_spl_token_program(&mut self) {
+        mollusk_svm_programs_token::token::add_program(&mut self.ctx.mollusk);
+    }
+
+    /// Register the bundled SPL Memo programs (v2 and v1) at their canonical addresses.
+    pub fn load_memo_programs(&mut self) {
+        mollusk_svm_programs_memo::memo::add_program(&mut self.ctx.mollusk);
+        mollusk_svm_programs_memo::memo_v1::add_program(&mut self.ctx.mollusk);
+    }
+
     /// Canonical address of the SPL Associated Token Account program.
     pub fn associated_token_program_id() -> Pubkey {
         mollusk_svm_programs_token::associated_token::ID
+    }
+
+    /// Canonical address of the legacy SPL Token program.
+    pub fn spl_token_program_id() -> Pubkey {
+        mollusk_svm_programs_token::token::ID
     }
 
     /// Associated Token-2022 account address for `owner` and `mint`.
