@@ -11,6 +11,10 @@ publish.workspace = true
 log = "0.4"
 mollusk-svm = "=0.16.2"
 mollusk-svm-programs-token-2022 = { version = "=0.16.2", features = ["extensions"] }
+# Bundled SPL Token & Associated Token Account program ELFs (generic SBF targets).
+mollusk-svm-programs-token = { version = "=0.16.2", default-features = false, features = ["associated-token", "token"] }
+# SPL Memo, loaded for generic SBF targets that require memos.
+mollusk-svm-programs-memo = "=0.16.2"
 solana-account = "4.3"
 solana-instruction = "3.2"
 solana-program-pack = "3.1"
@@ -22,8 +26,6 @@ sha2.workspace = true
 thiserror.workspace = true
 tokenscope-model = { path = "../tokenscope-model" }
 
-[dev-dependencies]
-mollusk-svm-programs-memo = "=0.16.2"
 
 [lints]
 workspace = true
