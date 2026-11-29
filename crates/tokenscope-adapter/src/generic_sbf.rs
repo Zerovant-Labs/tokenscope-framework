@@ -42,6 +42,9 @@ pub struct ExtraProgramSpec {
 pub struct MintSetupSpec {
     /// Logical mint label referenced by token accounts.
     pub label: String,
+    /// Optional address derivation seed label (defaults to `label` when `None`).
+    #[serde(default)]
+    pub seed_label: Option<String>,
     /// Token decimals.
     #[serde(default = "default_decimals")]
     pub decimals: u8,
@@ -57,6 +60,9 @@ pub struct MintSetupSpec {
     /// Enable the `DefaultAccountState` Token-2022 mint extension.
     #[serde(default)]
     pub default_frozen: Option<bool>,
+    /// Whether the harness payer is set as the mint's freeze authority (`None` keeps freeze authority only if `default_frozen` is set).
+    #[serde(default)]
+    pub freeze_authority: Option<bool>,
     /// Optional label or pubkey of a `PermanentDelegate` extension.
     #[serde(default)]
     pub permanent_delegate: Option<String>,
@@ -114,6 +120,9 @@ fn default_field_kind() -> String {
 pub struct AccountSetupSpec {
     /// Logical label (also used in call account lists).
     pub label: String,
+    /// Optional explicit Base58 pubkey (deterministically derived if omitted).
+    #[serde(default)]
+    pub pubkey: Option<String>,
     /// Economic role (`attacker`, `user`, `depositor`, `vault`, `protocol`, `admin`, `fee_recipient`).
     #[serde(default = "default_role")]
     pub role: String,
@@ -419,11 +428,14 @@ impl GenericSbfSession {
         })?;
         h.load_program(&target_program_id, &elf);
         h.load_associated_token_program();
+        h.load_spl_token_program();
+        h.load_memo_programs();
 
         let mut programs: HashMap<String, Pubkey> = HashMap::new();
         programs.insert("target".to_string(), target_program_id);
         programs.insert(config.target_id.clone(), target_program_id);
         programs.insert("token2022".to_string(), spl_token_2022_interface::id());
+        programs.insert("token_legacy".to_string(), Harness::spl_token_program_id());
         programs.insert("system".to_string(), solana_system_interface::program::ID);
         programs.insert(
             "associated_token".to_string(),
@@ -482,7 +494,12 @@ impl GenericSbfSession {
                     program_id: hook_pid,
                 });
             }
-            let mint_pk = h.create_mint_ext(&ms.label, &MintPlan::new(ms.decimals, exts))?;
+            let mut plan = MintPlan::new(ms.decimals, exts);
+            plan.freeze_authority = ms
+                .freeze_authority
+                .unwrap_or_else(|| ms.default_frozen.is_some());
+            let seed = ms.seed_label.as_deref().unwrap_or(&ms.label);
+            let mint_pk = h.create_mint_ext(seed, &plan)?;
             accounts.insert(ms.label.clone(), mint_pk);
             mint_specs.insert(ms.label.clone(), ms.clone());
         }
@@ -592,6 +609,7 @@ impl GenericSbfSession {
                             .get(lbl)
                             .copied()
                             .or_else(|| accounts.get(lbl).copied())
+                            .or_else(|| Pubkey::from_str(lbl).ok())
                             .ok_or_else(|| ExecError::Setup {
                                 step: "program-owned-owner".into(),
                                 detail: format!("unknown owner `{lbl}` for `{}`", acct.label),
@@ -606,16 +624,25 @@ impl GenericSbfSession {
                     if buf.len() < space {
                         buf.resize(space, 0);
                     }
-                    let pk = derive_address(&format!("account/{}", acct.label));
+                    let pk = parse_or_derive(
+                        acct.pubkey.as_deref(),
+                        &format!("account/{}", acct.label),
+                    )?;
                     h.set_account(&pk, &owner_pk, &buf, acct.lamports, false);
                     pk
                 }
                 _ => {
                     // System account (wallets, signers, attackers, depositor EOA)
-                    let pk = accounts
-                        .get(&acct.label)
-                        .copied()
-                        .unwrap_or_else(|| derive_address(&format!("account/{}", acct.label)));
+                    let pk = if let Some(explicit) =
+                        acct.pubkey.as_deref().filter(|s| !s.trim().is_empty())
+                    {
+                        parse_or_derive(Some(explicit), &acct.label)?
+                    } else {
+                        accounts
+                            .get(&acct.label)
+                            .copied()
+                            .unwrap_or_else(|| derive_address(&format!("account/{}", acct.label)))
+                    };
                     let mut buf = match acct.data_hex.as_deref() {
                         Some(hx) => decode_hex(hx)?,
                         None => Vec::new(),

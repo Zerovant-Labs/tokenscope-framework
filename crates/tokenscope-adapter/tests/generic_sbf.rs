@@ -17,17 +17,20 @@ fn build_escrow_generic_config(elf_name: &str) -> GenericSbfConfig {
         extra_programs: vec![],
         mints: vec![MintSetupSpec {
             label: "mint".into(),
+            seed_label: None,
             decimals: 6,
             transfer_fee_bp: Some(200),
             maximum_fee: Some(u64::MAX),
             pausable: false,
             default_frozen: None,
+            freeze_authority: None,
             permanent_delegate: None,
             hook_program_label: None,
         }],
         accounts: vec![
             AccountSetupSpec {
                 label: "depositor".into(),
+                pubkey: None,
                 role: "depositor".into(),
                 kind: "system".into(),
                 mint: None,
@@ -44,6 +47,7 @@ fn build_escrow_generic_config(elf_name: &str) -> GenericSbfConfig {
             },
             AccountSetupSpec {
                 label: "escrow_state".into(),
+                pubkey: None,
                 role: "protocol".into(),
                 kind: "program_owned".into(),
                 mint: None,
@@ -65,6 +69,7 @@ fn build_escrow_generic_config(elf_name: &str) -> GenericSbfConfig {
             },
             AccountSetupSpec {
                 label: "escrow_authority".into(),
+                pubkey: None,
                 role: "protocol".into(),
                 kind: "pda".into(),
                 mint: None,
@@ -88,6 +93,7 @@ fn build_escrow_generic_config(elf_name: &str) -> GenericSbfConfig {
             },
             AccountSetupSpec {
                 label: "vault".into(),
+                pubkey: None,
                 role: "vault".into(),
                 kind: "token".into(),
                 mint: Some("mint".into()),
@@ -104,6 +110,7 @@ fn build_escrow_generic_config(elf_name: &str) -> GenericSbfConfig {
             },
             AccountSetupSpec {
                 label: "depositor_source".into(),
+                pubkey: None,
                 role: "depositor".into(),
                 kind: "token".into(),
                 mint: Some("mint".into()),
@@ -370,4 +377,19 @@ fn generic_checks_report_reverted_steps_and_render_sarif() {
         result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
         "programs/demo-escrow/src/lib.rs"
     );
+}
+
+#[test]
+fn generic_sbf_explicit_program_owned_pubkey_is_preserved() {
+    let mut cfg = build_escrow_generic_config("demo_escrow_corrected.so");
+    let explicit_state = "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM";
+    cfg.accounts[1].pubkey = Some(explicit_state.to_string());
+    let sess = tokenscope_adapter::GenericSbfSession::deploy(cfg).expect("deploy with pubkey");
+    let resolved = sess.resolved_accounts();
+    assert_eq!(
+        resolved.get("escrow_state").map(String::as_str),
+        Some(explicit_state)
+    );
+    let ins = sess.inspect_label("escrow_state").expect("inspect state");
+    assert_eq!(ins.data.len(), 105);
 }
