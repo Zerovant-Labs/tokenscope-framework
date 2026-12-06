@@ -41,8 +41,14 @@ used only as an independent cross-check in tests; invariants use decoded account
 * **TransferCheckedWithFee:** validates expected fee against calculated fee; mismatches return custom
   error 0x20 (32 decimal, `FeeMismatch`).
 * **Harvest and withdrawal:** `HarvestWithheldTokensToMint` aggregates withheld fees from accounts to the
-  mint; `WithdrawWithheldTokensFromMint` and `WithdrawWithheldTokensFromAccounts` extract fees to a
-  destination account with fee-authority validation. Other signers fail with `OwnerMismatch` (4).
+  mint (permissionless, including after authority renunciation); `WithdrawWithheldTokensFromMint` and
+  `WithdrawWithheldTokensFromAccounts` extract fees to a destination account with fee-authority
+  validation. Other signers fail with `OwnerMismatch` (4).
+* **Fee authority & bounds:** unauthorized `SetTransferFee` fails with `OwnerMismatch` (4) and
+  `transfer_fee_basis_points > 10_000` fails on-chain with `TransferFeeExceedsMaximum` (30), leaving active
+  and scheduled epochs unchanged. `SetAuthority` rotation (including to a multisig) and renunciation to
+  `None` are verified for `TransferFeeConfig` and `WithheldWithdraw`; renounced authorities fail with
+  `NoAuthorityExists` (29).
 
 ## Freeze and thaw
 
@@ -98,20 +104,29 @@ The docs state that a hook is not optional at the account level; observed on the
 
 * Enabling needs the `CpiGuard` account extension (the harness reallocates); only the owner can
   enable or disable (others get `OwnerMismatch`). The flag is decoded from the account.
-* Direct (top-level) operations are unaffected: an owner-signed transfer and an approve still work.
+* Direct (top-level) transfers and approvals are unaffected, except changing `AccountOwner` via
+  `SetAuthority`, which is blocked even at top level while CPI Guard is enabled
+  (`CpiGuardOwnerChangeBlocked`, 47) and restored once disabled.
 * **CPI path:** exercised both through the escrow and through the dedicated CPI forwarder program
   (`programs/demo-forwarder` using Pinocchio `invoke_with_slice`):
   * Owner-signed transfer via CPI fails with `CpiGuardTransferBlocked` (42), logged "CPI Guard is enabled,
     and a program attempted to transfer user funds via CPI without using a delegate".
-  * Burn via CPI fails with `CpiGuardBurnBlocked` (43).
-  * Approve via CPI fails with `CpiGuardApproveBlocked` (45).
-  * Close account directing lamports to a third party via CPI fails with `CpiGuardCloseAccountBlocked` (44).
-  * Set authority via CPI fails with `CpiGuardSetAuthorityBlocked` (46).
-  * Disabling CPI Guard from within CPI fails with `CpiGuardSettingsLocked` (41), logged "CPI Guard status
-    cannot be changed in CPI".
-  * **Delegate transfers via CPI are allowed:** when an owner approves a delegate at top level, that
-    delegate can execute transfers via CPI under CPI Guard; the transfer succeeds and decrements the
-    allowance.
+  * Burn via CPI fails with `CpiGuardBurnBlocked` (43), leaving balances and mint supply unchanged.
+  * `Approve` and `ApproveChecked` via CPI fail with `CpiGuardApproveBlocked` (45).
+  * `CloseAccount` via CPI directing lamports to a third party fails with `CpiGuardCloseAccountBlocked`
+    (44), while closing via CPI with lamports returned to the account owner succeeds.
+  * `SetAuthority` via CPI fails when adding or replacing authorities (`CpiGuardSetAuthorityBlocked`,
+    46), while clearing an existing `CloseAccount` authority to `None` succeeds.
+  * Both enabling and disabling CPI Guard from within CPI fail with `CpiGuardSettingsLocked` (41), logged
+    "CPI Guard status cannot be changed in CPI".
+  * **Delegate transfers and burns via CPI are allowed:** when an owner approves a delegate at top level,
+    that delegate can execute both `transfer_checked` and `burn_checked` via CPI under CPI Guard,
+    decrementing `delegated_amount`; attempts exceeding the remaining allowance fail (`InsufficientFunds`,
+    1) with no state mutation.
+  * **Forwarder privilege and rollback bounds:** `demo-forwarder` rejects 0 accounts
+    (`NotEnoughAccountKeys`) and >32 forwarded accounts (`InvalidArgument`), forwards exact `is_signer` /
+    `is_writable` privileges without `invoke_signed`, and multi-instruction transactions roll back earlier
+    delegate CPI transfers atomically when a subsequent CPI call is blocked by CPI Guard.
   * Disabling CPI Guard at top level restores ordinary CPI transfer operations for the owner.
 
 ## Multisig authorities
@@ -124,10 +139,13 @@ The docs state that a hook is not optional at the account level; observed on the
 * **Client builder vs on-chain runtime divergence:**
   * Client instruction builder (`initialize_multisig2`) rejects $m=0$ and $m > n$ client-side.
   * Direct on-chain instructions: the runtime rejects $m=0$ (`InvalidNumberOfRequiredSigners`, 8) and
-    $n=12$ (`InvalidNumberOfProvidedSigners`, 7).
+    $n=0$ or $n=12$ (`InvalidNumberOfProvidedSigners`, 7).
   * **Critical finding:** the runtime on-chain accepts $m > n$ (e.g. $m=3, n=2$), creating an
     unspendable multisig that permanently locks all tokens controlled by it, because the required
     signer threshold cannot be met by the member keys.
+* **Extension governance:** a $2$-of-$3$ multisig rotated via `SetAuthority` governs both
+  `TransferFeeConfig` (`SetTransferFee`) and `WithheldWithdraw` (`WithdrawWithheldTokensFromMint`);
+  insufficient ($1$-of-$3$) and duplicate signers fail while $2$ distinct signers succeed.
 
 ## Required transfer memos (MemoTransfer)
 
@@ -136,20 +154,31 @@ The docs state that a hook is not optional at the account level; observed on the
 * Real multi-instruction atomic transactions executed via `Harness::execute_transaction_logged`:
   `[memo_ix, transfer_ix]` succeeds.
 * **Finding:** an empty memo (`""` or 0 bytes) completely satisfies the memo requirement.
-* **Instruction ordering is strict:** placing the memo after the transfer fails with `0x24`.
+* **Instruction ordering & stack height are strict:** placing the memo after the transfer or separating
+  it by another instruction fails with `0x24` (`NoMemo`, 36). Observed on the runtime: `MemoTransfer`
+  checks sibling instructions at the *same* call-stack height (`sol_get_processed_sibling_instruction`),
+  so a top-level memo (height 1) does not satisfy a CPI transfer (height 2) into a memo-required account
+  unless the calling program invokes SPL Memo via CPI.
 * **Atomic transaction rollback:** when a multi-instruction transaction fails on a later instruction,
-  earlier state changes (such as the successful transfer) roll back completely.
-* Disabling `MemoTransfer` restores plain transfers without memos.
+  earlier state changes (such as the successful transfer or account reallocation) roll back completely.
+* Disabling `MemoTransfer` restores plain transfers without memos; SPL Memo v1 and v2 are both verified
+  via `Harness::load_memo_programs`.
 
 ## Pointer extensions (MetadataPointer, GroupPointer, GroupMemberPointer)
 
 * Mint pointer extensions store an update authority and a target account address on the mint.
   Scope boundary: pointer extensions store pointers and update authorities; they do not require or
   manipulate TokenMetadata or TokenGroup account data.
-* **Initialization:** pointers initialize with an authority and target address, or point at the mint
-  with the harness payer as authority.
-* **Updates:** authorized authorities can update the pointer address to a new account or clear it to
-  `None`. State is decoded from real mint account data into `PointerView`.
+* **Initialization & absent-extension boundaries:** pointers initialize with an authority and target
+  address, point at the mint, or start with `address = None` (populated later via `Update`). Initializing
+  with both `(authority = None, address = None)` is rejected on-chain leaving the mint uninitialized, and
+  re-initializing a pointer after `InitializeMint2` fails without mutating mint state. Plain mints decode
+  to `None` and reject pointer updates.
+* **Updates & authority rotation:** authorized authorities can update the pointer address to a new
+  account or clear it to `None`. State is decoded from real mint account data into `PointerView`.
+  `SetAuthority` (`MetadataPointer`, `GroupPointer`, `GroupMemberPointer`) rejects unauthorized signers
+  (`OwnerMismatch`, 4), rotates authority (including to a $2$-of-$3$ multisig), and renounces authority
+  to `None` (making subsequent updates fail with `NoAuthorityExists`, 29).
 * **Authorization:** unauthorized update attempts fail with `OwnerMismatch` (4) and leave the pointer unchanged.
 * **Immutable pointers:** initializing with `authority = None` creates an immutable pointer. All update
   attempts fail with `NoAuthorityExists` (29).
@@ -173,7 +202,9 @@ The docs state that a hook is not optional at the account level; observed on the
 
 * Valid combinations create and report exactly their extensions, for example fee+pausable,
   fee+default-state, hook+permanent-delegate, pausable+close-authority+interest-bearing,
-  scaled-UI+fee, and a five-extension mint.
+  scaled-UI+fee, a five-extension mint, and a Round 3 composition combining all three pointer extensions
+  with `TransferFeeConfig`, `Pausable`, `MemoTransfer`, and `CpiGuard` delegate CPI forwarding
+  (`demo-forwarder`).
 * `ScaledUiAmount` + `InterestBearingConfig` is rejected by the runtime (`InvalidExtensionCombination`, 51);
   the failed `InitializeMint2` leaves the mint uninitialized. Each alone is accepted.
 * **Docs discrepancy:** the Solana docs use `NonTransferable` + `TransferFeeConfig` as an example of

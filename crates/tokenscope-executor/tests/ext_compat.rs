@@ -278,3 +278,136 @@ fn mint_close_authority_can_close_only_an_empty_mint() {
     );
     assert_eq!(h.mint_supply(&m2).unwrap(), 1);
 }
+
+#[test]
+fn round3_extensions_compose_pointers_fees_memo_and_cpi_guard() {
+    let mut h = Harness::new();
+    h.load_memo_programs();
+    let dir = std::env::var("TOKENSCOPE_PROGRAM_DIR").unwrap_or_else(|_| {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sbf-programs").into()
+    });
+    let elf = std::fs::read(format!("{dir}/demo_forwarder.so"))
+        .expect("demo_forwarder.so must be built via scripts/build-programs.sh");
+    let fwd = h.install_demo_forwarder(&elf);
+
+    let payer = h.payer();
+    let mint_addr = derive_address("mint/r3-compose");
+    let group_addr = derive_address("group/r3-compose");
+    let member_addr = derive_address("member/r3-compose");
+    let meta_v2 = derive_address("meta/r3-compose-v2");
+    let plan = MintPlan::new(
+        6,
+        vec![
+            MintExt::TransferFee {
+                basis_points: 200,
+                maximum_fee: 5_000,
+            },
+            MintExt::Pausable,
+            MintExt::MetadataPointer {
+                authority: Some(payer),
+                metadata_address: Some(mint_addr),
+            },
+            MintExt::GroupPointer {
+                authority: Some(payer),
+                group_address: Some(group_addr),
+            },
+            MintExt::GroupMemberPointer {
+                authority: Some(payer),
+                member_address: Some(member_addr),
+            },
+        ],
+    );
+    let mint = h.create_mint_ext("r3-compose", &plan).unwrap();
+    assert_eq!(mint, mint_addr);
+
+    let alice = derive_address("alice");
+    let bob = derive_address("bob");
+    let carol = derive_address("carol");
+    let src = h.create_token_account("src", &mint, &alice).unwrap();
+    let dst = h.create_token_account("dst", &mint, &bob).unwrap();
+    h.mint_to(&mint, &src, 10_000).unwrap();
+
+    for ix in h.cpi_guard_instructions(&src, &alice, true).unwrap() {
+        h.execute(&ix).unwrap();
+    }
+    for ix in h.memo_transfer_instructions(&dst, &bob, true).unwrap() {
+        h.execute(&ix).unwrap();
+    }
+
+    h.execute(
+        &h.update_metadata_pointer_ix(&mint, &payer, Some(meta_v2))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(h.mint_fee_params(&mint, 0).unwrap(), Some((200, 5_000)));
+    assert_eq!(h.mint_supply(&mint).unwrap(), 10_000);
+
+    h.execute(&ti::approve(&tok(), &src, &carol, &alice, &[], 2_000).unwrap())
+        .unwrap();
+
+    let cpi_xfer = tokenscope_executor::forward_instruction(
+        &fwd,
+        &h.transfer_checked_ix(&src, &mint, &dst, &carol, 1_000, 6)
+            .unwrap(),
+    );
+
+    let no_memo = h.execute_logged(&cpi_xfer);
+    assert_eq!(
+        code(&no_memo),
+        Some(spl_token_2022_interface::error::TokenError::NoMemo as u32),
+        "{no_memo:?}"
+    );
+    assert_eq!(h.token_account(&src).unwrap().amount, 10_000);
+    assert_eq!(h.token_account(&dst).unwrap().amount, 0);
+
+    let memo_ix = solana_instruction::Instruction {
+        program_id: mollusk_svm_programs_memo::memo::ID,
+        accounts: vec![],
+        data: b"r3-compose".to_vec(),
+    };
+    let top_memo_with_cpi = h.execute_transaction_logged(&[memo_ix.clone(), cpi_xfer]);
+    let no_memo_code = format!(
+        "Custom({})",
+        spl_token_2022_interface::error::TokenError::NoMemo as u32
+    );
+    assert!(
+        top_memo_with_cpi
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains(&no_memo_code),
+        "top-level memo (stack height 1) does not satisfy CPI transfer (stack height 2): {top_memo_with_cpi:?}"
+    );
+    assert_eq!(h.token_account(&src).unwrap().amount, 10_000);
+    assert_eq!(h.token_account(&src).unwrap().delegated_amount, 2_000);
+    assert_eq!(h.token_account(&dst).unwrap().amount, 0);
+
+    let top_level_xfer = h
+        .transfer_checked_ix(&src, &mint, &dst, &carol, 1_000, 6)
+        .unwrap();
+    h.execute_transaction(&[memo_ix, top_level_xfer]).unwrap();
+    assert_eq!(h.token_account(&src).unwrap().amount, 9_000);
+    assert_eq!(h.token_account(&src).unwrap().delegated_amount, 1_000);
+    assert_eq!(h.token_account(&dst).unwrap().amount, 980);
+    assert_eq!(h.token_account(&dst).unwrap().withheld, Some(20));
+
+    let dst_cpi = h.create_token_account("dst_cpi", &mint, &bob).unwrap();
+    let cpi_xfer_plain = tokenscope_executor::forward_instruction(
+        &fwd,
+        &h.transfer_checked_ix(&src, &mint, &dst_cpi, &carol, 1_000, 6)
+            .unwrap(),
+    );
+    h.execute(&cpi_xfer_plain).unwrap();
+    assert_eq!(h.token_account(&src).unwrap().amount, 8_000);
+    assert_eq!(h.token_account(&src).unwrap().delegated_amount, 0);
+    assert_eq!(h.token_account(&dst_cpi).unwrap().amount, 980);
+    assert_eq!(h.token_account(&dst_cpi).unwrap().withheld, Some(20));
+
+    h.execute(
+        &h.harvest_withheld_to_mint_ix(&mint, &[&dst, &dst_cpi])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(h.mint_withheld(&mint).unwrap(), Some(40));
+    assert_eq!(h.mint_supply(&mint).unwrap(), 10_000);
+}

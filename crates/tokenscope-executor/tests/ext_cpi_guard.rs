@@ -4,7 +4,11 @@
 mod common;
 
 use common::*;
-use spl_token_2022_interface::{extension::cpi_guard, instruction as ti};
+use spl_token_2022_interface::{
+    error::TokenError,
+    extension::cpi_guard,
+    instruction::{self as ti, AuthorityType},
+};
 use tokenscope_executor::{MintPlan, derive_address};
 
 fn setup() -> Env {
@@ -72,4 +76,39 @@ fn the_guard_does_not_restrict_direct_top_level_operations() {
     let approve =
         e.h.execute_logged(&ti::approve(&tok(), &e.a, &carol, &e.alice, &[], 5).unwrap());
     assert_eq!(approve.error, None, "{approve:?}");
+}
+
+#[test]
+fn account_owner_change_is_blocked_at_top_level_while_cpi_guard_is_enabled() {
+    let e = setup();
+    run_all(
+        &e,
+        &e.h.cpi_guard_instructions(&e.a, &e.alice, true).unwrap(),
+    );
+    let mallory = derive_address("mallory");
+
+    let change_owner = ti::set_authority(
+        &tok(),
+        &e.a,
+        Some(&mallory),
+        AuthorityType::AccountOwner,
+        &e.alice,
+        &[],
+    )
+    .unwrap();
+    let rep = e.h.execute_logged(&change_owner);
+    assert_eq!(
+        code(&rep),
+        Some(TokenError::CpiGuardOwnerChangeBlocked as u32),
+        "top-level AccountOwner change must fail with error 47 while CPI Guard is enabled: {rep:?}"
+    );
+    assert_eq!(e.h.token_account(&e.a).unwrap().owner, e.alice);
+
+    run_all(
+        &e,
+        &e.h.cpi_guard_instructions(&e.a, &e.alice, false).unwrap(),
+    );
+    let rep_after = e.h.execute_logged(&change_owner);
+    assert_eq!(rep_after.error, None, "{rep_after:?}");
+    assert_eq!(e.h.token_account(&e.a).unwrap().owner, mallory);
 }

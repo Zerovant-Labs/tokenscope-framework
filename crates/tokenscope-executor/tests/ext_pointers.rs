@@ -425,3 +425,394 @@ fn multiple_pointers_coexist_on_same_mint() {
         "member pointer must remain unchanged"
     );
 }
+
+#[test]
+fn pointer_absent_mint_and_null_init_boundaries() {
+    let h = tokenscope_executor::Harness::new();
+    let payer = h.payer();
+    let target = derive_address("pointer-target");
+
+    let plain = h
+        .create_mint_ext("plain-no-ptrs", &MintPlan::new(6, vec![]))
+        .unwrap();
+    assert_eq!(h.mint_metadata_pointer(&plain).unwrap(), None);
+    assert_eq!(h.mint_group_pointer(&plain).unwrap(), None);
+    assert_eq!(h.mint_group_member_pointer(&plain).unwrap(), None);
+
+    assert!(
+        h.execute_logged(
+            &h.update_metadata_pointer_ix(&plain, &payer, Some(target))
+                .unwrap()
+        )
+        .error
+        .is_some()
+    );
+    assert!(
+        h.execute_logged(
+            &h.update_group_pointer_ix(&plain, &payer, Some(target))
+                .unwrap()
+        )
+        .error
+        .is_some()
+    );
+    assert!(
+        h.execute_logged(
+            &h.update_group_member_pointer_ix(&plain, &payer, Some(target))
+                .unwrap()
+        )
+        .error
+        .is_some()
+    );
+    assert_eq!(h.mint_metadata_pointer(&plain).unwrap(), None);
+    assert_eq!(h.mint_group_pointer(&plain).unwrap(), None);
+    assert_eq!(h.mint_group_member_pointer(&plain).unwrap(), None);
+
+    for (label, ext) in [
+        (
+            "null-meta-ptr",
+            MintExt::MetadataPointer {
+                authority: None,
+                metadata_address: None,
+            },
+        ),
+        (
+            "null-group-ptr",
+            MintExt::GroupPointer {
+                authority: None,
+                group_address: None,
+            },
+        ),
+        (
+            "null-member-ptr",
+            MintExt::GroupMemberPointer {
+                authority: None,
+                member_address: None,
+            },
+        ),
+    ] {
+        let plan = MintPlan::new(6, vec![ext]);
+        assert!(
+            h.create_mint_ext(label, &plan).is_err(),
+            "{label} with (None, None) must be rejected"
+        );
+        assert!(
+            h.mint_supply(&derive_address(&format!("mint/{label}")))
+                .is_err(),
+            "{label} mint must remain uninitialized"
+        );
+    }
+
+    let plan = MintPlan::new(
+        6,
+        vec![
+            MintExt::MetadataPointer {
+                authority: Some(payer),
+                metadata_address: None,
+            },
+            MintExt::GroupPointer {
+                authority: Some(payer),
+                group_address: None,
+            },
+            MintExt::GroupMemberPointer {
+                authority: Some(payer),
+                member_address: None,
+            },
+        ],
+    );
+    let mint = h.create_mint_ext("all-ptrs-none-addr", &plan).unwrap();
+    assert_eq!(
+        h.mint_metadata_pointer(&mint).unwrap(),
+        pv(Some(payer), None)
+    );
+    assert_eq!(h.mint_group_pointer(&mint).unwrap(), pv(Some(payer), None));
+    assert_eq!(
+        h.mint_group_member_pointer(&mint).unwrap(),
+        pv(Some(payer), None)
+    );
+
+    let rep = h.execute_logged(
+        &h.update_metadata_pointer_ix(&mint, &payer, Some(target))
+            .unwrap(),
+    );
+    assert!(
+        rep.error.is_none(),
+        "populate metadata pointer: {:?}",
+        rep.error
+    );
+    let rep = h.execute_logged(
+        &h.update_group_pointer_ix(&mint, &payer, Some(target))
+            .unwrap(),
+    );
+    assert!(
+        rep.error.is_none(),
+        "populate group pointer: {:?}",
+        rep.error
+    );
+    let rep = h.execute_logged(
+        &h.update_group_member_pointer_ix(&mint, &payer, Some(target))
+            .unwrap(),
+    );
+    assert!(
+        rep.error.is_none(),
+        "populate group member pointer: {:?}",
+        rep.error
+    );
+
+    assert_eq!(
+        h.mint_metadata_pointer(&mint).unwrap(),
+        pv(Some(payer), Some(target))
+    );
+    assert_eq!(
+        h.mint_group_pointer(&mint).unwrap(),
+        pv(Some(payer), Some(target))
+    );
+    assert_eq!(
+        h.mint_group_member_pointer(&mint).unwrap(),
+        pv(Some(payer), Some(target))
+    );
+}
+
+#[test]
+fn pointer_reinitialize_after_mint_init_is_rejected() {
+    use spl_token_2022_interface::extension::{
+        group_member_pointer, group_pointer, metadata_pointer,
+    };
+
+    let h = tokenscope_executor::Harness::new();
+    let payer = h.payer();
+    let mallory = derive_address("mallory");
+    let mint_addr = derive_address("mint/reinit-ptrs");
+    let plan = MintPlan::new(
+        6,
+        vec![
+            MintExt::MetadataPointer {
+                authority: Some(payer),
+                metadata_address: Some(mint_addr),
+            },
+            MintExt::GroupPointer {
+                authority: Some(payer),
+                group_address: Some(mint_addr),
+            },
+            MintExt::GroupMemberPointer {
+                authority: Some(payer),
+                member_address: Some(mint_addr),
+            },
+        ],
+    );
+    let mint = h.create_mint_ext("reinit-ptrs", &plan).unwrap();
+    let snap_before = h.raw_snapshot(&[("mint", mint)]);
+
+    for ix in [
+        metadata_pointer::instruction::initialize(&tok(), &mint, Some(mallory), Some(mallory))
+            .unwrap(),
+        group_pointer::instruction::initialize(&tok(), &mint, Some(mallory), Some(mallory))
+            .unwrap(),
+        group_member_pointer::instruction::initialize(&tok(), &mint, Some(mallory), Some(mallory))
+            .unwrap(),
+    ] {
+        let rep = h.execute_logged(&ix);
+        assert!(
+            rep.error.is_some(),
+            "reinitializing pointer after mint init must fail"
+        );
+    }
+
+    assert_eq!(h.raw_snapshot(&[("mint", mint)]), snap_before);
+}
+
+#[test]
+fn pointer_authorities_rotate_renounce_and_support_multisig() {
+    use spl_token_2022_interface::{
+        extension::{group_member_pointer, group_pointer, metadata_pointer},
+        instruction::{AuthorityType, set_authority},
+    };
+
+    let h = tokenscope_executor::Harness::new();
+    let payer = h.payer();
+    let mallory = derive_address("mallory");
+    let s1 = derive_address("ptr-signer-1");
+    let s2 = derive_address("ptr-signer-2");
+    let s3 = derive_address("ptr-signer-3");
+    let ms = h.create_multisig("2of3_ptr", &[&s1, &s2, &s3], 2).unwrap();
+
+    let mint_addr = derive_address("mint/rotate-ptrs");
+    let plan = MintPlan::new(
+        6,
+        vec![
+            MintExt::MetadataPointer {
+                authority: Some(payer),
+                metadata_address: Some(mint_addr),
+            },
+            MintExt::GroupPointer {
+                authority: Some(payer),
+                group_address: Some(mint_addr),
+            },
+            MintExt::GroupMemberPointer {
+                authority: Some(payer),
+                member_address: Some(mint_addr),
+            },
+        ],
+    );
+    let mint = h.create_mint_ext("rotate-ptrs", &plan).unwrap();
+
+    let auth_types = [
+        AuthorityType::MetadataPointer,
+        AuthorityType::GroupPointer,
+        AuthorityType::GroupMemberPointer,
+    ];
+
+    for auth_type in &auth_types {
+        let ix = set_authority(
+            &tok(),
+            &mint,
+            Some(&mallory),
+            auth_type.clone(),
+            &mallory,
+            &[],
+        )
+        .unwrap();
+        let rep = h.execute_logged(&ix);
+        assert_eq!(
+            code(&rep),
+            Some(OWNER_MISMATCH),
+            "unauthorized set_authority({auth_type:?}) must fail with OwnerMismatch: {rep:?}"
+        );
+    }
+
+    for auth_type in &auth_types {
+        let ix = set_authority(&tok(), &mint, Some(&ms), auth_type.clone(), &payer, &[]).unwrap();
+        let rep = h.execute_logged(&ix);
+        assert!(
+            rep.error.is_none(),
+            "rotate authority({auth_type:?}) to multisig: {:?}",
+            rep.error
+        );
+    }
+
+    let stale_target = derive_address("stale-payer-target");
+    for ix in [
+        h.update_metadata_pointer_ix(&mint, &payer, Some(stale_target))
+            .unwrap(),
+        h.update_group_pointer_ix(&mint, &payer, Some(stale_target))
+            .unwrap(),
+        h.update_group_member_pointer_ix(&mint, &payer, Some(stale_target))
+            .unwrap(),
+    ] {
+        let rep = h.execute_logged(&ix);
+        assert_eq!(
+            code(&rep),
+            Some(OWNER_MISMATCH),
+            "former authority update must fail with OwnerMismatch: {rep:?}"
+        );
+    }
+
+    let new_addr = derive_address("ms-updated-target");
+    let bad_signers: [&[&Pubkey]; 2] = [&[&s1], &[&s1, &s1]];
+    for signers in bad_signers {
+        for ix in [
+            metadata_pointer::instruction::update(&tok(), &mint, &ms, signers, Some(new_addr))
+                .unwrap(),
+            group_pointer::instruction::update(&tok(), &mint, &ms, signers, Some(new_addr))
+                .unwrap(),
+            group_member_pointer::instruction::update(&tok(), &mint, &ms, signers, Some(new_addr))
+                .unwrap(),
+        ] {
+            let rep = h.execute_logged(&ix);
+            assert!(
+                rep.error.is_some(),
+                "multisig pointer update with insufficient/duplicate signers must fail"
+            );
+        }
+    }
+
+    let good_signers: &[&Pubkey] = &[&s1, &s2];
+    for ix in [
+        metadata_pointer::instruction::update(&tok(), &mint, &ms, good_signers, Some(new_addr))
+            .unwrap(),
+        group_pointer::instruction::update(&tok(), &mint, &ms, good_signers, Some(new_addr))
+            .unwrap(),
+        group_member_pointer::instruction::update(&tok(), &mint, &ms, good_signers, Some(new_addr))
+            .unwrap(),
+    ] {
+        let rep = h.execute_logged(&ix);
+        assert!(
+            rep.error.is_none(),
+            "2-of-3 multisig pointer update must succeed: {:?}",
+            rep.error
+        );
+    }
+
+    assert_eq!(
+        h.mint_metadata_pointer(&mint).unwrap(),
+        pv(Some(ms), Some(new_addr))
+    );
+    assert_eq!(
+        h.mint_group_pointer(&mint).unwrap(),
+        pv(Some(ms), Some(new_addr))
+    );
+    assert_eq!(
+        h.mint_group_member_pointer(&mint).unwrap(),
+        pv(Some(ms), Some(new_addr))
+    );
+
+    let renounce_signers: &[&Pubkey] = &[&s2, &s3];
+    for auth_type in &auth_types {
+        let ix = set_authority(
+            &tok(),
+            &mint,
+            None,
+            auth_type.clone(),
+            &ms,
+            renounce_signers,
+        )
+        .unwrap();
+        let rep = h.execute_logged(&ix);
+        assert!(
+            rep.error.is_none(),
+            "renounce authority({auth_type:?}) via multisig: {:?}",
+            rep.error
+        );
+    }
+
+    assert_eq!(
+        h.mint_metadata_pointer(&mint).unwrap(),
+        pv(None, Some(new_addr))
+    );
+    assert_eq!(
+        h.mint_group_pointer(&mint).unwrap(),
+        pv(None, Some(new_addr))
+    );
+    assert_eq!(
+        h.mint_group_member_pointer(&mint).unwrap(),
+        pv(None, Some(new_addr))
+    );
+
+    let after_renounce = derive_address("after-renounce-target");
+    for ix in [
+        metadata_pointer::instruction::update(
+            &tok(),
+            &mint,
+            &ms,
+            good_signers,
+            Some(after_renounce),
+        )
+        .unwrap(),
+        group_pointer::instruction::update(&tok(), &mint, &ms, good_signers, Some(after_renounce))
+            .unwrap(),
+        group_member_pointer::instruction::update(
+            &tok(),
+            &mint,
+            &ms,
+            good_signers,
+            Some(after_renounce),
+        )
+        .unwrap(),
+    ] {
+        let rep = h.execute_logged(&ix);
+        assert_eq!(
+            code(&rep),
+            Some(NO_AUTHORITY),
+            "post-renounce pointer update must fail with NoAuthorityExists: {rep:?}"
+        );
+    }
+}

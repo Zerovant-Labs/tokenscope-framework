@@ -2,6 +2,10 @@
 //! the documented fee formula `min(ceil(amount * bps / 10_000), maximum_fee)`, computed here
 //! independently, and are compared against decoded on-chain account state.
 
+use spl_token_2022_interface::{
+    error::TokenError,
+    instruction::{self as token_ix, AuthorityType},
+};
 use tokenscope_executor::{ExecError, Harness};
 use tokenscope_model::{MintSpec, TransferFeeParams};
 
@@ -633,4 +637,217 @@ fn mint_withheld_and_epoch_helpers_behave_consistently() {
     };
     let plain_mint = h.create_mint("plain_mint", &no_fee_spec).unwrap();
     assert_eq!(h.mint_withheld(&plain_mint).unwrap(), None);
+}
+
+#[test]
+fn set_transfer_fee_enforces_authority_and_max_basis_points() {
+    let mut h = Harness::new();
+    let alice = tokenscope_executor::derive_address("alice");
+    let bob = tokenscope_executor::derive_address("bob");
+    let attacker = tokenscope_executor::derive_address("attacker");
+
+    let mint = h.create_mint("m", &fee_spec(200, 1_000)).unwrap();
+    let src = h.create_token_account("src", &mint, &alice).unwrap();
+    let dst = h.create_token_account("dst", &mint, &bob).unwrap();
+    h.mint_to(&mint, &src, 10_000).unwrap();
+
+    let unauth_ix = h.set_transfer_fee_ix(&mint, &attacker, 500, 2_000).unwrap();
+    let rep_unauth = h.execute_logged(&unauth_ix);
+    assert!(
+        rep_unauth
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Custom(4)"),
+        "unauthorized SetTransferFee must fail with Custom(4) (OwnerMismatch): {:?}",
+        rep_unauth.error
+    );
+
+    let over_max_ix = h
+        .set_transfer_fee_ix(&mint, &h.payer(), 10_001, 2_000)
+        .unwrap();
+    let rep_over_max = h.execute_logged(&over_max_ix);
+    let over_max_code = format!("Custom({})", TokenError::TransferFeeExceedsMaximum as u32);
+    assert!(
+        rep_over_max
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains(&over_max_code),
+        "basis_points > 10_000 must fail with {over_max_code} (TransferFeeExceedsMaximum): {:?}",
+        rep_over_max.error
+    );
+
+    h.execute(
+        &h.transfer_checked_ix(&src, &mint, &dst, &alice, 1_000, 6)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(h.token_account(&dst).unwrap().amount, 980);
+    assert_eq!(h.token_account(&dst).unwrap().withheld, Some(20));
+
+    h.warp_to_epoch(2);
+    h.execute(
+        &h.transfer_checked_ix(&src, &mint, &dst, &alice, 1_000, 6)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(h.token_account(&dst).unwrap().amount, 1_960);
+    assert_eq!(h.token_account(&dst).unwrap().withheld, Some(40));
+}
+
+#[test]
+fn transfer_fee_and_withdraw_withheld_authorities_rotate_and_renounce() {
+    let mut h = Harness::new();
+    let token = spl_token_2022_interface::id();
+    let alice = tokenscope_executor::derive_address("alice");
+    let bob = tokenscope_executor::derive_address("bob");
+    let attacker = tokenscope_executor::derive_address("attacker");
+    let new_admin = tokenscope_executor::derive_address("new_admin");
+
+    let mint = h.create_mint("m", &fee_spec(200, 5_000)).unwrap();
+    let src = h.create_token_account("src", &mint, &alice).unwrap();
+    let dst = h.create_token_account("dst", &mint, &bob).unwrap();
+    let treasury = h
+        .create_token_account("treasury", &mint, &new_admin)
+        .unwrap();
+    h.mint_to(&mint, &src, 20_000).unwrap();
+
+    for authority_type in [
+        AuthorityType::TransferFeeConfig,
+        AuthorityType::WithheldWithdraw,
+    ] {
+        let bad_rotate = token_ix::set_authority(
+            &token,
+            &mint,
+            Some(&attacker),
+            authority_type,
+            &attacker,
+            &[],
+        )
+        .unwrap();
+        let rep = h.execute_logged(&bad_rotate);
+        assert!(
+            rep.error.as_deref().unwrap_or("").contains("Custom(4)"),
+            "unauthorized authority rotation must fail with Custom(4): {:?}",
+            rep.error
+        );
+    }
+
+    for authority_type in [
+        AuthorityType::TransferFeeConfig,
+        AuthorityType::WithheldWithdraw,
+    ] {
+        let rotate = token_ix::set_authority(
+            &token,
+            &mint,
+            Some(&new_admin),
+            authority_type,
+            &h.payer(),
+            &[],
+        )
+        .unwrap();
+        h.execute(&rotate).unwrap();
+    }
+
+    let old_fee_ix = h
+        .set_transfer_fee_ix(&mint, &h.payer(), 500, 5_000)
+        .unwrap();
+    let rep_old_fee = h.execute_logged(&old_fee_ix);
+    assert!(
+        rep_old_fee
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Custom(4)"),
+        "previous TransferFeeConfig authority must fail with Custom(4): {:?}",
+        rep_old_fee.error
+    );
+
+    let new_fee_ix = h
+        .set_transfer_fee_ix(&mint, &new_admin, 500, 5_000)
+        .unwrap();
+    h.execute(&new_fee_ix).unwrap();
+
+    h.warp_to_epoch(2);
+    h.execute(
+        &h.transfer_checked_ix(&src, &mint, &dst, &alice, 1_000, 6)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(h.token_account(&dst).unwrap().amount, 950);
+    assert_eq!(h.token_account(&dst).unwrap().withheld, Some(50));
+
+    h.execute(&h.harvest_withheld_to_mint_ix(&mint, &[&dst]).unwrap())
+        .unwrap();
+    assert_eq!(h.mint_withheld(&mint).unwrap(), Some(50));
+
+    let old_withdraw_ix = h
+        .withdraw_withheld_from_mint_ix(&mint, &treasury, &h.payer())
+        .unwrap();
+    let rep_old_withdraw = h.execute_logged(&old_withdraw_ix);
+    assert!(
+        rep_old_withdraw
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Custom(4)"),
+        "previous WithheldWithdraw authority must fail with Custom(4): {:?}",
+        rep_old_withdraw.error
+    );
+
+    let new_withdraw_ix = h
+        .withdraw_withheld_from_mint_ix(&mint, &treasury, &new_admin)
+        .unwrap();
+    h.execute(&new_withdraw_ix).unwrap();
+    assert_eq!(h.mint_withheld(&mint).unwrap(), Some(0));
+    assert_eq!(h.token_account(&treasury).unwrap().amount, 50);
+
+    for authority_type in [
+        AuthorityType::TransferFeeConfig,
+        AuthorityType::WithheldWithdraw,
+    ] {
+        let renounce =
+            token_ix::set_authority(&token, &mint, None, authority_type, &new_admin, &[]).unwrap();
+        h.execute(&renounce).unwrap();
+    }
+
+    let post_renounce_fee = h
+        .set_transfer_fee_ix(&mint, &new_admin, 100, 5_000)
+        .unwrap();
+    let rep_no_fee_auth = h.execute_logged(&post_renounce_fee);
+    assert!(
+        rep_no_fee_auth
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Custom(29)"),
+        "renounced TransferFeeConfig authority must fail with Custom(29) (NoAuthorityExists): {:?}",
+        rep_no_fee_auth.error
+    );
+
+    let post_renounce_withdraw = h
+        .withdraw_withheld_from_mint_ix(&mint, &treasury, &new_admin)
+        .unwrap();
+    let rep_no_withdraw_auth = h.execute_logged(&post_renounce_withdraw);
+    assert!(
+        rep_no_withdraw_auth
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Custom(29)"),
+        "renounced WithheldWithdraw authority must fail with Custom(29) (NoAuthorityExists): {:?}",
+        rep_no_withdraw_auth.error
+    );
+
+    h.execute(
+        &h.transfer_checked_ix(&src, &mint, &dst, &alice, 1_000, 6)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(h.token_account(&dst).unwrap().withheld, Some(50));
+    h.execute(&h.harvest_withheld_to_mint_ix(&mint, &[&dst]).unwrap())
+        .unwrap();
+    assert_eq!(h.token_account(&dst).unwrap().withheld, Some(0));
+    assert_eq!(h.mint_withheld(&mint).unwrap(), Some(50));
 }

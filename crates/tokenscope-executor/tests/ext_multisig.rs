@@ -16,11 +16,12 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_program_pack::Pack;
 use solana_pubkey::Pubkey;
 use spl_token_2022_interface::{
-    instruction::{self as token_ix, TokenInstruction},
+    extension::transfer_fee::instruction as fee_ix,
+    instruction::{self as token_ix, AuthorityType, TokenInstruction},
     state::Multisig,
 };
 use tokenscope_executor::Harness;
-use tokenscope_model::MintSpec;
+use tokenscope_model::{MintSpec, TransferFeeParams};
 
 fn plain_spec() -> MintSpec {
     MintSpec {
@@ -356,4 +357,146 @@ fn multisig_account_decoding_and_state_verification() {
         .map(|addr| Pubkey::new_from_array(addr.to_bytes()))
         .collect();
     assert_eq!(decoded_signers, vec![s1, s2, s3]);
+}
+
+#[test]
+fn raw_zero_signers_n_equals_zero_is_rejected_by_runtime() {
+    let h = Harness::new();
+    let token = spl_token_2022_interface::id();
+    let multi_n0 = h
+        .create_owned_account("multi_n0", Multisig::LEN, &token)
+        .unwrap();
+
+    for m in [0u8, 1u8] {
+        let ix = Instruction {
+            program_id: token,
+            accounts: vec![AccountMeta::new(multi_n0, false)],
+            data: TokenInstruction::InitializeMultisig2 { m }.pack(),
+        };
+        let rep = h.execute_logged(&ix);
+        assert!(
+            rep.error.as_deref().unwrap_or("").contains("Custom(7)"),
+            "raw InitializeMultisig2 with n=0, m={m} must fail with Custom(7) (InvalidNumberOfProvidedSigners): {:?}",
+            rep.error
+        );
+        assert!(
+            rep.logs
+                .iter()
+                .any(|l| l.contains("Invalid number of provided signers") || l.contains("0x7")),
+            "log must indicate invalid provided signers for n=0, m={m}: {:?}",
+            rep.logs
+        );
+    }
+
+    let ms = h.multisig(&multi_n0).unwrap();
+    assert!(
+        !ms.is_initialized && ms.m == 0 && ms.n == 0,
+        "rejected n=0 multisig account must remain uninitialized: {ms:?}"
+    );
+}
+
+#[test]
+fn multisig_authority_governs_transfer_fee_config_and_withheld_withdrawal() {
+    let mut h = Harness::new();
+    let token = spl_token_2022_interface::id();
+    let s1 = tokenscope_executor::derive_address("ms_fee_s1");
+    let s2 = tokenscope_executor::derive_address("ms_fee_s2");
+    let s3 = tokenscope_executor::derive_address("ms_fee_s3");
+    let alice = tokenscope_executor::derive_address("alice");
+    let bob = tokenscope_executor::derive_address("bob");
+
+    let spec = MintSpec {
+        decimals: 6,
+        transfer_fee: Some(TransferFeeParams {
+            basis_points: 200,
+            maximum_fee: 5_000,
+        }),
+    };
+    let mint = h.create_mint("ms_fee_mint", &spec).unwrap();
+    let multisig = h.create_multisig("2of3_fee", &[&s1, &s2, &s3], 2).unwrap();
+    let src = h.create_token_account("src", &mint, &alice).unwrap();
+    let dst = h.create_token_account("dst", &mint, &bob).unwrap();
+    let treasury = h.create_token_account("treasury", &mint, &s1).unwrap();
+    h.mint_to(&mint, &src, 20_000).unwrap();
+
+    for authority_type in [
+        AuthorityType::TransferFeeConfig,
+        AuthorityType::WithheldWithdraw,
+    ] {
+        let rotate = token_ix::set_authority(
+            &token,
+            &mint,
+            Some(&multisig),
+            authority_type,
+            &h.payer(),
+            &[],
+        )
+        .unwrap();
+        h.execute(&rotate).unwrap();
+    }
+
+    let fee_1of3 = fee_ix::set_transfer_fee(&token, &mint, &multisig, &[&s1], 500, 5_000).unwrap();
+    assert!(
+        h.execute_logged(&fee_1of3).error.is_some(),
+        "1-of-3 multisig signer must not update transfer fee"
+    );
+
+    let fee_dup =
+        fee_ix::set_transfer_fee(&token, &mint, &multisig, &[&s1, &s1], 500, 5_000).unwrap();
+    assert!(
+        h.execute_logged(&fee_dup).error.is_some(),
+        "duplicate multisig signers must not update transfer fee"
+    );
+
+    let fee_2of3 =
+        fee_ix::set_transfer_fee(&token, &mint, &multisig, &[&s1, &s2], 500, 5_000).unwrap();
+    h.execute(&fee_2of3).unwrap();
+
+    h.warp_to_epoch(2);
+    h.execute(
+        &h.transfer_checked_ix(&src, &mint, &dst, &alice, 1_000, 6)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(h.token_account(&dst).unwrap().amount, 950);
+    assert_eq!(h.token_account(&dst).unwrap().withheld, Some(50));
+
+    h.execute(&h.harvest_withheld_to_mint_ix(&mint, &[&dst]).unwrap())
+        .unwrap();
+    assert_eq!(h.mint_withheld(&mint).unwrap(), Some(50));
+
+    let withdraw_1of3 =
+        fee_ix::withdraw_withheld_tokens_from_mint(&token, &mint, &treasury, &multisig, &[&s1])
+            .unwrap();
+    assert!(
+        h.execute_logged(&withdraw_1of3).error.is_some(),
+        "1-of-3 multisig signer must not withdraw withheld fees"
+    );
+
+    let withdraw_dup = fee_ix::withdraw_withheld_tokens_from_mint(
+        &token,
+        &mint,
+        &treasury,
+        &multisig,
+        &[&s1, &s1],
+    )
+    .unwrap();
+    assert!(
+        h.execute_logged(&withdraw_dup).error.is_some(),
+        "duplicate multisig signers must not withdraw withheld fees"
+    );
+    assert_eq!(h.mint_withheld(&mint).unwrap(), Some(50));
+    assert_eq!(h.token_account(&treasury).unwrap().amount, 0);
+
+    let withdraw_2of3 = fee_ix::withdraw_withheld_tokens_from_mint(
+        &token,
+        &mint,
+        &treasury,
+        &multisig,
+        &[&s2, &s3],
+    )
+    .unwrap();
+    h.execute(&withdraw_2of3).unwrap();
+    assert_eq!(h.mint_withheld(&mint).unwrap(), Some(0));
+    assert_eq!(h.token_account(&treasury).unwrap().amount, 50);
 }
