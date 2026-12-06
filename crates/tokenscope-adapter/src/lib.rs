@@ -56,7 +56,7 @@ pub struct AdapterVersion {
 /// Required methods define the minimal contract. Default methods extend the
 /// adapter with metadata and generic state capture that existing adapters get
 /// for free without breaking changes.
-pub trait TargetAdapter {
+pub trait TargetAdapter: Send + Sync {
     /// Target identifier matching [`Scenario::target`].
     fn target_id(&self) -> &str;
 

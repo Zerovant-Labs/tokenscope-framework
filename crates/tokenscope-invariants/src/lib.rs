@@ -7,9 +7,11 @@
 //! A verdict of [`Verdict::NotApplicable`] means the preconditions were not met, which is never
 //! evidence of a bug. Setup problems never reach this crate: the adapter reports them separately.
 
+use std::sync::Arc;
+
 use tokenscope_model::{
-    Action, ExecutionTrace, Finding, OutcomeClass, Reproduction, SCHEMA_VERSION, Scenario,
-    Severity, Snapshot, StateDelta, StepRecord, StepStatus,
+    Action, ExecutionTrace, Finding, ObservationModel, OutcomeClass, Reproduction, SCHEMA_VERSION,
+    Scenario, Severity, StateDelta, StepObservation, StepRecord, StepStatus,
 };
 
 /// Documentation of one invariant.
@@ -631,12 +633,338 @@ fn hook_001(step: &StepRecord) -> Verdict {
     }
 }
 
+fn never_applicable(_trace: &ExecutionTrace) -> bool {
+    false
+}
+
+fn not_applicable(_step: &StepRecord) -> Verdict {
+    Verdict::NotApplicable
+}
+
+fn has_vault_claim_pair(obs: &StepObservation, claim_kinds: &[&str]) -> bool {
+    obs.value_flows.iter().any(|vault| {
+        vault.role == "vault"
+            && vault.kind == "balance"
+            && obs.value_flows.iter().any(|claim| {
+                claim_kinds.contains(&claim.kind.as_str()) && claim.asset == vault.asset
+            })
+    })
+}
+
+fn is_zero_flow_kind(kind: &str) -> bool {
+    matches!(kind, "balance" | "liability" | "shares")
+}
+
+fn mul_u128_wide(a: u128, b: u128) -> (u128, u128) {
+    let a_lo = a & 0xffff_ffff_ffff_ffff;
+    let a_hi = a >> 64;
+    let b_lo = b & 0xffff_ffff_ffff_ffff;
+    let b_hi = b >> 64;
+
+    let lo_lo = a_lo * b_lo;
+    let hi_lo = a_hi * b_lo;
+    let lo_hi = a_lo * b_hi;
+    let hi_hi = a_hi * b_hi;
+
+    let mid = (lo_lo >> 64) + (hi_lo & 0xffff_ffff_ffff_ffff) + (lo_hi & 0xffff_ffff_ffff_ffff);
+    let hi = hi_hi + (hi_lo >> 64) + (lo_hi >> 64) + (mid >> 64);
+    let lo = (lo_lo & 0xffff_ffff_ffff_ffff) | ((mid & 0xffff_ffff_ffff_ffff) << 64);
+    (hi, lo)
+}
+
+fn atom_001_generic_applicable(trace: &ExecutionTrace) -> bool {
+    trace.raw_initial.is_some()
+        || trace
+            .steps
+            .iter()
+            .any(|s| s.raw_before.is_some() && s.raw_after.is_some())
+}
+
+fn atom_001_generic(step: &StepRecord) -> Verdict {
+    if !matches!(step.status, StepStatus::Failed { .. }) {
+        return Verdict::NotApplicable;
+    }
+    let (Some(rb), Some(ra)) = (&step.raw_before, &step.raw_after) else {
+        return Verdict::NotApplicable;
+    };
+    let raw_unchanged = rb == ra;
+    let obs_unchanged = step.observation.as_ref().is_none_or(|o| {
+        o.value_flows.iter().all(|f| f.delta == 0)
+            && o.state_deltas.is_empty()
+            && o.privilege_changes.is_empty()
+    });
+    if raw_unchanged && obs_unchanged {
+        Verdict::Held
+    } else {
+        Verdict::Violated {
+            observed: format!(
+                "failed step {:?} left partial state (raw_unchanged={raw_unchanged}, observation_unchanged={obs_unchanged})",
+                step.action
+            ),
+        }
+    }
+}
+
+fn auth_001_generic_applicable(trace: &ExecutionTrace) -> bool {
+    trace.steps.iter().any(|s| s.action.expects_rejection())
+}
+
+fn auth_001_generic(step: &StepRecord) -> Verdict {
+    if !step.action.expects_rejection() {
+        return Verdict::NotApplicable;
+    }
+    let attacker_gain = step.observation.as_ref().and_then(|o| {
+        o.value_flows
+            .iter()
+            .find(|f| f.role == "attacker" && f.delta > 0)
+    });
+    if !matches!(step.status, StepStatus::Failed { .. }) {
+        let detail = match attacker_gain {
+            Some(f) => format!(" (attacker {} {} -> {})", f.account, f.before, f.after),
+            None => String::new(),
+        };
+        return Verdict::Violated {
+            observed: format!("{:?} succeeded but must be rejected{detail}", step.action),
+        };
+    }
+    if step.raw_before != step.raw_after {
+        return Verdict::Violated {
+            observed: format!("rejected {:?} mutated raw account state", step.action),
+        };
+    }
+    if let Some(f) = attacker_gain {
+        return Verdict::Violated {
+            observed: format!(
+                "rejected {:?} credited attacker account {} ({} -> {}, delta {})",
+                step.action, f.account, f.before, f.after, f.delta
+            ),
+        };
+    }
+    Verdict::Held
+}
+
+fn solv_001_generic_applicable(trace: &ExecutionTrace) -> bool {
+    trace.steps.iter().any(|s| {
+        s.observation
+            .as_ref()
+            .is_some_and(|obs| has_vault_claim_pair(obs, &["liability"]))
+    })
+}
+
+fn solv_001_generic(step: &StepRecord) -> Verdict {
+    if step.status != StepStatus::Ok {
+        return Verdict::NotApplicable;
+    }
+    let Some(obs) = &step.observation else {
+        return Verdict::NotApplicable;
+    };
+    let mut checked = false;
+    for vault in obs
+        .value_flows
+        .iter()
+        .filter(|f| f.role == "vault" && f.kind == "balance")
+    {
+        for liability in obs
+            .value_flows
+            .iter()
+            .filter(|f| f.kind == "liability" && f.asset == vault.asset)
+        {
+            checked = true;
+            if liability.after > vault.after {
+                return Verdict::Violated {
+                    observed: format!(
+                        "asset {} liability {} ({}) exceeds vault {} ({}): shortfall of {}",
+                        liability.asset,
+                        liability.account,
+                        liability.after,
+                        vault.account,
+                        vault.after,
+                        liability.after.saturating_sub(vault.after)
+                    ),
+                };
+            }
+        }
+    }
+    if checked {
+        Verdict::Held
+    } else {
+        Verdict::NotApplicable
+    }
+}
+
+fn acct_001_generic_applicable(trace: &ExecutionTrace) -> bool {
+    trace.steps.iter().any(|s| {
+        s.observation.as_ref().is_some_and(|obs| {
+            obs.value_flows.iter().any(|liability| {
+                liability.kind == "liability"
+                    && liability.delta > 0
+                    && obs.value_flows.iter().any(|vault| {
+                        vault.role == "vault"
+                            && vault.kind == "balance"
+                            && vault.asset == liability.asset
+                    })
+            })
+        })
+    })
+}
+
+fn acct_001_generic(step: &StepRecord) -> Verdict {
+    if step.status != StepStatus::Ok {
+        return Verdict::NotApplicable;
+    }
+    let Some(obs) = &step.observation else {
+        return Verdict::NotApplicable;
+    };
+    let mut checked = false;
+    for vault in obs
+        .value_flows
+        .iter()
+        .filter(|f| f.role == "vault" && f.kind == "balance")
+    {
+        for liability in obs
+            .value_flows
+            .iter()
+            .filter(|f| f.kind == "liability" && f.delta > 0 && f.asset == vault.asset)
+        {
+            checked = true;
+            if liability.delta != vault.delta {
+                return Verdict::Violated {
+                    observed: format!(
+                        "asset {} liability {} credited {} but vault {} received {}",
+                        liability.asset,
+                        liability.account,
+                        liability.delta,
+                        vault.account,
+                        vault.delta
+                    ),
+                };
+            }
+        }
+    }
+    if checked {
+        Verdict::Held
+    } else {
+        Verdict::NotApplicable
+    }
+}
+
+fn zero_001_generic_applicable(trace: &ExecutionTrace) -> bool {
+    trace.steps.iter().any(|s| {
+        s.action.amount().unwrap_or(0) > 0
+            && s.observation
+                .as_ref()
+                .is_some_and(|obs| obs.value_flows.iter().any(|f| is_zero_flow_kind(&f.kind)))
+    })
+}
+
+fn zero_001_generic(step: &StepRecord) -> Verdict {
+    if step.status != StepStatus::Ok {
+        return Verdict::NotApplicable;
+    }
+    let amount = step.action.amount().unwrap_or(0);
+    if amount == 0 {
+        return Verdict::NotApplicable;
+    }
+    let Some(obs) = &step.observation else {
+        return Verdict::NotApplicable;
+    };
+    let mut has_tracked = false;
+    let mut has_nonzero_delta = false;
+    for flow in &obs.value_flows {
+        if is_zero_flow_kind(&flow.kind) {
+            has_tracked = true;
+            if flow.delta != 0 {
+                has_nonzero_delta = true;
+            }
+        }
+    }
+    if !has_tracked {
+        return Verdict::NotApplicable;
+    }
+    if has_nonzero_delta {
+        Verdict::Held
+    } else {
+        Verdict::Violated {
+            observed: format!(
+                "non-zero {:?} (amount={amount}) produced zero delta across all balance/liability/shares flows",
+                step.action
+            ),
+        }
+    }
+}
+
+fn dilut_001_generic_applicable(trace: &ExecutionTrace) -> bool {
+    trace.steps.iter().any(|s| {
+        s.observation
+            .as_ref()
+            .is_some_and(|obs| has_vault_claim_pair(obs, &["liability", "shares"]))
+    })
+}
+
+fn dilut_001_generic(step: &StepRecord) -> Verdict {
+    if step.status != StepStatus::Ok {
+        return Verdict::NotApplicable;
+    }
+    let Some(obs) = &step.observation else {
+        return Verdict::NotApplicable;
+    };
+    let mut checked = false;
+    for vault in obs
+        .value_flows
+        .iter()
+        .filter(|f| f.role == "vault" && f.kind == "balance")
+    {
+        for claim in obs
+            .value_flows
+            .iter()
+            .filter(|f| matches!(f.kind.as_str(), "liability" | "shares") && f.asset == vault.asset)
+        {
+            if claim.before <= 0 || vault.before < 0 || vault.after < 0 || claim.after < 0 {
+                continue;
+            }
+            checked = true;
+            let lhs = mul_u128_wide(vault.after as u128, claim.before as u128);
+            let rhs = mul_u128_wide(vault.before as u128, claim.after as u128);
+            if lhs < rhs {
+                return Verdict::Violated {
+                    observed: format!(
+                        "asset {} exchange rate diluted for {} / {}: before={}/{}, after={}/{}",
+                        claim.asset,
+                        vault.account,
+                        claim.account,
+                        vault.before,
+                        claim.before,
+                        vault.after,
+                        claim.after
+                    ),
+                };
+            }
+        }
+    }
+    if checked {
+        Verdict::Held
+    } else {
+        Verdict::NotApplicable
+    }
+}
+
 /// Trait for an invariant implementation.
 pub trait Invariant: Send + Sync {
     /// Invariant definition metadata.
     fn def(&self) -> InvariantDef;
     /// Evaluate the invariant against a single step.
     fn evaluate(&self, step: &StepRecord) -> Verdict;
+    /// Whether this invariant is applicable to `trace`.
+    fn is_applicable(&self, _trace: &ExecutionTrace) -> bool {
+        true
+    }
+    /// Evaluate the invariant against `step` within the context of `trace`.
+    fn evaluate_in_trace(&self, trace: &ExecutionTrace, step: &StepRecord) -> Verdict {
+        if !self.is_applicable(trace) {
+            return Verdict::NotApplicable;
+        }
+        self.evaluate(step)
+    }
 }
 
 /// A wrapper around a function pointer and definition implementing [`Invariant`].
@@ -663,21 +991,105 @@ impl Invariant for FnInvariant {
     }
 }
 
+#[derive(Clone, Copy)]
+struct BuiltinInvariant {
+    def: InvariantDef,
+    escrow_check: fn(&StepRecord) -> Verdict,
+    generic_applicable: fn(&ExecutionTrace) -> bool,
+    generic_check: fn(&StepRecord) -> Verdict,
+}
+
+impl BuiltinInvariant {
+    const fn new(
+        def: InvariantDef,
+        escrow_check: fn(&StepRecord) -> Verdict,
+        generic_applicable: fn(&ExecutionTrace) -> bool,
+        generic_check: fn(&StepRecord) -> Verdict,
+    ) -> Self {
+        Self {
+            def,
+            escrow_check,
+            generic_applicable,
+            generic_check,
+        }
+    }
+}
+
+impl Invariant for BuiltinInvariant {
+    fn def(&self) -> InvariantDef {
+        self.def
+    }
+
+    fn evaluate(&self, step: &StepRecord) -> Verdict {
+        (self.escrow_check)(step)
+    }
+
+    fn is_applicable(&self, trace: &ExecutionTrace) -> bool {
+        match trace.observation_model {
+            ObservationModel::Escrow => true,
+            ObservationModel::Generic => (self.generic_applicable)(trace),
+        }
+    }
+
+    fn evaluate_in_trace(&self, trace: &ExecutionTrace, step: &StepRecord) -> Verdict {
+        match trace.observation_model {
+            ObservationModel::Escrow => (self.escrow_check)(step),
+            ObservationModel::Generic => {
+                if !(self.generic_applicable)(trace) {
+                    return Verdict::NotApplicable;
+                }
+                (self.generic_check)(step)
+            }
+        }
+    }
+}
+
 /// Dynamic registry of invariants to evaluate against execution traces.
+#[derive(Clone)]
 pub struct InvariantRegistry {
-    invariants: Vec<Box<dyn Invariant>>,
+    invariants: Vec<Arc<dyn Invariant>>,
 }
 
 impl Default for InvariantRegistry {
     fn default() -> Self {
         Self {
             invariants: vec![
-                Box::new(FnInvariant::new(ACCT_001, acct_001)),
-                Box::new(FnInvariant::new(SOLV_001, solv_001)),
-                Box::new(FnInvariant::new(ATOM_001, atom_001)),
-                Box::new(FnInvariant::new(CONS_001, cons_001)),
-                Box::new(FnInvariant::new(AUTH_001, auth_001)),
-                Box::new(FnInvariant::new(CUST_001, cust_001)),
+                Arc::new(BuiltinInvariant::new(
+                    ACCT_001,
+                    acct_001,
+                    acct_001_generic_applicable,
+                    acct_001_generic,
+                )),
+                Arc::new(BuiltinInvariant::new(
+                    SOLV_001,
+                    solv_001,
+                    solv_001_generic_applicable,
+                    solv_001_generic,
+                )),
+                Arc::new(BuiltinInvariant::new(
+                    ATOM_001,
+                    atom_001,
+                    atom_001_generic_applicable,
+                    atom_001_generic,
+                )),
+                Arc::new(BuiltinInvariant::new(
+                    CONS_001,
+                    cons_001,
+                    never_applicable,
+                    not_applicable,
+                )),
+                Arc::new(BuiltinInvariant::new(
+                    AUTH_001,
+                    auth_001,
+                    auth_001_generic_applicable,
+                    auth_001_generic,
+                )),
+                Arc::new(BuiltinInvariant::new(
+                    CUST_001,
+                    cust_001,
+                    never_applicable,
+                    not_applicable,
+                )),
             ],
         }
     }
@@ -687,13 +1099,48 @@ impl InvariantRegistry {
     /// Create a registry with all 13 invariants (core 6 + ZERO/DILUT/SYMM + PAUSE/FREEZE/CPI/HOOK).
     pub fn with_extended_invariants() -> Self {
         let mut reg = Self::default();
-        reg.register(FnInvariant::new(ZERO_001, zero_001));
-        reg.register(FnInvariant::new(DILUT_001, dilut_001));
-        reg.register(FnInvariant::new(SYMM_001, symm_001));
-        reg.register(FnInvariant::new(PAUSE_001, pause_001));
-        reg.register(FnInvariant::new(FREEZE_001, freeze_001));
-        reg.register(FnInvariant::new(CPI_001, cpi_001));
-        reg.register(FnInvariant::new(HOOK_001, hook_001));
+        reg.register(BuiltinInvariant::new(
+            ZERO_001,
+            zero_001,
+            zero_001_generic_applicable,
+            zero_001_generic,
+        ));
+        reg.register(BuiltinInvariant::new(
+            DILUT_001,
+            dilut_001,
+            dilut_001_generic_applicable,
+            dilut_001_generic,
+        ));
+        reg.register(BuiltinInvariant::new(
+            SYMM_001,
+            symm_001,
+            never_applicable,
+            not_applicable,
+        ));
+        reg.register(BuiltinInvariant::new(
+            PAUSE_001,
+            pause_001,
+            never_applicable,
+            not_applicable,
+        ));
+        reg.register(BuiltinInvariant::new(
+            FREEZE_001,
+            freeze_001,
+            never_applicable,
+            not_applicable,
+        ));
+        reg.register(BuiltinInvariant::new(
+            CPI_001,
+            cpi_001,
+            never_applicable,
+            not_applicable,
+        ));
+        reg.register(BuiltinInvariant::new(
+            HOOK_001,
+            hook_001,
+            never_applicable,
+            not_applicable,
+        ));
         reg
     }
 
@@ -706,12 +1153,21 @@ impl InvariantRegistry {
 
     /// Register a new invariant.
     pub fn register(&mut self, invariant: impl Invariant + 'static) {
-        self.invariants.push(Box::new(invariant));
+        self.invariants.push(Arc::new(invariant));
     }
 
     /// List all registered invariant definitions.
     pub fn catalog(&self) -> Vec<InvariantDef> {
         self.invariants.iter().map(|i| i.def()).collect()
+    }
+
+    /// List registered invariant definitions that apply to `trace`.
+    pub fn applicable_catalog(&self, trace: &ExecutionTrace) -> Vec<InvariantDef> {
+        self.invariants
+            .iter()
+            .filter(|i| i.is_applicable(trace))
+            .map(|i| i.def())
+            .collect()
     }
 
     /// Number of registered invariants.
@@ -733,7 +1189,7 @@ impl InvariantRegistry {
                 out.push(Evaluation {
                     invariant_id: def.id,
                     step_index: position,
-                    verdict: inv.evaluate(step),
+                    verdict: inv.evaluate_in_trace(trace, step),
                 });
             }
         }
@@ -755,6 +1211,13 @@ impl InvariantRegistry {
 /// Evaluate every invariant on every step of `trace`, in step then catalog order.
 pub fn evaluate(trace: &ExecutionTrace) -> Vec<Evaluation> {
     InvariantRegistry::default().evaluate(trace)
+}
+
+/// Whether at least one evaluation produced an applicable verdict (`Held` or `Violated`).
+pub fn has_applicable_verdicts(evaluations: &[Evaluation]) -> bool {
+    evaluations
+        .iter()
+        .any(|e| !matches!(e.verdict, Verdict::NotApplicable))
 }
 
 /// Run-level classification from evaluations and step statuses. `SetupError` is decided earlier
@@ -785,37 +1248,65 @@ fn delta(label: &str, account: &str, before: u64, after: u64) -> StateDelta {
     }
 }
 
-fn evidence(trace: &ExecutionTrace, before: &Snapshot, after: &Snapshot) -> Vec<StateDelta> {
-    let acct = |l: &str| trace.address_of(l).unwrap_or("unknown").to_string();
-    let mut v = vec![
-        delta(
-            "escrow_recorded",
-            &acct("escrow_state"),
-            before.escrow_recorded,
-            after.escrow_recorded,
-        ),
-        delta(
-            "vault_amount",
-            &acct("vault"),
-            before.vault_amount,
-            after.vault_amount,
-        ),
-        delta(
-            "depositor_balance",
-            &acct("depositor_source"),
-            before.depositor_balance,
-            after.depositor_balance,
-        ),
-    ];
-    if before.vault_withheld.is_some() || after.vault_withheld.is_some() {
-        v.push(delta(
-            "vault_withheld",
-            &acct("vault"),
-            before.vault_withheld.unwrap_or(0),
-            after.vault_withheld.unwrap_or(0),
-        ));
+fn evidence(trace: &ExecutionTrace, step: &StepRecord) -> Vec<StateDelta> {
+    match trace.observation_model {
+        ObservationModel::Escrow => {
+            let before = &step.before;
+            let after = &step.after;
+            let acct = |l: &str| trace.address_of(l).unwrap_or("unknown").to_string();
+            let mut v = vec![
+                delta(
+                    "escrow_recorded",
+                    &acct("escrow_state"),
+                    before.escrow_recorded,
+                    after.escrow_recorded,
+                ),
+                delta(
+                    "vault_amount",
+                    &acct("vault"),
+                    before.vault_amount,
+                    after.vault_amount,
+                ),
+                delta(
+                    "depositor_balance",
+                    &acct("depositor_source"),
+                    before.depositor_balance,
+                    after.depositor_balance,
+                ),
+            ];
+            if before.vault_withheld.is_some() || after.vault_withheld.is_some() {
+                v.push(delta(
+                    "vault_withheld",
+                    &acct("vault"),
+                    before.vault_withheld.unwrap_or(0),
+                    after.vault_withheld.unwrap_or(0),
+                ));
+            }
+            v
+        }
+        ObservationModel::Generic => step
+            .observation
+            .as_ref()
+            .map(|obs| {
+                obs.value_flows
+                    .iter()
+                    .filter_map(|f| {
+                        let before = u64::try_from(f.before).ok()?;
+                        let after = u64::try_from(f.after).ok()?;
+                        Some(StateDelta {
+                            label: format!("{}:{}", f.account, f.kind),
+                            account: trace
+                                .address_of(&f.account)
+                                .unwrap_or(&f.account)
+                                .to_string(),
+                            before,
+                            after,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
-    v
 }
 
 fn severity_for(id: &str) -> (Severity, &'static str) {
@@ -923,7 +1414,7 @@ pub fn findings_with_catalog(
             class: OutcomeClass::InvariantViolation,
             expected: expected_desc,
             observed: format!("step {}: {observed}", e.step_index),
-            deltas: evidence(trace, &step.before, &step.after),
+            deltas: evidence(trace, step),
             logs: step.logs.clone(),
             severity,
             severity_rationale: rationale.into(),

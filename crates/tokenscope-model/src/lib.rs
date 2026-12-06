@@ -22,7 +22,10 @@ pub use scenario::{
     Action, MAX_ACTIONS, MAX_BASIS_POINTS, MAX_EXTENSIONS, MAX_NAME_LEN, MintExtension, MintSpec,
     Mismatch, Scenario, TransferFeeParams,
 };
-pub use trace::{AccountRef, ExecutionTrace, Snapshot, StepRecord, StepStatus};
+pub use trace::{
+    AccountRef, ExecutionTrace, ObservationModel, ObservedPrivilegeChange, ObservedStateDelta,
+    ObservedValueFlow, Snapshot, StepObservation, StepRecord, StepStatus,
+};
 
 /// Version of the persisted JSON formats produced by this crate (see `FORMAT.md`).
 pub const SCHEMA_VERSION: u32 = 1;

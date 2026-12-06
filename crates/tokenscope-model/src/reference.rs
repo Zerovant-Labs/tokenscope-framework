@@ -283,6 +283,12 @@ impl TokenReferenceModel {
             Action::ReinitEscrow => {
                 return Err(ReferenceError::Unauthorized);
             }
+
+            Action::Generic { .. } => {
+                return Err(ReferenceError::PreconditionFailed(
+                    "generic action is outside the escrow reference model".into(),
+                ));
+            }
         }
 
         self.snapshot = next;

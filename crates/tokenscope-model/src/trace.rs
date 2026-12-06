@@ -4,6 +4,91 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Action, RawSnapshot, SCHEMA_VERSION};
 
+/// Which observation contract populates an [`ExecutionTrace`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObservationModel {
+    /// Escrow domain [`Snapshot`] fields (`initial`, `before`, `after`) are authoritative.
+    #[default]
+    Escrow,
+    /// Target-agnostic [`StepObservation`] and [`RawSnapshot`] fields are authoritative;
+    /// legacy [`Snapshot`] fields are unused placeholders and must not drive escrow invariants.
+    Generic,
+}
+
+impl ObservationModel {
+    /// Whether this observation model is the legacy escrow domain model.
+    pub fn is_escrow(&self) -> bool {
+        matches!(self, Self::Escrow)
+    }
+}
+
+/// Normalized balance/accounting flow emitted from real SVM account diffs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedValueFlow {
+    /// Asset identifier (mint label, `"SOL"`, or watched token asset).
+    pub asset: String,
+    /// Account label.
+    pub account: String,
+    /// Account economic role.
+    pub role: String,
+    /// Logical owner label (or Base58 pubkey) owning this account on-chain.
+    #[serde(default)]
+    pub owner: String,
+    /// Quantity before the step.
+    pub before: i128,
+    /// Quantity after the step.
+    pub after: i128,
+    /// Delta (`after - before`).
+    pub delta: i128,
+    /// Flow classification (`balance`, `supply`, `liability`, `reserve`, `shares`, `fee`).
+    pub kind: String,
+}
+
+/// Normalized state/byte delta emitted from real SVM account diffs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedStateDelta {
+    /// Watched field name or `raw_data_digest`.
+    pub var_name: String,
+    /// Owning account label.
+    pub contract: String,
+    /// String/integer representation before the step.
+    pub before: serde_json::Value,
+    /// String/integer representation after the step.
+    pub after: serde_json::Value,
+}
+
+/// Normalized authority/pubkey mutation observed during a call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedPrivilegeChange {
+    /// Subject identifier (`<account>@<offset>` or `<account>.owner`).
+    pub subject: String,
+    /// Action tag (`authority_change`, `token_owner_change`, `delegate_change`).
+    pub action: String,
+    /// Caller label.
+    pub actor: String,
+    /// Caller role.
+    pub actor_role: String,
+    /// Account label whose authority slot changed.
+    pub target: String,
+    /// Human-readable `before -> after` detail.
+    pub detail: String,
+}
+
+/// Target-agnostic transition observation captured for one step.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepObservation {
+    /// Objective balance/supply/liability/reserve/shares/fee deltas across tracked accounts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub value_flows: Vec<ObservedValueFlow>,
+    /// Watched byte fields and raw data digests that changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub state_deltas: Vec<ObservedStateDelta>,
+    /// Observed authority pubkey or token ownership mutations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub privilege_changes: Vec<ObservedPrivilegeChange>,
+}
+
 /// Real account quantities observed after setup and after each step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -77,6 +162,9 @@ pub struct StepRecord {
     /// Raw account state after the action (generic layer, omitted when not captured).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_after: Option<RawSnapshot>,
+    /// Objective value flows, watched field deltas, and privilege mutations (generic layer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<StepObservation>,
 }
 
 /// A named address involved in the run, for evidence.
@@ -106,10 +194,13 @@ pub struct ExecutionTrace {
     /// Raw account state after setup (generic layer, omitted when not captured).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_initial: Option<RawSnapshot>,
+    /// Observation contract populated on this trace (`Escrow` by default for v1 compatibility).
+    #[serde(default, skip_serializing_if = "ObservationModel::is_escrow")]
+    pub observation_model: ObservationModel,
 }
 
 impl ExecutionTrace {
-    /// Create an empty trace.
+    /// Create an empty escrow-domain trace.
     pub fn new(
         scenario_id: String,
         target: String,
@@ -124,6 +215,26 @@ impl ExecutionTrace {
             accounts,
             steps: Vec::new(),
             raw_initial: None,
+            observation_model: ObservationModel::Escrow,
+        }
+    }
+
+    /// Create an empty target-agnostic generic trace backed by raw and objective observations.
+    pub fn new_generic(
+        scenario_id: String,
+        target: String,
+        raw_initial: RawSnapshot,
+        accounts: Vec<AccountRef>,
+    ) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            scenario_id,
+            target,
+            initial: Snapshot::default(),
+            accounts,
+            steps: Vec::new(),
+            raw_initial: Some(raw_initial),
+            observation_model: ObservationModel::Generic,
         }
     }
 
@@ -197,11 +308,57 @@ mod tests {
             compute_units: 9,
             raw_before: None,
             raw_after: None,
+            observation: None,
         });
         let json = serde_json::to_string(&t).unwrap();
+        assert!(!json.contains("observation_model"));
+        assert!(!json.contains("\"observation\""));
         assert_eq!(serde_json::from_str::<ExecutionTrace>(&json).unwrap(), t);
         assert_eq!(t.address_of("vault"), Some("A"));
         assert_eq!(t.address_of("nope"), None);
         assert!(json.contains("\"status\":\"failed\""));
+    }
+
+    #[test]
+    fn generic_trace_round_trips_observation_model_and_step_observations() {
+        let mut t = ExecutionTrace::new_generic(
+            "sc_gen".into(),
+            "custom-sbf".into(),
+            RawSnapshot::default(),
+            vec![AccountRef {
+                label: "vault".into(),
+                address: "V1".into(),
+            }],
+        );
+        t.steps.push(StepRecord {
+            index: 0,
+            action: Action::generic_with_amount(0, 1_000),
+            before: Snapshot::default(),
+            after: Snapshot::default(),
+            status: StepStatus::Ok,
+            logs: vec![],
+            compute_units: 120,
+            raw_before: Some(RawSnapshot::default()),
+            raw_after: Some(RawSnapshot::default()),
+            observation: Some(StepObservation {
+                value_flows: vec![ObservedValueFlow {
+                    asset: "mint".into(),
+                    account: "vault".into(),
+                    role: "vault".into(),
+                    owner: "auth".into(),
+                    before: 0,
+                    after: 980,
+                    delta: 980,
+                    kind: "balance".into(),
+                }],
+                state_deltas: vec![],
+                privilege_changes: vec![],
+            }),
+        });
+        let json = t.to_json();
+        assert!(json.contains("\"observation_model\": \"generic\""));
+        let back = ExecutionTrace::from_json(&json).unwrap();
+        assert_eq!(back, t);
+        assert_eq!(back.observation_model, ObservationModel::Generic);
     }
 }

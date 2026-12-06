@@ -63,6 +63,10 @@ Design rules:
 
 ## Extension points
 
-A new target needs: an adapter (setup, instruction builders, snapshot decoding), scenario
-templates, and invariants over its trace type. The current `ExecutionTrace`/`Snapshot` types are
-escrow-shaped; generalizing them is future work and is deliberately not pre-built.
+A new target can register either a custom `TargetAdapter` (`Engine::register_target`) or a declarative
+`GenericBatchSpec` (`Engine::register_sbf_target`). Generic targets execute via `Action::Generic` slots
+and emit `ObservationModel::Generic` traces carrying `RawSnapshot` and `StepObservation` (`value_flows`,
+`state_deltas`, `privilege_changes`) rather than escrow `Snapshot` fields. `Invariant::is_applicable`
+ensures escrow-only invariants return `NotApplicable` on generic traces while global/objective invariants
+(`INV-ATOM-001`, `INV-AUTH-001`, and vault/liability-applicable `INV-ACCT-001`/`INV-SOLV-001`/`INV-DILUT-001`/
+`INV-ZERO-001`) and registered custom invariants evaluate real decoded state.

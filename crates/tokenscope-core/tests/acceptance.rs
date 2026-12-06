@@ -213,6 +213,7 @@ impl tokenscope_core::TargetAdapter for MockVaultAdapter {
             compute_units: 450,
             raw_before: None,
             raw_after: None,
+            observation: None,
         };
         Ok(tokenscope_model::ExecutionTrace {
             schema_version: 1,
@@ -222,6 +223,7 @@ impl tokenscope_core::TargetAdapter for MockVaultAdapter {
             steps: vec![step],
             accounts: vec![],
             raw_initial: None,
+            observation_model: tokenscope_model::ObservationModel::Escrow,
         })
     }
 }
@@ -352,4 +354,509 @@ fn extended_invariants_evaluated_on_real_vulnerable_and_corrected_contracts() {
     let hooked = by_name(&prof_camp, "profile-hooked-rwa-pause-freeze");
     assert_eq!(hooked.outcome, OutcomeClass::ExecutionFailure);
     assert!(hooked.findings.is_empty(), "{:#?}", hooked.findings);
+}
+
+struct HookFlagInvariant;
+
+impl tokenscope_core::Invariant for HookFlagInvariant {
+    fn def(&self) -> tokenscope_core::InvariantDef {
+        tokenscope_core::InvariantDef {
+            id: "INV-HOOK-FLAG-001",
+            name: "Hook SetReject toggles raw account digest",
+            description: "Successful SetReject steps mutate the hook counter account bytes.",
+            preconditions: &["target is demo-hook-generic", "step succeeded"],
+            expected: "raw_data_digest delta present on counter",
+            exceptions: &[],
+            level: tokenscope_invariants::InvariantLevel::Custom,
+        }
+    }
+
+    fn is_applicable(&self, trace: &tokenscope_model::ExecutionTrace) -> bool {
+        trace.target == "demo-hook-generic"
+            && trace.observation_model == tokenscope_model::ObservationModel::Generic
+    }
+
+    fn evaluate(&self, step: &tokenscope_model::StepRecord) -> tokenscope_invariants::Verdict {
+        if step.status != tokenscope_model::StepStatus::Ok {
+            return tokenscope_invariants::Verdict::NotApplicable;
+        }
+        let mutated = step.observation.as_ref().is_some_and(|obs| {
+            obs.state_deltas
+                .iter()
+                .any(|d| d.contract == "counter" && d.var_name == "raw_data_digest")
+        });
+        if mutated {
+            tokenscope_invariants::Verdict::Held
+        } else {
+            tokenscope_invariants::Verdict::Violated {
+                observed: "counter account raw_data_digest did not change".into(),
+            }
+        }
+    }
+}
+
+fn demo_hook_generic_spec() -> tokenscope_core::GenericBatchSpec {
+    use tokenscope_adapter::{
+        AccountSetupSpec, GenericBatchSpec, GenericSbfConfig, SbfAccountMetaSpec, SbfCallSpec,
+        default_program_dir,
+    };
+    GenericBatchSpec {
+        config: GenericSbfConfig {
+            target_id: "demo-hook-generic".into(),
+            program_id: None,
+            elf_path: default_program_dir().join("demo_hook.so"),
+            extra_programs: vec![],
+            mints: vec![],
+            accounts: vec![AccountSetupSpec {
+                label: "counter".into(),
+                pubkey: None,
+                role: "protocol".into(),
+                kind: "program_owned".into(),
+                mint: None,
+                owner_label: Some("target".into()),
+                associated: false,
+                initial_amount: None,
+                lamports: None,
+                space: Some(17),
+                data_hex: None,
+                pda_seeds: vec![],
+                pda_program_label: None,
+                u64_fields: vec![],
+                authority_offsets: vec![],
+            }],
+            setup_calls: vec![],
+        },
+        scenario: None,
+        calls: vec![
+            SbfCallSpec {
+                program_label: None,
+                data_hex: "f001".into(),
+                accounts: vec![SbfAccountMetaSpec {
+                    label: "counter".into(),
+                    pubkey: None,
+                    is_signer: false,
+                    is_writable: true,
+                }],
+                caller_label: Some("payer".into()),
+                caller_role: Some("admin".into()),
+                fn_name: Some("set_reject_on".into()),
+            },
+            SbfCallSpec {
+                program_label: None,
+                data_hex: "f000".into(),
+                accounts: vec![SbfAccountMetaSpec {
+                    label: "counter".into(),
+                    pubkey: None,
+                    is_signer: false,
+                    is_writable: true,
+                }],
+                caller_label: Some("payer".into()),
+                caller_role: Some("admin".into()),
+                fn_name: Some("set_reject_off".into()),
+            },
+            SbfCallSpec {
+                program_label: None,
+                data_hex: String::new(),
+                accounts: vec![SbfAccountMetaSpec {
+                    label: "counter".into(),
+                    pubkey: None,
+                    is_signer: false,
+                    is_writable: true,
+                }],
+                caller_label: Some("payer".into()),
+                caller_role: Some("attacker".into()),
+                fn_name: Some("invalid_empty".into()),
+            },
+        ],
+        checks: vec![],
+    }
+}
+
+fn generic_escrow_spec(target_id: &str, elf_name: &str) -> tokenscope_core::GenericBatchSpec {
+    use tokenscope_adapter::{
+        AccountSetupSpec, GenericBatchSpec, GenericSbfConfig, MintSetupSpec, SbfAccountMetaSpec,
+        SbfCallSpec, SeedSpec, U64FieldSpec, default_program_dir,
+    };
+    let meta = |label: &str, is_signer: bool, is_writable: bool| SbfAccountMetaSpec {
+        label: label.into(),
+        pubkey: None,
+        is_signer,
+        is_writable,
+    };
+    GenericBatchSpec {
+        config: GenericSbfConfig {
+            target_id: target_id.into(),
+            program_id: None,
+            elf_path: default_program_dir().join(elf_name),
+            extra_programs: vec![],
+            mints: vec![MintSetupSpec {
+                label: "mint".into(),
+                seed_label: None,
+                decimals: 6,
+                transfer_fee_bp: None,
+                maximum_fee: None,
+                pausable: false,
+                default_frozen: None,
+                freeze_authority: None,
+                permanent_delegate: None,
+                hook_program_label: None,
+            }],
+            accounts: vec![
+                AccountSetupSpec {
+                    label: "depositor".into(),
+                    pubkey: None,
+                    role: "depositor".into(),
+                    kind: "system".into(),
+                    mint: None,
+                    owner_label: None,
+                    associated: false,
+                    initial_amount: None,
+                    lamports: None,
+                    space: None,
+                    data_hex: None,
+                    pda_seeds: vec![],
+                    pda_program_label: None,
+                    u64_fields: vec![],
+                    authority_offsets: vec![],
+                },
+                AccountSetupSpec {
+                    label: "escrow_state".into(),
+                    pubkey: None,
+                    role: "protocol".into(),
+                    kind: "program_owned".into(),
+                    mint: None,
+                    owner_label: Some("target".into()),
+                    associated: false,
+                    initial_amount: None,
+                    lamports: None,
+                    space: Some(105),
+                    data_hex: None,
+                    pda_seeds: vec![],
+                    pda_program_label: None,
+                    u64_fields: vec![U64FieldSpec {
+                        name: "escrow_recorded".into(),
+                        offset: 97,
+                        kind: "liability".into(),
+                        asset: Some("mint".into()),
+                    }],
+                    authority_offsets: vec![1],
+                },
+                AccountSetupSpec {
+                    label: "escrow_authority".into(),
+                    pubkey: None,
+                    role: "protocol".into(),
+                    kind: "pda".into(),
+                    mint: None,
+                    owner_label: None,
+                    associated: false,
+                    initial_amount: None,
+                    lamports: None,
+                    space: None,
+                    data_hex: None,
+                    pda_seeds: vec![
+                        SeedSpec::Utf8 {
+                            value: "escrow".into(),
+                        },
+                        SeedSpec::Account {
+                            label: "escrow_state".into(),
+                        },
+                    ],
+                    pda_program_label: None,
+                    u64_fields: vec![],
+                    authority_offsets: vec![],
+                },
+                AccountSetupSpec {
+                    label: "vault".into(),
+                    pubkey: None,
+                    role: "vault".into(),
+                    kind: "token".into(),
+                    mint: Some("mint".into()),
+                    owner_label: Some("escrow_authority".into()),
+                    associated: false,
+                    initial_amount: Some(0),
+                    lamports: None,
+                    space: None,
+                    data_hex: None,
+                    pda_seeds: vec![],
+                    pda_program_label: None,
+                    u64_fields: vec![],
+                    authority_offsets: vec![],
+                },
+                AccountSetupSpec {
+                    label: "depositor_source".into(),
+                    pubkey: None,
+                    role: "depositor".into(),
+                    kind: "token".into(),
+                    mint: Some("mint".into()),
+                    owner_label: Some("depositor".into()),
+                    associated: false,
+                    initial_amount: Some(10_000),
+                    lamports: None,
+                    space: None,
+                    data_hex: None,
+                    pda_seeds: vec![],
+                    pda_program_label: None,
+                    u64_fields: vec![],
+                    authority_offsets: vec![],
+                },
+            ],
+            setup_calls: vec![SbfCallSpec {
+                program_label: None,
+                data_hex: "00".into(),
+                accounts: vec![
+                    meta("escrow_state", false, true),
+                    meta("depositor", true, false),
+                    meta("mint", false, false),
+                    meta("vault", false, false),
+                ],
+                caller_label: Some("depositor".into()),
+                caller_role: Some("depositor".into()),
+                fn_name: Some("init".into()),
+            }],
+        },
+        scenario: None,
+        calls: vec![
+            SbfCallSpec {
+                program_label: None,
+                data_hex: "01e803000000000000".into(),
+                accounts: vec![
+                    meta("escrow_state", false, true),
+                    meta("depositor", true, false),
+                    meta("depositor_source", false, true),
+                    meta("vault", false, true),
+                    meta("mint", false, false),
+                    meta("token2022", false, false),
+                ],
+                caller_label: Some("depositor".into()),
+                caller_role: Some("depositor".into()),
+                fn_name: Some("deposit".into()),
+            },
+            SbfCallSpec {
+                program_label: None,
+                data_hex: "02".into(),
+                accounts: vec![
+                    meta("escrow_state", false, true),
+                    meta("depositor", true, false),
+                    meta("vault", false, true),
+                    meta("depositor_source", false, true),
+                    meta("mint", false, false),
+                    meta("token2022", false, false),
+                    meta("escrow_authority", false, false),
+                ],
+                caller_label: Some("depositor".into()),
+                caller_role: Some("depositor".into()),
+                fn_name: Some("withdraw".into()),
+            },
+        ],
+        checks: vec![],
+    }
+}
+
+#[test]
+fn generic_non_escrow_sbf_target_enforces_applicability_and_custom_invariants() {
+    let mut engine = Engine::with_extended_invariants();
+    engine
+        .register_sbf_target(demo_hook_generic_spec())
+        .register_invariant(HookFlagInvariant);
+    assert!(
+        engine
+            .known_targets()
+            .iter()
+            .any(|t| t == "demo-hook-generic")
+    );
+
+    let scenario = Scenario {
+        schema_version: tokenscope_model::SCHEMA_VERSION,
+        name: "hook-toggle-and-reject".into(),
+        seed: 7,
+        target: "demo-hook-generic".into(),
+        mint: tokenscope_model::MintSpec {
+            decimals: 6,
+            transfer_fee: None,
+        },
+        extensions: vec![],
+        initial_balance: 0,
+        actions: vec![
+            Action::generic(0),
+            Action::generic(1),
+            Action::generic_rejected(2),
+        ],
+    };
+
+    let run = engine.run_scenario(&scenario);
+    assert_eq!(run.outcome, OutcomeClass::Pass, "{run:#?}");
+    assert!(run.findings.is_empty(), "{:#?}", run.findings);
+
+    let trace = run.trace.as_ref().expect("generic trace");
+    assert_eq!(
+        trace.observation_model,
+        tokenscope_model::ObservationModel::Generic
+    );
+    let applicable_ids: Vec<&str> = engine
+        .registry()
+        .applicable_catalog(trace)
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert!(
+        applicable_ids.contains(&"INV-ATOM-001"),
+        "{applicable_ids:?}"
+    );
+    assert!(
+        applicable_ids.contains(&"INV-AUTH-001"),
+        "{applicable_ids:?}"
+    );
+    assert!(
+        applicable_ids.contains(&"INV-HOOK-FLAG-001"),
+        "{applicable_ids:?}"
+    );
+    for excluded in [
+        "INV-ACCT-001",
+        "INV-SOLV-001",
+        "INV-CONS-001",
+        "INV-CUST-001",
+        "INV-PAUSE-001",
+        "INV-FREEZE-001",
+        "INV-CPI-001",
+        "INV-HOOK-001",
+    ] {
+        assert!(
+            !applicable_ids.contains(&excluded),
+            "{excluded} must not apply to non-vault generic target: {applicable_ids:?}"
+        );
+    }
+
+    let evals = engine.registry().evaluate(trace);
+    assert!(tokenscope_core::has_applicable_verdicts(&evals));
+
+    let bad_slot = Scenario {
+        actions: vec![Action::generic(42)],
+        ..scenario
+    };
+    let err_run = engine.run_scenario(&bad_slot);
+    assert_eq!(err_run.outcome, OutcomeClass::SetupError);
+    assert!(err_run.findings.is_empty());
+}
+
+#[test]
+fn generic_sbf_target_runs_campaign_replays_and_minimizes_through_engine() {
+    let mut engine = Engine::new();
+    engine
+        .register_sbf_target(generic_escrow_spec(
+            "generic-escrow-vulnerable",
+            "demo_escrow_vulnerable.so",
+        ))
+        .register_sbf_target(generic_escrow_spec(
+            "generic-escrow-corrected",
+            "demo_escrow_corrected.so",
+        ));
+
+    let fee_scenario = |target: &str| Scenario {
+        schema_version: tokenscope_model::SCHEMA_VERSION,
+        name: "generic-2pct-noisy".into(),
+        seed: 11,
+        target: target.into(),
+        mint: tokenscope_model::MintSpec {
+            decimals: 6,
+            transfer_fee: Some(tokenscope_model::TransferFeeParams {
+                basis_points: 200,
+                maximum_fee: u64::MAX,
+            }),
+        },
+        extensions: vec![],
+        initial_balance: 10_000,
+        actions: vec![
+            Action::generic_with_amount(0, 500),
+            Action::generic(1),
+            Action::generic_with_amount(0, 1_000),
+        ],
+    };
+    let control_scenario = |target: &str| Scenario {
+        schema_version: tokenscope_model::SCHEMA_VERSION,
+        name: "generic-plain-control".into(),
+        seed: 12,
+        target: target.into(),
+        mint: tokenscope_model::MintSpec {
+            decimals: 6,
+            transfer_fee: None,
+        },
+        extensions: vec![],
+        initial_balance: 10_000,
+        actions: vec![Action::generic_with_amount(0, 1_000)],
+    };
+
+    let vuln_camp = engine.run_campaign(
+        "generic-escrow-vulnerable",
+        11,
+        &[
+            fee_scenario("generic-escrow-vulnerable"),
+            control_scenario("generic-escrow-vulnerable"),
+        ],
+    );
+    assert_eq!(vuln_camp.runs[0].outcome, OutcomeClass::InvariantViolation);
+    assert_eq!(vuln_camp.runs[1].outcome, OutcomeClass::Pass);
+    let acct_finding = vuln_camp.runs[0]
+        .findings
+        .iter()
+        .find(|f| f.invariant_id == "INV-ACCT-001")
+        .expect("generic vulnerable must trigger INV-ACCT-001");
+    assert!(
+        vuln_camp.runs[0]
+            .findings
+            .iter()
+            .any(|f| f.invariant_id == "INV-SOLV-001"),
+        "generic vulnerable must trigger INV-SOLV-001"
+    );
+    assert!(
+        acct_finding.deltas.iter().all(|d| d.account != "unknown"),
+        "generic findings must carry resolved addresses: {:?}",
+        acct_finding.deltas
+    );
+
+    let corr_camp = engine.run_campaign(
+        "generic-escrow-corrected",
+        11,
+        &[
+            fee_scenario("generic-escrow-corrected"),
+            control_scenario("generic-escrow-corrected"),
+        ],
+    );
+    assert_eq!(corr_camp.totals().invariant_violations, 0, "{corr_camp:#?}");
+    assert_eq!(corr_camp.totals().passed, 2);
+
+    let replay = engine.replay_finding(acct_finding);
+    assert!(replay.reproduced);
+    assert_eq!(replay.run, vuln_camp.runs[0]);
+
+    let (minimized_finding, report) = engine
+        .minimize(acct_finding, tokenscope_shrinker::ShrinkConfig::default())
+        .expect("generic finding must minimize");
+    let min_sc = minimized_finding
+        .minimized
+        .expect("minimized scenario present");
+    assert_eq!(
+        min_sc.actions.len(),
+        1,
+        "should shrink 3 steps to 1: {min_sc:?}"
+    );
+    assert!(
+        min_sc.actions[0].amount().unwrap_or(u64::MAX) < 500,
+        "should shrink amount below 500: {:?}",
+        min_sc.actions[0]
+    );
+    assert!(report.accepted > 0);
+}
+
+#[test]
+fn existing_escrow_scenario_and_finding_ids_are_preserved() {
+    let engine = Engine::new();
+    let sc = &builtin_suite(VULN)[1];
+    assert_eq!(sc.id(), "sc_3573a0f4384e7945");
+    let run = engine.run_scenario(sc);
+    let acct = run
+        .findings
+        .iter()
+        .find(|f| f.invariant_id == "INV-ACCT-001")
+        .expect("INV-ACCT-001 finding");
+    assert_eq!(acct.id, "fd_eb4facd442285199");
 }

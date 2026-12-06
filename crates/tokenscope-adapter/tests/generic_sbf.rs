@@ -5,7 +5,11 @@ use std::path::PathBuf;
 use tokenscope_adapter::{
     AccountSetupSpec, CheckLocation, CheckSpec, GenericBatchSpec, GenericSbfAdapter,
     GenericSbfConfig, MintSetupSpec, QuantitySpec, SbfAccountMetaSpec, SbfCallSpec, SbfRpcHandler,
-    SbfRpcRequest, SeedSpec, U64FieldSpec, default_program_dir, findings_to_sarif,
+    SbfRpcRequest, SeedSpec, TargetAdapter, U64FieldSpec, default_program_dir, findings_to_sarif,
+};
+use tokenscope_executor::ExecError;
+use tokenscope_model::{
+    Action, MintSpec, ObservationModel, SCHEMA_VERSION, Scenario, StepStatus, TransferFeeParams,
 };
 
 fn build_escrow_generic_config(elf_name: &str) -> GenericSbfConfig {
@@ -392,4 +396,292 @@ fn generic_sbf_explicit_program_owned_pubkey_is_preserved() {
     );
     let ins = sess.inspect_label("escrow_state").expect("inspect state");
     assert_eq!(ins.data.len(), 105);
+}
+
+fn scenario_for(
+    target: &str,
+    transfer_fee: Option<TransferFeeParams>,
+    actions: Vec<Action>,
+) -> Scenario {
+    Scenario {
+        schema_version: SCHEMA_VERSION,
+        name: "generic-adapter-test".into(),
+        seed: 7,
+        target: target.into(),
+        mint: MintSpec {
+            decimals: 6,
+            transfer_fee,
+        },
+        extensions: vec![],
+        initial_balance: 5_000,
+        actions,
+    }
+}
+
+#[test]
+fn generic_sbf_adapter_rejects_target_mismatch() {
+    let adapter = GenericSbfAdapter::new(GenericBatchSpec {
+        config: build_escrow_generic_config("demo_escrow_vulnerable.so"),
+        scenario: None,
+        calls: vec![deposit_call(1_000)],
+        checks: vec![],
+    });
+    let sc = scenario_for("wrong-target", None, vec![Action::generic(0)]);
+    let err = adapter.run(&sc).expect_err("target mismatch must fail");
+    match err {
+        ExecError::Setup { step, detail } => {
+            assert_eq!(step, "target-mismatch");
+            assert!(detail.contains("wrong-target"), "{detail}");
+        }
+        other => panic!("expected ExecError::Setup, got {other:?}"),
+    }
+}
+
+#[test]
+fn generic_sbf_adapter_rejects_action_call_length_mismatch() {
+    let one_call = GenericSbfAdapter::new(GenericBatchSpec {
+        config: build_escrow_generic_config("demo_escrow_vulnerable.so"),
+        scenario: None,
+        calls: vec![deposit_call(1_000)],
+        checks: vec![],
+    });
+    let target = one_call.target_id().to_string();
+    let two_actions = scenario_for(
+        &target,
+        None,
+        vec![
+            Action::Deposit { amount: 1_000 },
+            Action::Deposit { amount: 500 },
+        ],
+    );
+    match one_call.run(&two_actions) {
+        Err(ExecError::Setup { step, .. }) => assert_eq!(step, "action-call-count-mismatch"),
+        other => panic!("expected ExecError::Setup for 1 call vs 2 actions, got {other:?}"),
+    }
+
+    let two_calls = GenericSbfAdapter::new(GenericBatchSpec {
+        config: build_escrow_generic_config("demo_escrow_vulnerable.so"),
+        scenario: None,
+        calls: vec![deposit_call(1_000), deposit_call(500)],
+        checks: vec![],
+    });
+    let one_action = scenario_for(&target, None, vec![Action::Deposit { amount: 1_000 }]);
+    match two_calls.run(&one_action) {
+        Err(ExecError::Setup { step, .. }) => assert_eq!(step, "action-call-count-mismatch"),
+        other => panic!("expected ExecError::Setup for 2 calls vs 1 action, got {other:?}"),
+    }
+}
+
+#[test]
+fn generic_sbf_adapter_rejects_action_kind_mismatch() {
+    let adapter = GenericSbfAdapter::new(GenericBatchSpec {
+        config: build_escrow_generic_config("demo_escrow_vulnerable.so"),
+        scenario: None,
+        calls: vec![deposit_call(1_000)],
+        checks: vec![],
+    });
+    let sc = scenario_for(adapter.target_id(), None, vec![Action::Withdraw]);
+    match adapter.run(&sc) {
+        Err(ExecError::Setup { step, detail }) => {
+            assert_eq!(step, "action-kind-mismatch");
+            assert!(detail.contains("withdraw"), "{detail}");
+        }
+        other => panic!("expected ExecError::Setup for action kind mismatch, got {other:?}"),
+    }
+}
+
+#[test]
+fn generic_sbf_adapter_rejects_out_of_bounds_generic_slot() {
+    let adapter = GenericSbfAdapter::new(GenericBatchSpec {
+        config: build_escrow_generic_config("demo_escrow_vulnerable.so"),
+        scenario: None,
+        calls: vec![deposit_call(1_000)],
+        checks: vec![],
+    });
+    let sc = scenario_for(adapter.target_id(), None, vec![Action::generic(99)]);
+    match adapter.run(&sc) {
+        Err(ExecError::Setup { step, detail }) => {
+            assert_eq!(step, "action-slot-out-of-bounds");
+            assert!(detail.contains("99"), "{detail}");
+        }
+        other => panic!("expected ExecError::Setup for out-of-bounds slot, got {other:?}"),
+    }
+}
+
+fn build_demo_hook_batch() -> GenericBatchSpec {
+    let dir: PathBuf = default_program_dir();
+    GenericBatchSpec {
+        config: GenericSbfConfig {
+            target_id: "demo-hook-generic".into(),
+            program_id: None,
+            elf_path: dir.join("demo_hook.so"),
+            extra_programs: vec![],
+            mints: vec![],
+            accounts: vec![AccountSetupSpec {
+                label: "counter".into(),
+                pubkey: None,
+                role: "protocol".into(),
+                kind: "program_owned".into(),
+                mint: None,
+                owner_label: Some("target".into()),
+                associated: false,
+                initial_amount: None,
+                lamports: None,
+                space: Some(17),
+                data_hex: None,
+                pda_seeds: vec![],
+                pda_program_label: None,
+                u64_fields: vec![],
+                authority_offsets: vec![],
+            }],
+            setup_calls: vec![],
+        },
+        scenario: None,
+        calls: vec![
+            SbfCallSpec {
+                program_label: None,
+                data_hex: "f001".into(),
+                accounts: vec![SbfAccountMetaSpec {
+                    label: "counter".into(),
+                    pubkey: None,
+                    is_signer: false,
+                    is_writable: true,
+                }],
+                caller_label: Some("payer".into()),
+                caller_role: Some("admin".into()),
+                fn_name: Some("set_reject_on".into()),
+            },
+            SbfCallSpec {
+                program_label: None,
+                data_hex: "f000".into(),
+                accounts: vec![SbfAccountMetaSpec {
+                    label: "counter".into(),
+                    pubkey: None,
+                    is_signer: false,
+                    is_writable: true,
+                }],
+                caller_label: Some("payer".into()),
+                caller_role: Some("admin".into()),
+                fn_name: Some("set_reject_off".into()),
+            },
+        ],
+        checks: vec![],
+    }
+}
+
+#[test]
+fn generic_sbf_adapter_runs_non_escrow_demo_hook_with_generic_observations() {
+    let adapter = GenericSbfAdapter::new(build_demo_hook_batch());
+    let sc = scenario_for(
+        adapter.target_id(),
+        None,
+        vec![Action::generic(0), Action::generic(1)],
+    );
+    let trace1 = adapter.run(&sc).expect("demo_hook generic run 1");
+    let trace2 = adapter.run(&sc).expect("demo_hook generic run 2");
+
+    assert_eq!(trace1.observation_model, ObservationModel::Generic);
+    assert!(trace1.raw_initial.is_some());
+    assert!(
+        trace1.accounts.windows(2).all(|w| w[0].label <= w[1].label),
+        "accounts must be deterministically sorted by label: {:?}",
+        trace1.accounts
+    );
+    assert_eq!(trace1.accounts, trace2.accounts);
+
+    assert_eq!(trace1.steps.len(), 2);
+    let s0 = &trace1.steps[0];
+    let s1 = &trace1.steps[1];
+    assert_eq!(s0.status, StepStatus::Ok);
+    assert_eq!(s1.status, StepStatus::Ok);
+    assert!(s0.raw_before.is_some() && s0.raw_after.is_some());
+    assert!(s1.raw_before.is_some() && s1.raw_after.is_some());
+
+    let obs0 = s0.observation.as_ref().expect("step 0 observation");
+    let obs1 = s1.observation.as_ref().expect("step 1 observation");
+    let d0 = obs0
+        .state_deltas
+        .iter()
+        .find(|d| d.contract == "counter" && d.var_name == "raw_data_digest")
+        .expect("step 0 raw_data_digest delta on counter");
+    let d1 = obs1
+        .state_deltas
+        .iter()
+        .find(|d| d.contract == "counter" && d.var_name == "raw_data_digest")
+        .expect("step 1 raw_data_digest delta on counter");
+    assert_ne!(d0.before, d0.after);
+    assert_eq!(d0.after, d1.before);
+    assert_eq!(d0.before, d1.after);
+}
+
+#[test]
+fn generic_sbf_adapter_with_scenario_mint_drives_fee_vs_plain_control() {
+    let adapter = GenericSbfAdapter::with_scenario_mint(GenericBatchSpec {
+        config: build_escrow_generic_config("demo_escrow_vulnerable.so"),
+        scenario: None,
+        calls: vec![deposit_call(1)],
+        checks: vec![],
+    });
+    assert_eq!(adapter.batch().calls.len(), 1);
+
+    let fee_sc = scenario_for(
+        adapter.target_id(),
+        Some(TransferFeeParams {
+            basis_points: 200,
+            maximum_fee: u64::MAX,
+        }),
+        vec![Action::generic_with_amount(0, 1_000)],
+    );
+    let plain_sc = scenario_for(
+        adapter.target_id(),
+        None,
+        vec![Action::generic_with_amount(0, 1_000)],
+    );
+
+    let fee_trace = adapter.run(&fee_sc).expect("2% fee scenario run");
+    let plain_trace = adapter.run(&plain_sc).expect("0% plain control run");
+
+    assert_eq!(fee_trace.observation_model, ObservationModel::Generic);
+    assert_eq!(plain_trace.observation_model, ObservationModel::Generic);
+
+    let fee_obs = fee_trace.steps[0]
+        .observation
+        .as_ref()
+        .expect("fee step observation");
+    let fee_vault = fee_obs
+        .value_flows
+        .iter()
+        .find(|f| f.account == "vault" && f.kind == "balance")
+        .expect("fee vault balance flow");
+    let fee_liab = fee_obs
+        .value_flows
+        .iter()
+        .find(|f| f.account == "escrow_state" && f.kind == "liability")
+        .expect("fee escrow liability flow");
+    let fee_src = fee_obs
+        .value_flows
+        .iter()
+        .find(|f| f.account == "depositor_source" && f.kind == "balance")
+        .expect("fee depositor source flow");
+    assert_eq!(fee_vault.delta, 980);
+    assert_eq!(fee_liab.delta, 1_000);
+    assert_eq!(fee_src.before, 5_000);
+    assert_eq!(fee_src.after, 4_000);
+
+    let plain_obs = plain_trace.steps[0]
+        .observation
+        .as_ref()
+        .expect("plain step observation");
+    let plain_vault = plain_obs
+        .value_flows
+        .iter()
+        .find(|f| f.account == "vault" && f.kind == "balance")
+        .expect("plain vault balance flow");
+    let plain_liab = plain_obs
+        .value_flows
+        .iter()
+        .find(|f| f.account == "escrow_state" && f.kind == "liability")
+        .expect("plain escrow liability flow");
+    assert_eq!(plain_vault.delta, 1_000);
+    assert_eq!(plain_liab.delta, 1_000);
 }

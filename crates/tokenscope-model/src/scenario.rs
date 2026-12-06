@@ -145,6 +145,21 @@ pub enum Action {
     },
     /// Initializing the already-initialized escrow again. The escrow must reject it.
     ReinitEscrow,
+    /// Target-agnostic step indexing into a target adapter's call catalog.
+    Generic {
+        /// Zero-based call-template index on the target adapter.
+        slot: u16,
+        /// Optional nominal token/numeric input amount for parameterized calls and shrinking.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        amount: Option<u64>,
+        /// Whether instruction failure is the desired outcome for this step.
+        #[serde(default, skip_serializing_if = "is_false")]
+        expects_rejection: bool,
+    },
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 impl Action {
@@ -168,6 +183,34 @@ impl Action {
             Action::MismatchedDeposit { .. } => "mismatched_deposit",
             Action::MismatchedWithdraw { .. } => "mismatched_withdraw",
             Action::ReinitEscrow => "reinit_escrow",
+            Action::Generic { .. } => "generic",
+        }
+    }
+
+    /// Construct an unparameterized generic action for `slot`.
+    pub const fn generic(slot: u16) -> Self {
+        Self::Generic {
+            slot,
+            amount: None,
+            expects_rejection: false,
+        }
+    }
+
+    /// Construct a parameterized generic action carrying `amount` for `slot`.
+    pub const fn generic_with_amount(slot: u16, amount: u64) -> Self {
+        Self::Generic {
+            slot,
+            amount: Some(amount),
+            expects_rejection: false,
+        }
+    }
+
+    /// Construct a generic action for `slot` whose expected outcome is rejection.
+    pub const fn generic_rejected(slot: u16) -> Self {
+        Self::Generic {
+            slot,
+            amount: None,
+            expects_rejection: true,
         }
     }
 
@@ -200,6 +243,7 @@ impl Action {
             | Action::DelegateTransfer { amount }
             | Action::PermanentDelegateDrain { amount }
             | Action::MismatchedDeposit { amount, .. } => Some(amount),
+            Action::Generic { amount, .. } => amount,
             _ => None,
         }
     }
@@ -217,6 +261,15 @@ impl Action {
                 mismatch,
                 amount: value,
             },
+            Action::Generic {
+                slot,
+                amount: Some(_),
+                expects_rejection,
+            } => Action::Generic {
+                slot,
+                amount: Some(value),
+                expects_rejection,
+            },
             other => other,
         }
     }
@@ -230,6 +283,10 @@ impl Action {
                 | Action::MismatchedDeposit { .. }
                 | Action::MismatchedWithdraw { .. }
                 | Action::ReinitEscrow
+                | Action::Generic {
+                    expects_rejection: true,
+                    ..
+                }
         )
     }
 }
@@ -521,5 +578,55 @@ mod proptests {
         fn arbitrary_text_never_panics_the_parser(input in ".{0,200}") {
             let _ = Scenario::from_json(&input);
         }
+    }
+
+    #[test]
+    fn generic_action_round_trips_and_preserves_escrow_scenario_id() {
+        let escrow = Scenario {
+            schema_version: SCHEMA_VERSION,
+            name: "fee-2pct-deposit".into(),
+            seed: 0,
+            target: "demo-escrow-vulnerable".into(),
+            mint: MintSpec {
+                decimals: 6,
+                transfer_fee: Some(TransferFeeParams {
+                    basis_points: 200,
+                    maximum_fee: u64::MAX,
+                }),
+            },
+            extensions: vec![],
+            initial_balance: 10_000,
+            actions: vec![Action::Deposit { amount: 1_000 }],
+        };
+        assert_eq!(escrow.id(), "sc_3573a0f4384e7945");
+
+        let plain = Action::generic(0);
+        let valued = Action::generic_with_amount(1, 500);
+        let rejected = Action::generic_rejected(2);
+        assert_eq!(plain.kind_name(), "generic");
+        assert_eq!(plain.amount(), None);
+        assert_eq!(plain.with_amount(99), plain);
+        assert!(!plain.expects_rejection());
+        assert_eq!(valued.amount(), Some(500));
+        assert_eq!(valued.with_amount(42), Action::generic_with_amount(1, 42));
+        assert!(rejected.expects_rejection());
+
+        let generic = Scenario {
+            schema_version: SCHEMA_VERSION,
+            name: "generic-sample".into(),
+            seed: 7,
+            target: "custom-sbf-target".into(),
+            mint: MintSpec {
+                decimals: 6,
+                transfer_fee: None,
+            },
+            extensions: vec![],
+            initial_balance: 1_000,
+            actions: vec![plain, valued, rejected],
+        };
+        let json = generic.to_json();
+        assert!(json.contains("\"kind\": \"generic\""));
+        let back = Scenario::from_json(&json).unwrap();
+        assert_eq!(back, generic);
     }
 }

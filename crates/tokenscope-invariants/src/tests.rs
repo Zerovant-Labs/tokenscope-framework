@@ -1,6 +1,6 @@
 use tokenscope_model::{
-    AccountRef, Action, ExecutionTrace, MintSpec, OutcomeClass, SCHEMA_VERSION, Scenario, Snapshot,
-    StepRecord, StepStatus,
+    AccountRef, Action, ExecutionTrace, MintSpec, ObservedValueFlow, OutcomeClass, RawAccount,
+    RawSnapshot, SCHEMA_VERSION, Scenario, Snapshot, StepObservation, StepRecord, StepStatus,
 };
 
 use crate::*;
@@ -30,6 +30,7 @@ fn step(index: usize, action: Action, before: Snapshot, after: Snapshot, ok: boo
         compute_units: 1,
         raw_before: None,
         raw_after: None,
+        observation: None,
     }
 }
 
@@ -831,4 +832,388 @@ fn hook_001_requires_hook_invocation_on_transfer_and_no_change_on_failure() {
             .verdict,
         Verdict::Violated { .. }
     ));
+}
+
+fn raw_snap(data_hex: &str, lamports: u64) -> RawSnapshot {
+    RawSnapshot {
+        accounts: vec![RawAccount {
+            address: "StateAddr111111111111111111111111111111111".into(),
+            owner: "ProgAddr1111111111111111111111111111111111".into(),
+            lamports,
+            executable: false,
+            data_hex: data_hex.into(),
+            data_len: data_hex.len() / 2,
+        }],
+        total_lamports: lamports,
+    }
+}
+
+fn flow(
+    asset: &str,
+    account: &str,
+    role: &str,
+    kind: &str,
+    before: i128,
+    after: i128,
+) -> ObservedValueFlow {
+    ObservedValueFlow {
+        asset: asset.into(),
+        account: account.into(),
+        role: role.into(),
+        owner: String::new(),
+        before,
+        after,
+        delta: after - before,
+        kind: kind.into(),
+    }
+}
+
+fn generic_step(
+    index: usize,
+    action: Action,
+    ok: bool,
+    raw_before: Option<RawSnapshot>,
+    raw_after: Option<RawSnapshot>,
+    observation: Option<StepObservation>,
+) -> StepRecord {
+    StepRecord {
+        index,
+        action,
+        before: Snapshot::default(),
+        after: Snapshot::default(),
+        status: if ok {
+            StepStatus::Ok
+        } else {
+            StepStatus::Failed {
+                error: "err".into(),
+            }
+        },
+        logs: vec!["generic log".into()],
+        compute_units: 10,
+        raw_before,
+        raw_after,
+        observation,
+    }
+}
+
+fn generic_trace(steps: Vec<StepRecord>, accounts: Vec<AccountRef>) -> ExecutionTrace {
+    let mut t = ExecutionTrace::new_generic(
+        "sc_gen".into(),
+        "generic-target".into(),
+        raw_snap("00", 1_000),
+        accounts,
+    );
+    t.steps = steps;
+    t
+}
+
+#[test]
+fn non_vault_generic_trace_excludes_escrow_and_vault_invariants() {
+    let reg = InvariantRegistry::with_extended_invariants();
+    let cloned = reg.clone();
+    assert_eq!(cloned.len(), 13);
+
+    let s = generic_step(
+        0,
+        Action::generic(0),
+        true,
+        Some(raw_snap("00", 1_000)),
+        Some(raw_snap("01", 1_000)),
+        Some(StepObservation::default()),
+    );
+    let t = generic_trace(vec![s], vec![]);
+
+    let applicable_ids: Vec<&str> = reg
+        .applicable_catalog(&t)
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(applicable_ids, vec!["INV-ATOM-001"]);
+
+    let evals = reg.evaluate(&t);
+    assert_eq!(evals.len(), 13);
+    assert!(
+        evals
+            .iter()
+            .all(|e| matches!(e.verdict, Verdict::NotApplicable))
+    );
+    assert!(!has_applicable_verdicts(&evals));
+}
+
+#[test]
+fn generic_atom_001_catches_raw_mutation_on_failed_step() {
+    let reg = InvariantRegistry::with_extended_invariants();
+    let before = raw_snap("00", 1_000);
+    let after_mutated = raw_snap("01", 1_000);
+
+    let bad = generic_step(
+        0,
+        Action::generic(0),
+        false,
+        Some(before.clone()),
+        Some(after_mutated),
+        None,
+    );
+    let evals_bad = reg.evaluate(&generic_trace(vec![bad], vec![]));
+    let atom_bad = evals_bad
+        .iter()
+        .find(|e| e.invariant_id == "INV-ATOM-001")
+        .unwrap();
+    assert!(matches!(atom_bad.verdict, Verdict::Violated { .. }));
+    assert!(has_applicable_verdicts(&evals_bad));
+
+    let clean = generic_step(
+        0,
+        Action::generic(0),
+        false,
+        Some(before.clone()),
+        Some(before),
+        Some(StepObservation::default()),
+    );
+    let evals_ok = reg.evaluate(&generic_trace(vec![clean], vec![]));
+    let atom_ok = evals_ok
+        .iter()
+        .find(|e| e.invariant_id == "INV-ATOM-001")
+        .unwrap();
+    assert_eq!(atom_ok.verdict, Verdict::Held);
+    assert!(has_applicable_verdicts(&evals_ok));
+}
+
+#[test]
+fn generic_auth_001_catches_unexpected_ok_on_generic_rejected() {
+    let reg = InvariantRegistry::with_extended_invariants();
+    let raw = raw_snap("aa", 1_000);
+
+    let unexpected_ok = generic_step(
+        0,
+        Action::generic_rejected(2),
+        true,
+        Some(raw.clone()),
+        Some(raw.clone()),
+        Some(StepObservation {
+            value_flows: vec![flow("MINT", "attacker_ata", "attacker", "balance", 0, 500)],
+            ..StepObservation::default()
+        }),
+    );
+    let t_bad = generic_trace(vec![unexpected_ok], vec![]);
+    let evals_bad = reg.evaluate(&t_bad);
+    let auth_bad = evals_bad
+        .iter()
+        .find(|e| e.invariant_id == "INV-AUTH-001")
+        .unwrap();
+    assert!(matches!(auth_bad.verdict, Verdict::Violated { .. }));
+
+    let rejected_clean = generic_step(
+        0,
+        Action::generic_rejected(2),
+        false,
+        Some(raw.clone()),
+        Some(raw),
+        Some(StepObservation::default()),
+    );
+    let t_ok = generic_trace(vec![rejected_clean], vec![]);
+    let evals_ok = reg.evaluate(&t_ok);
+    let auth_ok = evals_ok
+        .iter()
+        .find(|e| e.invariant_id == "INV-AUTH-001")
+        .unwrap();
+    assert_eq!(auth_ok.verdict, Verdict::Held);
+}
+
+#[test]
+fn generic_acct_001_and_solv_001_detect_fee_shortfall_and_resolve_finding_addresses() {
+    let reg = InvariantRegistry::with_extended_invariants();
+    let accounts = vec![
+        AccountRef {
+            label: "pool_vault".into(),
+            address: "VaultPubkey1111111111111111111111111111111".into(),
+        },
+        AccountRef {
+            label: "ledger_state".into(),
+            address: "LedgerPubkey111111111111111111111111111111".into(),
+        },
+    ];
+
+    let raw = raw_snap("00", 1_000);
+    let vuln_obs = StepObservation {
+        value_flows: vec![
+            flow("TOKEN_A", "pool_vault", "vault", "balance", 0, 980),
+            flow("TOKEN_A", "ledger_state", "state", "liability", 0, 1_000),
+        ],
+        ..StepObservation::default()
+    };
+    let vuln_step = generic_step(
+        0,
+        Action::generic_with_amount(0, 1_000),
+        true,
+        Some(raw.clone()),
+        Some(raw.clone()),
+        Some(vuln_obs),
+    );
+    let t_vuln = generic_trace(vec![vuln_step], accounts.clone());
+    let evals_vuln = reg.evaluate(&t_vuln);
+
+    let acct_v = evals_vuln
+        .iter()
+        .find(|e| e.invariant_id == "INV-ACCT-001")
+        .unwrap();
+    let solv_v = evals_vuln
+        .iter()
+        .find(|e| e.invariant_id == "INV-SOLV-001")
+        .unwrap();
+    assert!(matches!(acct_v.verdict, Verdict::Violated { .. }));
+    assert!(matches!(solv_v.verdict, Verdict::Violated { .. }));
+
+    let mut sc = scenario();
+    sc.target = "generic-target".into();
+    sc.actions = vec![Action::generic_with_amount(0, 1_000)];
+    let f = reg.findings(&sc, &t_vuln, &evals_vuln);
+    let ids: Vec<&str> = f.iter().map(|x| x.invariant_id.as_str()).collect();
+    assert_eq!(ids, vec!["INV-ACCT-001", "INV-SOLV-001"]);
+    for finding in &f {
+        finding.validate().unwrap();
+        let vault_delta = finding
+            .deltas
+            .iter()
+            .find(|d| d.label == "pool_vault:balance")
+            .unwrap();
+        assert_eq!(
+            vault_delta.account,
+            "VaultPubkey1111111111111111111111111111111"
+        );
+        assert_eq!((vault_delta.before, vault_delta.after), (0, 980));
+
+        let liab_delta = finding
+            .deltas
+            .iter()
+            .find(|d| d.label == "ledger_state:liability")
+            .unwrap();
+        assert_eq!(
+            liab_delta.account,
+            "LedgerPubkey111111111111111111111111111111"
+        );
+        assert_eq!((liab_delta.before, liab_delta.after), (0, 1_000));
+    }
+
+    let ok_obs = StepObservation {
+        value_flows: vec![
+            flow("TOKEN_A", "pool_vault", "vault", "balance", 0, 980),
+            flow("TOKEN_A", "ledger_state", "state", "liability", 0, 980),
+        ],
+        ..StepObservation::default()
+    };
+    let ok_step = generic_step(
+        0,
+        Action::generic_with_amount(0, 1_000),
+        true,
+        Some(raw.clone()),
+        Some(raw),
+        Some(ok_obs),
+    );
+    let t_ok = generic_trace(vec![ok_step], accounts);
+    let evals_ok = reg.evaluate(&t_ok);
+    assert_eq!(
+        evals_ok
+            .iter()
+            .find(|e| e.invariant_id == "INV-ACCT-001")
+            .unwrap()
+            .verdict,
+        Verdict::Held
+    );
+    assert_eq!(
+        evals_ok
+            .iter()
+            .find(|e| e.invariant_id == "INV-SOLV-001")
+            .unwrap()
+            .verdict,
+        Verdict::Held
+    );
+}
+
+#[test]
+fn generic_dilut_001_zero_001_and_has_applicable_verdicts() {
+    let reg = InvariantRegistry::with_extended_invariants();
+    let raw = raw_snap("00", 1_000);
+
+    // Dilution: vault stays 1000 while shares double 1000 -> 2000
+    let diluted_step = generic_step(
+        0,
+        Action::generic_with_amount(1, 1_000),
+        true,
+        Some(raw.clone()),
+        Some(raw.clone()),
+        Some(StepObservation {
+            value_flows: vec![
+                flow("TOKEN_A", "vault", "vault", "balance", 1_000, 1_000),
+                flow("TOKEN_A", "pool_shares", "state", "shares", 1_000, 2_000),
+            ],
+            ..StepObservation::default()
+        }),
+    );
+    let evals_dilut = reg.evaluate(&generic_trace(vec![diluted_step], vec![]));
+    assert!(matches!(
+        evals_dilut
+            .iter()
+            .find(|e| e.invariant_id == "INV-DILUT-001")
+            .unwrap()
+            .verdict,
+        Verdict::Violated { .. }
+    ));
+    assert_eq!(
+        evals_dilut
+            .iter()
+            .find(|e| e.invariant_id == "INV-ZERO-001")
+            .unwrap()
+            .verdict,
+        Verdict::Held
+    );
+    assert!(has_applicable_verdicts(&evals_dilut));
+
+    // Non-diluting: 1000/1000 -> 2000/2000
+    let fair_step = generic_step(
+        0,
+        Action::generic_with_amount(1, 1_000),
+        true,
+        Some(raw.clone()),
+        Some(raw.clone()),
+        Some(StepObservation {
+            value_flows: vec![
+                flow("TOKEN_A", "vault", "vault", "balance", 1_000, 2_000),
+                flow("TOKEN_A", "pool_shares", "state", "shares", 1_000, 2_000),
+            ],
+            ..StepObservation::default()
+        }),
+    );
+    let evals_fair = reg.evaluate(&generic_trace(vec![fair_step], vec![]));
+    assert_eq!(
+        evals_fair
+            .iter()
+            .find(|e| e.invariant_id == "INV-DILUT-001")
+            .unwrap()
+            .verdict,
+        Verdict::Held
+    );
+
+    // Zero truncation on non-zero amount: all balance/shares deltas == 0
+    let zero_step = generic_step(
+        0,
+        Action::generic_with_amount(1, 100),
+        true,
+        Some(raw.clone()),
+        Some(raw),
+        Some(StepObservation {
+            value_flows: vec![flow("TOKEN_A", "vault", "vault", "balance", 1_000, 1_000)],
+            ..StepObservation::default()
+        }),
+    );
+    let evals_zero = reg.evaluate(&generic_trace(vec![zero_step], vec![]));
+    assert!(matches!(
+        evals_zero
+            .iter()
+            .find(|e| e.invariant_id == "INV-ZERO-001")
+            .unwrap()
+            .verdict,
+        Verdict::Violated { .. }
+    ));
+    assert!(!has_applicable_verdicts(&[]));
 }

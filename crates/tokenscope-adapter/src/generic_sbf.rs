@@ -18,7 +18,8 @@ use tokenscope_executor::{
     AccountInspection, ExecError, Harness, MintExt, MintPlan, SvmSnapshot, derive_address,
     sha256_hex,
 };
-use tokenscope_model::{MintExtension, RawSnapshot, Scenario, StepStatus};
+use tokenscope_model::{Action, MintExtension, RawSnapshot, Scenario, StepObservation, StepStatus};
+pub use tokenscope_model::{ObservedPrivilegeChange, ObservedStateDelta, ObservedValueFlow};
 
 use crate::{
     AdapterCapabilities, AdapterVersion, TargetAdapter,
@@ -235,58 +236,6 @@ pub struct GenericSbfConfig {
     /// Optional initial instructions executed after account provisioning (e.g. `init`).
     #[serde(default)]
     pub setup_calls: Vec<SbfCallSpec>,
-}
-
-/// Normalized balance/accounting flow emitted from real SVM account diffs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ObservedValueFlow {
-    /// Asset identifier (mint label, `"SOL"`, or watched token asset).
-    pub asset: String,
-    /// Account label.
-    pub account: String,
-    /// Account economic role.
-    pub role: String,
-    /// Logical owner label (or Base58 pubkey) owning this account on-chain.
-    #[serde(default)]
-    pub owner: String,
-    /// Quantity before the step.
-    pub before: i128,
-    /// Quantity after the step.
-    pub after: i128,
-    /// Delta (`after - before`).
-    pub delta: i128,
-    /// Flow classification (`balance`, `supply`, `liability`, `reserve`, `shares`, `fee`).
-    pub kind: String,
-}
-
-/// Normalized state/byte delta emitted from real SVM account diffs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ObservedStateDelta {
-    /// Watched field name or `raw_data_digest`.
-    pub var_name: String,
-    /// Owning account label.
-    pub contract: String,
-    /// String/integer representation before the step.
-    pub before: serde_json::Value,
-    /// String/integer representation after the step.
-    pub after: serde_json::Value,
-}
-
-/// Normalized authority/pubkey mutation observed during a call.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ObservedPrivilegeChange {
-    /// Subject identifier (`<account>@<offset>` or `<account>.owner`).
-    pub subject: String,
-    /// Action tag (`authority_change`, `token_owner_change`, `delegate_change`).
-    pub action: String,
-    /// Caller label.
-    pub actor: String,
-    /// Caller role.
-    pub actor_role: String,
-    /// Account label whose authority slot changed.
-    pub target: String,
-    /// Human-readable `before -> after` detail.
-    pub detail: String,
 }
 
 /// Normalized outcome of executing one [`SbfCallSpec`] or multi-instruction sequence.
@@ -1289,15 +1238,64 @@ impl SbfRpcHandler {
     }
 }
 
+fn encode_u64_le_hex(value: u64) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(16);
+    for b in value.to_le_bytes() {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn patch_generic_amount_hex(data_hex: &str, amount: u64) -> Result<String, ExecError> {
+    let cleaned: String = data_hex.chars().filter(|c| !c.is_whitespace()).collect();
+    let hex_body = cleaned.strip_prefix("0x").unwrap_or(&cleaned);
+    if !hex_body.is_ascii() {
+        return Err(ExecError::Setup {
+            step: "parameterize-call".into(),
+            detail: "call data_hex contains non-ASCII characters".into(),
+        });
+    }
+    let amt_hex = encode_u64_le_hex(amount);
+    match hex_body.len() {
+        18 => Ok(format!("{}{amt_hex}", &hex_body[..2])),
+        16 => Ok(amt_hex),
+        len => Err(ExecError::Setup {
+            step: "parameterize-call".into(),
+            detail: format!(
+                "cannot patch u64 amount into call data_hex of length {len} (expected 16 or 18 hex chars)"
+            ),
+        }),
+    }
+}
+
 /// [`TargetAdapter`] implementation executing arbitrary `.so` ELF batch specs in Mollusk.
 pub struct GenericSbfAdapter {
     batch: GenericBatchSpec,
+    apply_scenario_mint: bool,
 }
 
 impl GenericSbfAdapter {
     /// Wrap a [`GenericBatchSpec`] into a [`TargetAdapter`].
     pub fn new(batch: GenericBatchSpec) -> Self {
-        Self { batch }
+        Self {
+            batch,
+            apply_scenario_mint: false,
+        }
+    }
+
+    /// Wrap a [`GenericBatchSpec`] into a [`TargetAdapter`] that applies `Scenario` mint,
+    /// extension, and depositor initial-balance overrides before deployment.
+    pub fn with_scenario_mint(batch: GenericBatchSpec) -> Self {
+        Self {
+            batch,
+            apply_scenario_mint: true,
+        }
+    }
+
+    /// Return the underlying [`GenericBatchSpec`].
+    pub fn batch(&self) -> &GenericBatchSpec {
+        &self.batch
     }
 
     /// Execute `self.batch` cleanly, producing raw observations paired with optional [`Scenario`].
@@ -1346,31 +1344,146 @@ impl TargetAdapter for GenericSbfAdapter {
             step: "validate-scenario".into(),
             detail: e.to_string(),
         })?;
-        let out = self.execute_batch()?;
-        let accounts = out
-            .accounts
+        if scenario.target != self.batch.config.target_id {
+            return Err(ExecError::Setup {
+                step: "target-mismatch".into(),
+                detail: format!(
+                    "scenario target `{}` does not match adapter target `{}`",
+                    scenario.target, self.batch.config.target_id
+                ),
+            });
+        }
+
+        let has_legacy_action = scenario
+            .actions
             .iter()
-            .map(|(l, a)| tokenscope_model::AccountRef {
-                label: l.clone(),
-                address: a.clone(),
-            })
+            .any(|a| !matches!(a, Action::Generic { .. }));
+        if has_legacy_action && scenario.actions.len() != self.batch.calls.len() {
+            return Err(ExecError::Setup {
+                step: "action-call-count-mismatch".into(),
+                detail: format!(
+                    "scenario has {} actions but generic batch spec defines {} calls",
+                    scenario.actions.len(),
+                    self.batch.calls.len()
+                ),
+            });
+        }
+
+        let mut resolved_calls: Vec<(Action, SbfCallSpec)> =
+            Vec::with_capacity(scenario.actions.len());
+        for (idx, &act) in scenario.actions.iter().enumerate() {
+            match act {
+                Action::Generic { slot, amount, .. } => {
+                    let mut call = self
+                        .batch
+                        .calls
+                        .get(usize::from(slot))
+                        .cloned()
+                        .ok_or_else(|| ExecError::Setup {
+                            step: "action-slot-out-of-bounds".into(),
+                            detail: format!(
+                                "generic action slot {slot} is out of bounds for {} configured calls",
+                                self.batch.calls.len()
+                            ),
+                        })?;
+                    if let Some(amt) = amount {
+                        call.data_hex = patch_generic_amount_hex(&call.data_hex, amt)?;
+                    }
+                    resolved_calls.push((act, call));
+                }
+                other => {
+                    let mut call = self.batch.calls.get(idx).cloned().ok_or_else(|| {
+                        ExecError::Setup {
+                            step: "action-call-count-mismatch".into(),
+                            detail: format!(
+                                "scenario has {} actions but generic batch spec defines {} calls",
+                                scenario.actions.len(),
+                                self.batch.calls.len()
+                            ),
+                        }
+                    })?;
+                    if call.fn_name.as_deref() != Some(other.kind_name()) {
+                        return Err(ExecError::Setup {
+                            step: "action-kind-mismatch".into(),
+                            detail: format!(
+                                "action {idx} is `{}` but batch call {idx} has fn_name `{:?}`",
+                                other.kind_name(),
+                                call.fn_name
+                            ),
+                        });
+                    }
+                    if let Some(amt) = other.amount() {
+                        let trimmed = call.data_hex.trim();
+                        if trimmed.is_ascii() && trimmed.len() == 18 {
+                            call.data_hex = format!("{}{}", &trimmed[..2], encode_u64_le_hex(amt));
+                        }
+                    }
+                    resolved_calls.push((other, call));
+                }
+            }
+        }
+
+        let mut config = self.batch.config.clone();
+        if self.apply_scenario_mint {
+            if let Some(mint) = config.mints.first_mut() {
+                mint.decimals = scenario.mint.decimals;
+                mint.transfer_fee_bp = scenario.mint.transfer_fee.map(|f| f.basis_points);
+                mint.maximum_fee = scenario.mint.transfer_fee.map(|f| f.maximum_fee);
+                mint.pausable = false;
+                mint.default_frozen = None;
+                for ext in &scenario.extensions {
+                    match ext {
+                        MintExtension::DefaultAccountState { frozen } => {
+                            mint.default_frozen = Some(*frozen);
+                        }
+                        MintExtension::Pausable => {
+                            mint.pausable = true;
+                        }
+                        MintExtension::PermanentDelegate => {
+                            if mint.permanent_delegate.is_none() {
+                                mint.permanent_delegate = Some("issuer".into());
+                            }
+                        }
+                        MintExtension::TransferHook => {
+                            if mint.hook_program_label.is_none() {
+                                return Err(ExecError::Setup {
+                                    step: "scenario-extension".into(),
+                                    detail: "TransferHook requested but generic spec has no hook_program_label".into(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            for acct in &mut config.accounts {
+                if acct.kind == "token"
+                    && (acct.role == "depositor" || acct.role == "user")
+                    && acct.initial_amount.is_some()
+                {
+                    acct.initial_amount = Some(scenario.initial_balance);
+                }
+            }
+        }
+
+        let mut sess = GenericSbfSession::deploy(config)?;
+        let raw_initial = sess.raw_snapshot();
+        let mut accounts: Vec<tokenscope_model::AccountRef> = sess
+            .resolved_accounts()
+            .into_iter()
+            .map(|(label, address)| tokenscope_model::AccountRef { label, address })
             .collect();
-        let mut trace = tokenscope_model::ExecutionTrace::new(
+        accounts.sort_by(|a, b| a.label.cmp(&b.label));
+        let mut trace = tokenscope_model::ExecutionTrace::new_generic(
             scenario.id(),
             self.batch.config.target_id.clone(),
-            tokenscope_model::Snapshot::default(),
+            raw_initial,
             accounts,
         );
-        trace.raw_initial = Some(out.raw_initial);
-        for (index, (obs, act)) in out
-            .steps
-            .into_iter()
-            .zip(scenario.actions.iter())
-            .enumerate()
-        {
+        for (index, (act, call)) in resolved_calls.into_iter().enumerate() {
+            let obs = sess.call(&call)?;
             trace.steps.push(tokenscope_model::StepRecord {
                 index,
-                action: *act,
+                action: act,
                 before: tokenscope_model::Snapshot::default(),
                 after: tokenscope_model::Snapshot::default(),
                 status: if obs.status == "ok" {
@@ -1384,6 +1497,11 @@ impl TargetAdapter for GenericSbfAdapter {
                 compute_units: obs.compute_units,
                 raw_before: Some(obs.raw_before),
                 raw_after: Some(obs.raw_after),
+                observation: Some(StepObservation {
+                    value_flows: obs.value_flows,
+                    state_deltas: obs.state_deltas,
+                    privilege_changes: obs.privilege_changes,
+                }),
             });
         }
         Ok(trace)

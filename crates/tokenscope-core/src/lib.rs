@@ -2,16 +2,19 @@
 //! `scenario -> real SVM execution -> invariant checking -> findings`.
 
 use std::{
+    collections::BTreeMap,
     io,
     io::Read,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-pub use tokenscope_adapter::TargetAdapter;
 use tokenscope_adapter::{EscrowAdapter, EscrowFlavor};
+pub use tokenscope_adapter::{GenericBatchSpec, GenericSbfAdapter, TargetAdapter};
 use tokenscope_invariants::classify;
-pub use tokenscope_invariants::{FnInvariant, Invariant, InvariantDef, InvariantRegistry};
+pub use tokenscope_invariants::{
+    FnInvariant, Invariant, InvariantDef, InvariantRegistry, has_applicable_verdicts,
+};
 use tokenscope_model::{Campaign, Finding, OutcomeClass, RunRecord, Scenario};
 use tokenscope_shrinker::{ShrinkConfig, ShrinkError, ShrinkReport, shrink};
 
@@ -60,6 +63,7 @@ pub struct Replay {
 pub struct Engine {
     program_dir: Option<PathBuf>,
     registry: Arc<InvariantRegistry>,
+    adapters: BTreeMap<String, Arc<dyn TargetAdapter>>,
 }
 
 impl Default for Engine {
@@ -67,6 +71,7 @@ impl Default for Engine {
         Self {
             program_dir: None,
             registry: Arc::new(InvariantRegistry::default()),
+            adapters: BTreeMap::new(),
         }
     }
 }
@@ -76,6 +81,10 @@ impl std::fmt::Debug for Engine {
         f.debug_struct("Engine")
             .field("program_dir", &self.program_dir)
             .field("invariants", &self.registry.len())
+            .field(
+                "registered_targets",
+                &self.adapters.keys().collect::<Vec<_>>(),
+            )
             .finish()
     }
 }
@@ -91,6 +100,7 @@ impl Engine {
         Self {
             program_dir: None,
             registry: Arc::new(InvariantRegistry::with_extended_invariants()),
+            adapters: BTreeMap::new(),
         }
     }
 
@@ -99,6 +109,7 @@ impl Engine {
         Self {
             program_dir: None,
             registry: Arc::new(registry),
+            adapters: BTreeMap::new(),
         }
     }
 
@@ -107,6 +118,7 @@ impl Engine {
         Self {
             program_dir: Some(dir.into()),
             registry: Arc::new(InvariantRegistry::default()),
+            adapters: BTreeMap::new(),
         }
     }
 
@@ -118,7 +130,59 @@ impl Engine {
         Self {
             program_dir: Some(dir.into()),
             registry: Arc::new(registry),
+            adapters: BTreeMap::new(),
         }
+    }
+
+    /// Register a target adapter under every target identifier it supports.
+    pub fn register_target(&mut self, adapter: impl TargetAdapter + 'static) -> &mut Self {
+        let shared: Arc<dyn TargetAdapter> = Arc::new(adapter);
+        let ids: Vec<String> = shared
+            .supported_targets()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        for id in ids {
+            self.adapters.insert(id, Arc::clone(&shared));
+        }
+        self
+    }
+
+    /// Builder variant of [`Engine::register_target`].
+    pub fn with_target(mut self, adapter: impl TargetAdapter + 'static) -> Self {
+        self.register_target(adapter);
+        self
+    }
+
+    /// Register a declarative SBF batch specification as a scenario-driven target adapter.
+    pub fn register_sbf_target(&mut self, batch: GenericBatchSpec) -> &mut Self {
+        self.register_target(GenericSbfAdapter::with_scenario_mint(batch))
+    }
+
+    /// Register an additional invariant on this engine.
+    pub fn register_invariant(&mut self, invariant: impl Invariant + 'static) -> &mut Self {
+        Arc::make_mut(&mut self.registry).register(invariant);
+        self
+    }
+
+    /// Deterministic list of built-in and registered target identifiers.
+    pub fn known_targets(&self) -> Vec<String> {
+        let mut names: Vec<String> = TARGETS.iter().map(|t| (*t).to_string()).collect();
+        for id in self.adapters.keys() {
+            if !names.iter().any(|n| n == id) {
+                names.push(id.clone());
+            }
+        }
+        names
+    }
+
+    /// Resolve a target identifier to a registered adapter or built-in escrow adapter.
+    pub fn resolve_adapter(&self, target_id: &str) -> Option<Arc<dyn TargetAdapter>> {
+        if let Some(adapter) = self.adapters.get(target_id) {
+            return Some(Arc::clone(adapter));
+        }
+        EscrowFlavor::from_target_id(target_id)
+            .map(|flavor| Arc::new(self.adapter(flavor)) as Arc<dyn TargetAdapter>)
     }
 
     /// Definitions of invariants currently enforced by this engine.
@@ -172,7 +236,7 @@ impl Engine {
     /// Run one scenario. Setup problems (unknown target, missing program, invalid scenario) are
     /// classified as [`OutcomeClass::SetupError`] and never produce findings.
     pub fn run_scenario(&self, scenario: &Scenario) -> RunRecord {
-        let Some(flavor) = EscrowFlavor::from_target_id(&scenario.target) else {
+        let Some(adapter) = self.resolve_adapter(&scenario.target) else {
             return RunRecord {
                 scenario: scenario.clone(),
                 scenario_id: scenario.id(),
@@ -180,14 +244,13 @@ impl Engine {
                 setup_error: Some(format!(
                     "unknown target `{}` (known: {})",
                     scenario.target,
-                    TARGETS.join(", ")
+                    self.known_targets().join(", ")
                 )),
                 trace: None,
                 findings: vec![],
             };
         };
-        let adapter = self.adapter(flavor);
-        self.run_scenario_with_adapter(scenario, &adapter)
+        self.run_scenario_with_adapter(scenario, adapter.as_ref())
     }
 
     /// Re-run a finding's reproduction scenario and report whether the same invariant is still

@@ -453,6 +453,12 @@ impl EscrowAdapter {
                     }),
                 }],
                 Action::ReinitEscrow => vec![init.clone()],
+                Action::Generic { .. } => {
+                    return Err(ExecError::Setup {
+                        step: "escrow-action".into(),
+                        detail: "generic action is not valid on EscrowAdapter".into(),
+                    });
+                }
             };
             let before = snapshot(&h)?;
             let (mut error, mut logs, mut compute_units) = (None, Vec::new(), 0);
@@ -479,6 +485,7 @@ impl EscrowAdapter {
                 compute_units,
                 raw_before: None,
                 raw_after: None,
+                observation: None,
             });
         }
         Ok(trace)
