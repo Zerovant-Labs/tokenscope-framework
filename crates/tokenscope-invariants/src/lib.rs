@@ -214,6 +214,63 @@ pub const HOOK_001: InvariantDef = InvariantDef {
     level: InvariantLevel::Token2022,
 };
 
+/// Privilege integrity across transactions and CPIs on generic traces.
+pub const PRIV_001: InvariantDef = InvariantDef {
+    id: "INV-PRIV-001",
+    name: "Transaction and CPI privilege boundaries are respected",
+    description: "No readonly account may be mutated across a transaction or CPI, and an attacker-role caller must not alter protocol, vault, or mint authorities on an accepted step.",
+    preconditions: &["the trace uses the generic observation model with StepObservation captured"],
+    expected: "privilege_violations is empty && no unexpected attacker-role authority mutations",
+    exceptions: &[
+        "legitimate admin/owner/depositor authority rotations and actions marked expects_rejection",
+    ],
+    level: InvariantLevel::GlobalSvm,
+};
+
+struct PrivilegeInvariant;
+
+impl Invariant for PrivilegeInvariant {
+    fn def(&self) -> InvariantDef {
+        PRIV_001
+    }
+
+    fn is_applicable(&self, trace: &ExecutionTrace) -> bool {
+        trace.observation_model == ObservationModel::Generic
+            && trace.steps.iter().any(|s| s.observation.is_some())
+    }
+
+    fn evaluate(&self, step: &StepRecord) -> Verdict {
+        let Some(obs) = &step.observation else {
+            return Verdict::NotApplicable;
+        };
+        if let Some(violation) = obs.privilege_violations.first() {
+            return Verdict::Violated {
+                observed: format!("privilege violation on {:?}: {violation}", step.action),
+            };
+        }
+        if step.status == StepStatus::Ok
+            && !step.action.expects_rejection()
+            && let Some(change) = obs
+                .privilege_changes
+                .iter()
+                .find(|c| c.actor_role == "attacker" && c.target != "attacker")
+        {
+            return Verdict::Violated {
+                observed: format!(
+                    "attacker `{}` mutated `{}` ({}: {})",
+                    change.actor, change.subject, change.action, change.detail
+                ),
+            };
+        }
+        Verdict::Held
+    }
+}
+
+/// Reusable generic-trace invariant verifying transaction and CPI privilege boundaries.
+pub fn privilege_invariant() -> impl Invariant {
+    PrivilegeInvariant
+}
+
 /// All invariants implemented by this crate (core set).
 pub fn catalog() -> [InvariantDef; 6] {
     [ACCT_001, SOLV_001, ATOM_001, CONS_001, AUTH_001, CUST_001]
@@ -692,6 +749,7 @@ fn atom_001_generic(step: &StepRecord) -> Verdict {
         o.value_flows.iter().all(|f| f.delta == 0)
             && o.state_deltas.is_empty()
             && o.privilege_changes.is_empty()
+            && o.privilege_violations.is_empty()
     });
     if raw_unchanged && obs_unchanged {
         Verdict::Held
@@ -1358,6 +1416,10 @@ fn severity_for(id: &str) -> (Severity, &'static str) {
         "INV-HOOK-001" => (
             Severity::High,
             "A TransferHook mint failed to invoke its hook on transfer or leaked hook state on a failed instruction.",
+        ),
+        "INV-PRIV-001" => (
+            Severity::High,
+            "A transaction or CPI violated account writable/signer privilege boundaries or allowed an attacker-role caller to mutate authorities.",
         ),
         _ => (
             Severity::Low,

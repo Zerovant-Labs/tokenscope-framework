@@ -461,28 +461,23 @@ impl EscrowAdapter {
                 }
             };
             let before = snapshot(&h)?;
-            let (mut error, mut logs, mut compute_units) = (None, Vec::new(), 0);
-            for ix in &ixs {
-                let rep = h.execute_logged(ix);
-                logs.extend(rep.logs);
-                compute_units += rep.compute_units;
-                if rep.error.is_some() {
-                    error = rep.error;
-                    break;
-                }
-            }
+            let rep = if ixs.len() == 1 {
+                h.execute_logged(&ixs[0])
+            } else {
+                h.execute_transaction_logged(&ixs)
+            };
             let after = snapshot(&h)?;
             trace.steps.push(StepRecord {
                 index,
                 action: *action,
                 before,
                 after,
-                status: match error {
+                status: match rep.error {
                     None => StepStatus::Ok,
                     Some(error) => StepStatus::Failed { error },
                 },
-                logs,
-                compute_units,
+                logs: rep.logs,
+                compute_units: rep.compute_units,
                 raw_before: None,
                 raw_after: None,
                 observation: None,

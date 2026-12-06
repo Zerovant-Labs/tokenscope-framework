@@ -6,7 +6,14 @@
 
 use thiserror::Error;
 
-use crate::{Action, MintExtension, MintSpec, Scenario, Snapshot};
+use crate::{
+    Action, MAX_BASIS_POINTS, MintExtension, MintSpec, Scenario, Snapshot, TransferFeeParams,
+};
+
+/// Default authority actor label matching the harness fee payer.
+const DEFAULT_AUTHORITY: &str = "payer";
+/// Default owner label for the depositor source token account.
+const DEFAULT_SOURCE_OWNER: &str = "depositor";
 
 /// Errors representing expected rejection in the reference model.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -39,6 +46,35 @@ pub enum ReferenceError {
     /// Unsupported action or mismatch precondition.
     #[error("precondition or mismatch rejected: {0}")]
     PreconditionFailed(String),
+    /// CPI transfer or account owner change blocked by CPI Guard.
+    #[error("CPI transfer or owner change blocked by CPI Guard")]
+    CpiGuardBlocked,
+    /// Authority has been renounced and is `None`.
+    #[error("authority has been renounced (None)")]
+    NoAuthorityExists,
+    /// Requested transfer fee exceeds the 10,000 bps (100%) maximum.
+    #[error("transfer fee {basis_points} bps exceeds 10000 maximum")]
+    TransferFeeExceedsMaximum {
+        /// Rejected basis points value.
+        basis_points: u16,
+    },
+}
+
+/// Authority slots tracked by [`TokenReferenceModel`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReferenceAuthorityKind {
+    /// Mint supply authority (`MintTokens`).
+    MintTokens,
+    /// Freeze/thaw authority (`FreezeAccount`).
+    FreezeAccount,
+    /// Pausable extension pause/resume authority (`Pause`).
+    Pause,
+    /// Transfer-fee configuration authority (`TransferFeeConfig`).
+    TransferFeeConfig,
+    /// Withheld transfer-fee withdrawal authority (`WithheldWithdraw`).
+    WithheldWithdraw,
+    /// Depositor source token account owner (`AccountOwner`).
+    SourceOwner,
 }
 
 /// Independent state machine modeling expected Token-2022 and target behavior.
@@ -50,6 +86,22 @@ pub struct TokenReferenceModel {
     pub extensions: Vec<MintExtension>,
     /// Simulated account snapshots.
     pub snapshot: Snapshot,
+    source_cpi_guard_allocated: bool,
+    current_epoch: u64,
+    pending_transfer_fee: Option<(u64, TransferFeeParams)>,
+    destination_withheld: Option<u64>,
+    delegate_destination_balance: u64,
+    delegate_destination_withheld: Option<u64>,
+    issuer_destination_withheld: Option<u64>,
+    mint_withheld: Option<u64>,
+    fee_recipient_balance: u64,
+    total_supply: u64,
+    mint_authority: Option<String>,
+    freeze_authority: Option<String>,
+    pause_authority: Option<String>,
+    transfer_fee_authority: Option<String>,
+    withheld_withdraw_authority: Option<String>,
+    source_owner: String,
 }
 
 impl TokenReferenceModel {
@@ -62,17 +114,18 @@ impl TokenReferenceModel {
             .iter()
             .any(|e| matches!(e, MintExtension::DefaultAccountState { frozen: true }));
         let has_hook = scenario.extensions.contains(&MintExtension::TransferHook);
+        let zero_withheld = if has_transfer_fee { Some(0) } else { None };
 
         let snapshot = Snapshot {
             vault_amount: 0,
-            vault_withheld: if has_transfer_fee { Some(0) } else { None },
+            vault_withheld: zero_withheld,
             escrow_recorded: 0,
             depositor_balance: scenario.initial_balance,
             destination_balance: 0,
-            // Depositor account is frozen initially only if default frozen extension is set
-            depositor_frozen: has_default_frozen,
+            // EscrowAdapter setup thaws every account except the vault.
+            depositor_frozen: false,
             attacker_balance: 0,
-            // Vault account is frozen initially if default frozen is active
+            // Vault account starts frozen when DefaultAccountState { frozen: true } is enabled.
             vault_frozen: has_default_frozen,
             mint_paused: if has_pausable { Some(false) } else { None },
             source_cpi_guard: false,
@@ -85,6 +138,34 @@ impl TokenReferenceModel {
             mint: scenario.mint,
             extensions: scenario.extensions.clone(),
             snapshot,
+            source_cpi_guard_allocated: false,
+            current_epoch: 0,
+            pending_transfer_fee: None,
+            destination_withheld: zero_withheld,
+            delegate_destination_balance: 0,
+            delegate_destination_withheld: zero_withheld,
+            issuer_destination_withheld: zero_withheld,
+            mint_withheld: zero_withheld,
+            fee_recipient_balance: 0,
+            total_supply: scenario.initial_balance,
+            mint_authority: Some(DEFAULT_AUTHORITY.into()),
+            freeze_authority: Some(DEFAULT_AUTHORITY.into()),
+            pause_authority: if has_pausable {
+                Some(DEFAULT_AUTHORITY.into())
+            } else {
+                None
+            },
+            transfer_fee_authority: if has_transfer_fee {
+                Some(DEFAULT_AUTHORITY.into())
+            } else {
+                None
+            },
+            withheld_withdraw_authority: if has_transfer_fee {
+                Some(DEFAULT_AUTHORITY.into())
+            } else {
+                None
+            },
+            source_owner: DEFAULT_SOURCE_OWNER.into(),
         }
     }
 
@@ -108,9 +189,253 @@ impl TokenReferenceModel {
         self.snapshot
     }
 
+    /// Advance the simulated clock to `epoch`, activating any scheduled transfer-fee update
+    /// whose activation epoch has been reached.
+    pub fn warp_to_epoch(&mut self, epoch: u64) {
+        self.current_epoch = epoch;
+        if let Some((activation_epoch, params)) = self.pending_transfer_fee
+            && activation_epoch <= epoch
+        {
+            self.mint.transfer_fee = Some(params);
+            self.pending_transfer_fee = None;
+        }
+    }
+
+    /// Schedule a transfer-fee configuration change taking effect two epochs later
+    /// (`current_epoch + 2`), enforcing `TransferFeeConfig` authority and the 10,000 bps cap.
+    pub fn set_transfer_fee(
+        &mut self,
+        caller: &str,
+        basis_points: u16,
+        maximum_fee: u64,
+    ) -> Result<(), ReferenceError> {
+        if self.mint.transfer_fee.is_none() {
+            return Err(ReferenceError::PreconditionFailed(
+                "mint lacks TransferFeeConfig extension".into(),
+            ));
+        }
+        Self::check_optional_authority(self.transfer_fee_authority.as_deref(), caller)?;
+        if basis_points > MAX_BASIS_POINTS {
+            return Err(ReferenceError::TransferFeeExceedsMaximum { basis_points });
+        }
+        self.pending_transfer_fee = Some((
+            self.current_epoch.saturating_add(2),
+            TransferFeeParams {
+                basis_points,
+                maximum_fee,
+            },
+        ));
+        Ok(())
+    }
+
+    /// Permissionlessly sweep withheld transfer fees from all tracked token accounts into the mint.
+    ///
+    /// Succeeds even if accounts are frozen or authorities have been renounced.
+    pub fn harvest_withheld_to_mint(&mut self) -> Result<u64, ReferenceError> {
+        if self.mint.transfer_fee.is_none() {
+            return Err(ReferenceError::PreconditionFailed(
+                "mint lacks TransferFeeConfig extension".into(),
+            ));
+        }
+        let vault_w = self.snapshot.vault_withheld.unwrap_or(0);
+        let dest_w = self.destination_withheld.unwrap_or(0);
+        let delegate_w = self.delegate_destination_withheld.unwrap_or(0);
+        let issuer_w = self.issuer_destination_withheld.unwrap_or(0);
+
+        let harvested = vault_w
+            .checked_add(dest_w)
+            .and_then(|acc| acc.checked_add(delegate_w))
+            .and_then(|acc| acc.checked_add(issuer_w))
+            .ok_or_else(|| ReferenceError::PreconditionFailed("arithmetic overflow".into()))?;
+        let next_mint_withheld = self
+            .mint_withheld
+            .unwrap_or(0)
+            .checked_add(harvested)
+            .ok_or_else(|| ReferenceError::PreconditionFailed("arithmetic overflow".into()))?;
+
+        if let Some(w) = self.snapshot.vault_withheld.as_mut() {
+            *w = 0;
+        }
+        if let Some(w) = self.destination_withheld.as_mut() {
+            *w = 0;
+        }
+        if let Some(w) = self.delegate_destination_withheld.as_mut() {
+            *w = 0;
+        }
+        if let Some(w) = self.issuer_destination_withheld.as_mut() {
+            *w = 0;
+        }
+        self.mint_withheld = Some(next_mint_withheld);
+        Ok(harvested)
+    }
+
+    /// Withdraw all withheld fees currently held on the mint into the fee recipient account,
+    /// enforcing the `WithheldWithdraw` authority.
+    pub fn withdraw_withheld_from_mint(&mut self, caller: &str) -> Result<u64, ReferenceError> {
+        if self.mint.transfer_fee.is_none() {
+            return Err(ReferenceError::PreconditionFailed(
+                "mint lacks TransferFeeConfig extension".into(),
+            ));
+        }
+        Self::check_optional_authority(self.withheld_withdraw_authority.as_deref(), caller)?;
+        let amount = self.mint_withheld.unwrap_or(0);
+        let next_recipient = self
+            .fee_recipient_balance
+            .checked_add(amount)
+            .ok_or_else(|| ReferenceError::PreconditionFailed("arithmetic overflow".into()))?;
+        self.mint_withheld = Some(0);
+        self.fee_recipient_balance = next_recipient;
+        Ok(amount)
+    }
+
+    /// Rotate or renounce one of the tracked authorities.
+    pub fn set_authority(
+        &mut self,
+        kind: ReferenceAuthorityKind,
+        caller: &str,
+        new_authority: Option<&str>,
+    ) -> Result<(), ReferenceError> {
+        match kind {
+            ReferenceAuthorityKind::MintTokens => {
+                Self::check_optional_authority(self.mint_authority.as_deref(), caller)?;
+                self.mint_authority = new_authority.map(str::to_string);
+            }
+            ReferenceAuthorityKind::FreezeAccount => {
+                Self::check_optional_authority(self.freeze_authority.as_deref(), caller)?;
+                self.freeze_authority = new_authority.map(str::to_string);
+            }
+            ReferenceAuthorityKind::Pause => {
+                if self.snapshot.mint_paused.is_none() {
+                    return Err(ReferenceError::PreconditionFailed(
+                        "mint lacks Pausable extension".into(),
+                    ));
+                }
+                Self::check_optional_authority(self.pause_authority.as_deref(), caller)?;
+                self.pause_authority = new_authority.map(str::to_string);
+            }
+            ReferenceAuthorityKind::TransferFeeConfig => {
+                if self.mint.transfer_fee.is_none() {
+                    return Err(ReferenceError::PreconditionFailed(
+                        "mint lacks TransferFeeConfig extension".into(),
+                    ));
+                }
+                Self::check_optional_authority(self.transfer_fee_authority.as_deref(), caller)?;
+                self.transfer_fee_authority = new_authority.map(str::to_string);
+            }
+            ReferenceAuthorityKind::WithheldWithdraw => {
+                if self.mint.transfer_fee.is_none() {
+                    return Err(ReferenceError::PreconditionFailed(
+                        "mint lacks TransferFeeConfig extension".into(),
+                    ));
+                }
+                Self::check_optional_authority(
+                    self.withheld_withdraw_authority.as_deref(),
+                    caller,
+                )?;
+                self.withheld_withdraw_authority = new_authority.map(str::to_string);
+            }
+            ReferenceAuthorityKind::SourceOwner => {
+                if caller != self.source_owner {
+                    return Err(ReferenceError::Unauthorized);
+                }
+                if self.snapshot.source_cpi_guard {
+                    return Err(ReferenceError::CpiGuardBlocked);
+                }
+                let Some(owner) = new_authority else {
+                    return Err(ReferenceError::PreconditionFailed(
+                        "source account owner cannot be renounced".into(),
+                    ));
+                };
+                self.source_owner = owner.to_string();
+            }
+        }
+        Ok(())
+    }
+
+    /// Freeze or thaw the depositor source account (`target_vault = false`) or vault
+    /// (`target_vault = true`) on behalf of `caller`.
+    pub fn freeze_account_by(
+        &mut self,
+        caller: &str,
+        target_vault: bool,
+        freeze: bool,
+    ) -> Result<Snapshot, ReferenceError> {
+        Self::check_optional_authority(self.freeze_authority.as_deref(), caller)?;
+        if target_vault {
+            self.snapshot.vault_frozen = freeze;
+        } else {
+            self.snapshot.depositor_frozen = freeze;
+        }
+        Ok(self.snapshot)
+    }
+
+    /// Pause (`pause = true`) or resume (`pause = false`) the mint on behalf of `caller`.
+    pub fn pause_by(&mut self, caller: &str, pause: bool) -> Result<Snapshot, ReferenceError> {
+        if self.snapshot.mint_paused.is_none() {
+            return Err(ReferenceError::PreconditionFailed(
+                "mint lacks Pausable extension".into(),
+            ));
+        }
+        Self::check_optional_authority(self.pause_authority.as_deref(), caller)?;
+        self.snapshot.mint_paused = Some(pause);
+        Ok(self.snapshot)
+    }
+
+    /// Withheld fees currently held on the mint, if transfer fees are configured.
+    pub fn mint_withheld(&self) -> Option<u64> {
+        self.mint_withheld
+    }
+
+    /// Total fees withdrawn from the mint into the fee recipient account.
+    pub fn fee_recipient_balance(&self) -> u64 {
+        self.fee_recipient_balance
+    }
+
+    /// Spendable balance received by the delegate destination account.
+    pub fn delegate_destination_balance(&self) -> u64 {
+        self.delegate_destination_balance
+    }
+
+    /// Initial minted supply tracked by this model.
+    pub fn total_supply(&self) -> u64 {
+        self.total_supply
+    }
+
+    /// Sum of all tracked spendable balances, account withheld fees, and mint withheld fees.
+    pub fn total_accounted_supply(&self) -> u64 {
+        self.snapshot
+            .depositor_balance
+            .saturating_add(self.snapshot.vault_amount)
+            .saturating_add(self.snapshot.destination_balance)
+            .saturating_add(self.snapshot.attacker_balance)
+            .saturating_add(self.snapshot.issuer_balance)
+            .saturating_add(self.delegate_destination_balance)
+            .saturating_add(self.fee_recipient_balance)
+            .saturating_add(self.snapshot.vault_withheld.unwrap_or(0))
+            .saturating_add(self.destination_withheld.unwrap_or(0))
+            .saturating_add(self.delegate_destination_withheld.unwrap_or(0))
+            .saturating_add(self.issuer_destination_withheld.unwrap_or(0))
+            .saturating_add(self.mint_withheld.unwrap_or(0))
+    }
+
+    fn check_optional_authority(
+        authority: Option<&str>,
+        caller: &str,
+    ) -> Result<(), ReferenceError> {
+        match authority {
+            None => Err(ReferenceError::NoAuthorityExists),
+            Some(current) if current != caller => Err(ReferenceError::Unauthorized),
+            Some(_) => Ok(()),
+        }
+    }
+
+    fn has_transfer_hook(&self) -> bool {
+        self.extensions.contains(&MintExtension::TransferHook)
+    }
+
     /// Apply an action against the reference state.
     ///
-    /// If the action fails, the internal snapshot is NOT updated and the error is returned
+    /// If the action fails, the internal state is NOT updated and the error is returned
     /// (preserving atomic rollback).
     pub fn step(
         &mut self,
@@ -118,14 +443,27 @@ impl TokenReferenceModel {
         is_corrected_escrow: bool,
     ) -> Result<Snapshot, ReferenceError> {
         let mut next = self.snapshot;
+        let mut next_cpi_guard_allocated = self.source_cpi_guard_allocated;
+        let mut next_destination_withheld = self.destination_withheld;
+        let mut next_delegate_destination_balance = self.delegate_destination_balance;
+        let mut next_delegate_destination_withheld = self.delegate_destination_withheld;
+        let mut next_issuer_destination_withheld = self.issuer_destination_withheld;
 
         match action {
             Action::Deposit { amount } => {
+                if self.has_transfer_hook() {
+                    return Err(ReferenceError::PreconditionFailed(
+                        "transfer hook requires extra accounts".into(),
+                    ));
+                }
                 if next.mint_paused == Some(true) {
                     return Err(ReferenceError::MintPaused);
                 }
                 if next.depositor_frozen || next.vault_frozen {
                     return Err(ReferenceError::AccountFrozen);
+                }
+                if next.source_cpi_guard {
+                    return Err(ReferenceError::CpiGuardBlocked);
                 }
                 if next.depositor_balance < amount {
                     return Err(ReferenceError::InsufficientFunds {
@@ -138,22 +476,27 @@ impl TokenReferenceModel {
                 let net = amount - fee;
 
                 next.depositor_balance -= amount;
-                next.vault_amount += net;
+                next.vault_amount = next.vault_amount.checked_add(net).ok_or_else(|| {
+                    ReferenceError::PreconditionFailed("arithmetic overflow".into())
+                })?;
                 if let Some(w) = next.vault_withheld.as_mut() {
-                    *w += fee;
+                    *w = w.checked_add(fee).ok_or_else(|| {
+                        ReferenceError::PreconditionFailed("arithmetic overflow".into())
+                    })?;
                 }
-                if let Some(h) = next.hook_invocations.as_mut() {
-                    *h += 1;
-                }
-
-                if is_corrected_escrow {
-                    next.escrow_recorded += net;
-                } else {
-                    next.escrow_recorded += amount;
-                }
+                let credit = if is_corrected_escrow { net } else { amount };
+                next.escrow_recorded =
+                    next.escrow_recorded.checked_add(credit).ok_or_else(|| {
+                        ReferenceError::PreconditionFailed("arithmetic overflow".into())
+                    })?;
             }
 
             Action::Withdraw => {
+                if self.has_transfer_hook() {
+                    return Err(ReferenceError::PreconditionFailed(
+                        "transfer hook requires extra accounts".into(),
+                    ));
+                }
                 if next.mint_paused == Some(true) {
                     return Err(ReferenceError::MintPaused);
                 }
@@ -173,60 +516,100 @@ impl TokenReferenceModel {
                 let net = withdraw_amount - fee;
 
                 next.vault_amount -= withdraw_amount;
-                next.destination_balance += net;
-                // On withdraw (Vault -> Destination), the fee is withheld on the recipient (Destination),
-                // so vault_withheld is unchanged.
-                if let Some(h) = next.hook_invocations.as_mut() {
-                    *h += 1;
+                next.destination_balance =
+                    next.destination_balance.checked_add(net).ok_or_else(|| {
+                        ReferenceError::PreconditionFailed("arithmetic overflow".into())
+                    })?;
+                if let Some(w) = next_destination_withheld.as_mut() {
+                    *w = w.checked_add(fee).ok_or_else(|| {
+                        ReferenceError::PreconditionFailed("arithmetic overflow".into())
+                    })?;
                 }
                 next.escrow_recorded = 0;
             }
 
             Action::FreezeDepositor => {
+                Self::check_optional_authority(
+                    self.freeze_authority.as_deref(),
+                    DEFAULT_AUTHORITY,
+                )?;
                 next.depositor_frozen = true;
             }
 
             Action::ThawDepositor => {
+                Self::check_optional_authority(
+                    self.freeze_authority.as_deref(),
+                    DEFAULT_AUTHORITY,
+                )?;
                 next.depositor_frozen = false;
             }
 
             Action::ThawVault => {
+                Self::check_optional_authority(
+                    self.freeze_authority.as_deref(),
+                    DEFAULT_AUTHORITY,
+                )?;
                 next.vault_frozen = false;
             }
 
             Action::Pause => {
-                if next.mint_paused.is_some() {
-                    next.mint_paused = Some(true);
+                if next.mint_paused.is_none() {
+                    return Err(ReferenceError::PreconditionFailed(
+                        "mint lacks Pausable extension".into(),
+                    ));
                 }
+                Self::check_optional_authority(self.pause_authority.as_deref(), DEFAULT_AUTHORITY)?;
+                next.mint_paused = Some(true);
             }
 
             Action::Resume => {
-                if next.mint_paused.is_some() {
-                    next.mint_paused = Some(false);
+                if next.mint_paused.is_none() {
+                    return Err(ReferenceError::PreconditionFailed(
+                        "mint lacks Pausable extension".into(),
+                    ));
                 }
+                Self::check_optional_authority(self.pause_authority.as_deref(), DEFAULT_AUTHORITY)?;
+                next.mint_paused = Some(false);
             }
 
             Action::EnableCpiGuard => {
+                next_cpi_guard_allocated = true;
                 next.source_cpi_guard = true;
             }
 
             Action::DisableCpiGuard => {
+                if !self.source_cpi_guard_allocated {
+                    return Err(ReferenceError::PreconditionFailed(
+                        "source lacks CpiGuard extension".into(),
+                    ));
+                }
                 next.source_cpi_guard = false;
             }
 
             Action::ApproveDelegate { amount } => {
+                if next.depositor_frozen {
+                    return Err(ReferenceError::AccountFrozen);
+                }
                 next.delegate_allowance = amount;
             }
 
             Action::RevokeDelegate => {
+                if next.depositor_frozen {
+                    return Err(ReferenceError::AccountFrozen);
+                }
                 next.delegate_allowance = 0;
             }
 
             Action::DelegateTransfer { amount } => {
+                if self.has_transfer_hook() {
+                    return Err(ReferenceError::PreconditionFailed(
+                        "transfer hook requires extra accounts".into(),
+                    ));
+                }
                 if next.mint_paused == Some(true) {
                     return Err(ReferenceError::MintPaused);
                 }
-                if next.depositor_frozen || next.vault_frozen {
+                if next.depositor_frozen {
                     return Err(ReferenceError::AccountFrozen);
                 }
                 if next.delegate_allowance < amount {
@@ -247,24 +630,51 @@ impl TokenReferenceModel {
 
                 next.delegate_allowance -= amount;
                 next.depositor_balance -= amount;
-                next.vault_amount += net;
-                if let Some(w) = next.vault_withheld.as_mut() {
-                    *w += fee;
-                }
-                if let Some(h) = next.hook_invocations.as_mut() {
-                    *h += 1;
+                next_delegate_destination_balance = next_delegate_destination_balance
+                    .checked_add(net)
+                    .ok_or_else(|| {
+                        ReferenceError::PreconditionFailed("arithmetic overflow".into())
+                    })?;
+                if let Some(w) = next_delegate_destination_withheld.as_mut() {
+                    *w = w.checked_add(fee).ok_or_else(|| {
+                        ReferenceError::PreconditionFailed("arithmetic overflow".into())
+                    })?;
                 }
             }
 
             Action::PermanentDelegateDrain { amount } => {
-                let drain = std::cmp::min(amount, next.vault_amount);
-                let fee = self.calculate_fee(drain);
-                let net = drain - fee;
+                if !self.extensions.contains(&MintExtension::PermanentDelegate) {
+                    return Err(ReferenceError::Unauthorized);
+                }
+                if self.has_transfer_hook() {
+                    return Err(ReferenceError::PreconditionFailed(
+                        "transfer hook requires extra accounts".into(),
+                    ));
+                }
+                if next.mint_paused == Some(true) {
+                    return Err(ReferenceError::MintPaused);
+                }
+                if next.vault_frozen {
+                    return Err(ReferenceError::AccountFrozen);
+                }
+                if next.vault_amount < amount {
+                    return Err(ReferenceError::InsufficientFunds {
+                        required: amount,
+                        available: next.vault_amount,
+                    });
+                }
 
-                next.vault_amount -= drain;
-                next.issuer_balance += net;
-                if let Some(w) = next.vault_withheld.as_mut() {
-                    *w += fee;
+                let fee = self.calculate_fee(amount);
+                let net = amount - fee;
+
+                next.vault_amount -= amount;
+                next.issuer_balance = next.issuer_balance.checked_add(net).ok_or_else(|| {
+                    ReferenceError::PreconditionFailed("arithmetic overflow".into())
+                })?;
+                if let Some(w) = next_issuer_destination_withheld.as_mut() {
+                    *w = w.checked_add(fee).ok_or_else(|| {
+                        ReferenceError::PreconditionFailed("arithmetic overflow".into())
+                    })?;
                 }
             }
 
@@ -292,6 +702,11 @@ impl TokenReferenceModel {
         }
 
         self.snapshot = next;
+        self.source_cpi_guard_allocated = next_cpi_guard_allocated;
+        self.destination_withheld = next_destination_withheld;
+        self.delegate_destination_balance = next_delegate_destination_balance;
+        self.delegate_destination_withheld = next_delegate_destination_withheld;
+        self.issuer_destination_withheld = next_issuer_destination_withheld;
         Ok(next)
     }
 }
@@ -299,29 +714,42 @@ impl TokenReferenceModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::TransferFeeParams;
 
-    #[test]
-    fn fee_ceiling_division_and_cap() {
-        let scenario = Scenario {
+    fn test_scenario(
+        transfer_fee: Option<TransferFeeParams>,
+        initial_balance: u64,
+        extensions: Vec<MintExtension>,
+    ) -> Scenario {
+        Scenario {
             schema_version: 1,
             name: "ref-test".into(),
             seed: 1,
             target: "demo-escrow-corrected".into(),
             mint: MintSpec {
                 decimals: 2,
-                transfer_fee: Some(TransferFeeParams {
-                    basis_points: 250, // 2.5%
-                    maximum_fee: 50,
-                }),
+                transfer_fee,
             },
-            initial_balance: 10_000,
-            extensions: vec![],
+            initial_balance,
+            extensions,
             actions: vec![],
-        };
+        }
+    }
+
+    #[test]
+    fn fee_ceiling_division_and_cap() {
+        let scenario = test_scenario(
+            Some(TransferFeeParams {
+                basis_points: 250, // 2.5%
+                maximum_fee: 50,
+            }),
+            10_000,
+            vec![],
+        );
 
         let model = TokenReferenceModel::from_scenario(&scenario);
 
+        // 0 units always has 0 fee
+        assert_eq!(model.calculate_fee(0), 0);
         // 1 unit at 250 bp = 1 * 250 / 10000 = 0.025 -> rounds up to 1
         assert_eq!(model.calculate_fee(1), 1);
         // 1000 units at 250 bp = 25
@@ -331,20 +759,252 @@ mod tests {
     }
 
     #[test]
+    fn fee_rounding_boundaries_and_epoch_delay() {
+        let scenario = test_scenario(
+            Some(TransferFeeParams {
+                basis_points: 1,
+                maximum_fee: 100,
+            }),
+            50_000,
+            vec![],
+        );
+        let mut model = TokenReferenceModel::from_scenario(&scenario);
+
+        assert_eq!(model.calculate_fee(0), 0);
+        assert_eq!(model.calculate_fee(1), 1);
+        assert_eq!(model.calculate_fee(10_000), 1);
+        assert_eq!(model.calculate_fee(10_001), 2);
+        assert_eq!(model.calculate_fee(2_000_000), 100);
+
+        // Unauthorized caller rejected; invalid >10_000 bps rejected.
+        assert_eq!(
+            model.set_transfer_fee("attacker", 500, 500),
+            Err(ReferenceError::Unauthorized)
+        );
+        assert_eq!(
+            model.set_transfer_fee("payer", 10_001, 500),
+            Err(ReferenceError::TransferFeeExceedsMaximum {
+                basis_points: 10_001
+            })
+        );
+
+        // Schedule 100% fee (10_000 bps, capped at 250) at epoch 0 -> activates at epoch 2.
+        model.set_transfer_fee("payer", 10_000, 250).unwrap();
+        assert_eq!(model.calculate_fee(100), 1);
+
+        model.warp_to_epoch(1);
+        assert_eq!(model.calculate_fee(100), 1);
+
+        model.warp_to_epoch(2);
+        assert_eq!(model.calculate_fee(100), 100);
+        assert_eq!(model.calculate_fee(500), 250);
+    }
+
+    #[test]
+    fn withheld_harvest_withdraw_and_supply_conservation() {
+        let scenario = test_scenario(
+            Some(TransferFeeParams {
+                basis_points: 200,
+                maximum_fee: 10_000,
+            }),
+            10_000,
+            vec![MintExtension::PermanentDelegate],
+        );
+        let mut model = TokenReferenceModel::from_scenario(&scenario);
+
+        model.step(Action::Deposit { amount: 2_000 }, true).unwrap();
+        // Vault gets 1960, withheld 40.
+        model
+            .step(Action::PermanentDelegateDrain { amount: 500 }, true)
+            .unwrap();
+        // Issuer gets 490, issuer_destination_withheld 10, vault_withheld stays 40.
+        assert_eq!(model.snapshot().vault_withheld, Some(40));
+        model
+            .step(Action::ApproveDelegate { amount: 1_000 }, true)
+            .unwrap();
+        model
+            .step(Action::DelegateTransfer { amount: 1_000 }, true)
+            .unwrap();
+        // Delegate destination gets 980, withheld 20.
+        assert_eq!(model.delegate_destination_balance(), 980);
+        assert_eq!(model.total_accounted_supply(), model.total_supply());
+
+        // Freeze depositor and renounce authorities: harvest remains permissionless.
+        model.step(Action::FreezeDepositor, true).unwrap();
+        model
+            .set_authority(ReferenceAuthorityKind::TransferFeeConfig, "payer", None)
+            .unwrap();
+        assert_eq!(
+            model.set_transfer_fee("payer", 100, 100),
+            Err(ReferenceError::NoAuthorityExists)
+        );
+
+        let harvested = model.harvest_withheld_to_mint().unwrap();
+        assert_eq!(harvested, 40 + 10 + 20);
+        assert_eq!(model.snapshot().vault_withheld, Some(0));
+        assert_eq!(model.mint_withheld(), Some(70));
+        assert_eq!(model.total_accounted_supply(), 10_000);
+
+        // Unauthorized withdraw fails and leaves state untouched.
+        let before_withdraw = model.clone();
+        assert_eq!(
+            model.withdraw_withheld_from_mint("attacker"),
+            Err(ReferenceError::Unauthorized)
+        );
+        assert_eq!(model, before_withdraw);
+
+        // Authorized withdraw moves mint withheld to fee recipient.
+        assert_eq!(model.withdraw_withheld_from_mint("payer"), Ok(70));
+        assert_eq!(model.mint_withheld(), Some(0));
+        assert_eq!(model.fee_recipient_balance(), 70);
+        assert_eq!(model.total_accounted_supply(), 10_000);
+
+        // Renouncing withdraw authority blocks subsequent withdrawals.
+        model
+            .set_authority(ReferenceAuthorityKind::WithheldWithdraw, "payer", None)
+            .unwrap();
+        assert_eq!(
+            model.withdraw_withheld_from_mint("payer"),
+            Err(ReferenceError::NoAuthorityExists)
+        );
+    }
+
+    #[test]
+    fn authority_rotation_renunciation_and_cpi_guard_owner_lock() {
+        let scenario = test_scenario(
+            Some(TransferFeeParams {
+                basis_points: 100,
+                maximum_fee: 1_000,
+            }),
+            5_000,
+            vec![MintExtension::Pausable],
+        );
+        let mut model = TokenReferenceModel::from_scenario(&scenario);
+
+        // Rotate TransferFeeConfig and WithheldWithdraw authorities.
+        assert_eq!(
+            model.set_authority(
+                ReferenceAuthorityKind::TransferFeeConfig,
+                "attacker",
+                Some("attacker"),
+            ),
+            Err(ReferenceError::Unauthorized)
+        );
+        model
+            .set_authority(
+                ReferenceAuthorityKind::TransferFeeConfig,
+                "payer",
+                Some("admin"),
+            )
+            .unwrap();
+        assert_eq!(
+            model.set_transfer_fee("payer", 300, 1_000),
+            Err(ReferenceError::Unauthorized)
+        );
+        model.set_transfer_fee("admin", 300, 1_000).unwrap();
+
+        // SourceOwner change is blocked while CPI Guard is enabled.
+        assert_eq!(
+            model.step(Action::DisableCpiGuard, true),
+            Err(ReferenceError::PreconditionFailed(
+                "source lacks CpiGuard extension".into()
+            ))
+        );
+        model.step(Action::EnableCpiGuard, true).unwrap();
+        assert_eq!(
+            model.step(Action::Deposit { amount: 100 }, true),
+            Err(ReferenceError::CpiGuardBlocked)
+        );
+        assert_eq!(
+            model.set_authority(
+                ReferenceAuthorityKind::SourceOwner,
+                "depositor",
+                Some("new_owner"),
+            ),
+            Err(ReferenceError::CpiGuardBlocked)
+        );
+
+        // Disabling CPI Guard re-enables owner rotation and deposits.
+        model.step(Action::DisableCpiGuard, true).unwrap();
+        model
+            .set_authority(
+                ReferenceAuthorityKind::SourceOwner,
+                "depositor",
+                Some("new_owner"),
+            )
+            .unwrap();
+        assert_eq!(
+            model.set_authority(
+                ReferenceAuthorityKind::SourceOwner,
+                "depositor",
+                Some("attacker"),
+            ),
+            Err(ReferenceError::Unauthorized)
+        );
+    }
+
+    #[test]
+    fn freeze_and_pause_authority_checks_and_rollback() {
+        let scenario = test_scenario(
+            None,
+            1_000,
+            vec![
+                MintExtension::Pausable,
+                MintExtension::DefaultAccountState { frozen: true },
+            ],
+        );
+        let mut model = TokenReferenceModel::from_scenario(&scenario);
+
+        // DefaultAccountState leaves only the vault frozen initially.
+        assert!(!model.snapshot().depositor_frozen);
+        assert!(model.snapshot().vault_frozen);
+        assert_eq!(
+            model.step(Action::Deposit { amount: 100 }, true),
+            Err(ReferenceError::AccountFrozen)
+        );
+
+        // Unauthorized freeze/pause rejected with atomic rollback.
+        let before = model.clone();
+        assert_eq!(
+            model.freeze_account_by("attacker", true, false),
+            Err(ReferenceError::Unauthorized)
+        );
+        assert_eq!(
+            model.pause_by("attacker", true),
+            Err(ReferenceError::Unauthorized)
+        );
+        assert_eq!(model, before);
+
+        // Rotate pause authority and renounce freeze authority.
+        model
+            .set_authority(ReferenceAuthorityKind::Pause, "payer", Some("pauser"))
+            .unwrap();
+        assert_eq!(
+            model.pause_by("payer", true),
+            Err(ReferenceError::Unauthorized)
+        );
+        model.pause_by("pauser", true).unwrap();
+        assert_eq!(model.snapshot().mint_paused, Some(true));
+        model.pause_by("pauser", false).unwrap();
+
+        model.freeze_account_by("payer", true, false).unwrap();
+        assert!(!model.snapshot().vault_frozen);
+        model
+            .set_authority(ReferenceAuthorityKind::FreezeAccount, "payer", None)
+            .unwrap();
+        assert_eq!(
+            model.step(Action::FreezeDepositor, true),
+            Err(ReferenceError::NoAuthorityExists)
+        );
+        assert_eq!(
+            model.freeze_account_by("payer", false, true),
+            Err(ReferenceError::NoAuthorityExists)
+        );
+    }
+
+    #[test]
     fn atomic_rollback_on_insufficient_funds() {
-        let scenario = Scenario {
-            schema_version: 1,
-            name: "atomic-ref-test".into(),
-            seed: 1,
-            target: "demo-escrow-corrected".into(),
-            mint: MintSpec {
-                decimals: 0,
-                transfer_fee: None,
-            },
-            initial_balance: 100,
-            extensions: vec![],
-            actions: vec![],
-        };
+        let scenario = test_scenario(None, 100, vec![]);
 
         let mut model = TokenReferenceModel::from_scenario(&scenario);
         let before = model.snapshot();
@@ -382,6 +1042,7 @@ mod tests {
             let model = TokenReferenceModel::from_scenario(&scenario);
             let fee = model.calculate_fee(amount);
             prop_assert!(fee <= max_fee);
+            prop_assert!(fee <= amount);
             if bps == 0 || amount == 0 {
                 prop_assert_eq!(fee, 0);
             }

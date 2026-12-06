@@ -17,14 +17,15 @@ pub use corpus::{CorpusCase, Expectation};
 pub use error::ModelError;
 pub use finding::{Finding, OutcomeClass, Reproduction, Severity, StateDelta};
 pub use raw_state::{RawAccount, RawSnapshot};
-pub use reference::{ReferenceError, TokenReferenceModel};
+pub use reference::*;
 pub use scenario::{
     Action, MAX_ACTIONS, MAX_BASIS_POINTS, MAX_EXTENSIONS, MAX_NAME_LEN, MintExtension, MintSpec,
     Mismatch, Scenario, TransferFeeParams,
 };
 pub use trace::{
-    AccountRef, ExecutionTrace, ObservationModel, ObservedPrivilegeChange, ObservedStateDelta,
-    ObservedValueFlow, Snapshot, StepObservation, StepRecord, StepStatus,
+    AccountRef, ExecutionTrace, ObservationModel, ObservedPrivilegeChange,
+    ObservedProgramInvocation, ObservedStateDelta, ObservedValueFlow, Snapshot, StepObservation,
+    StepRecord, StepStatus,
 };
 
 /// Version of the persisted JSON formats produced by this crate (see `FORMAT.md`).

@@ -3,9 +3,17 @@
 //! Asserts that state transitions predicted by the pure reference model agree with decoded
 //! on-chain account data on real Solana VM execution.
 
-use tokenscope_adapter::{EscrowAdapter, EscrowFlavor};
+use solana_instruction::{AccountMeta, Instruction};
+use solana_pubkey::Pubkey;
+use spl_token_2022_interface::{
+    error::TokenError,
+    instruction::{self as token_ix, AuthorityType},
+};
+use tokenscope_adapter::{EscrowAdapter, EscrowFlavor, default_program_dir};
+use tokenscope_executor::{Harness, derive_address};
 use tokenscope_model::{
-    Action, MintSpec, Scenario, StepStatus, TokenReferenceModel, TransferFeeParams,
+    Action, MintExtension, MintSpec, ReferenceAuthorityKind, ReferenceError, Scenario, StepStatus,
+    TokenReferenceModel, TransferFeeParams,
 };
 
 #[test]
@@ -164,4 +172,818 @@ fn differential_test_freeze_and_atomicity_match_svm() {
     let snap3 = model.step(trace.steps[3].action, true).unwrap();
     assert_eq!(trace.steps[3].after.vault_amount, snap3.vault_amount);
     assert_eq!(snap3.vault_amount, 500);
+}
+
+fn scenario_template(
+    name: &str,
+    mint: MintSpec,
+    initial_balance: u64,
+    extensions: Vec<MintExtension>,
+    actions: Vec<Action>,
+) -> Scenario {
+    Scenario {
+        schema_version: 1,
+        name: name.into(),
+        seed: 77,
+        target: "demo-escrow-corrected".into(),
+        mint,
+        initial_balance,
+        extensions,
+        actions,
+    }
+}
+
+fn assert_scenario_matches_reference(scenario: &Scenario, expected_ok: &[bool]) {
+    let trace = EscrowAdapter::new(EscrowFlavor::Corrected)
+        .run(scenario)
+        .expect("scenario run should succeed");
+    let mut model = TokenReferenceModel::from_scenario(scenario);
+
+    assert_eq!(
+        trace.initial,
+        model.snapshot(),
+        "initial snapshot mismatch for {}",
+        scenario.name
+    );
+    assert_eq!(
+        trace.steps.len(),
+        expected_ok.len(),
+        "step count mismatch for {}",
+        scenario.name
+    );
+
+    for (step, &want_ok) in trace.steps.iter().zip(expected_ok.iter()) {
+        let svm_ok = matches!(step.status, StepStatus::Ok);
+        let ref_res = model.step(step.action, true);
+        assert_eq!(
+            svm_ok, want_ok,
+            "{} step {} ({:?}) SVM status mismatch: {:?}",
+            scenario.name, step.index, step.action, step.status
+        );
+        assert_eq!(
+            ref_res.is_ok(),
+            want_ok,
+            "{} step {} ({:?}) reference status mismatch: {:?}",
+            scenario.name,
+            step.index,
+            step.action,
+            ref_res
+        );
+        assert_eq!(
+            step.after,
+            model.snapshot(),
+            "{} step {} ({:?}) full snapshot mismatch",
+            scenario.name,
+            step.index,
+            step.action
+        );
+        if !want_ok {
+            assert_eq!(
+                step.after, step.before,
+                "{} step {} ({:?}) failed SVM step must roll back atomically",
+                scenario.name, step.index, step.action
+            );
+        }
+    }
+}
+
+#[test]
+fn differential_fee_rounding_boundaries_and_two_epoch_schedule() {
+    let mut h = Harness::new();
+    let alice = derive_address("diff-fee-alice");
+    let bob = derive_address("diff-fee-bob");
+
+    // 1 bp fee with maximum_fee cap = 50 exercises 0, 1 @ 1 bp ceiling, exact divisor, and cap.
+    let spec_1bp = MintSpec {
+        decimals: 6,
+        transfer_fee: Some(TransferFeeParams {
+            basis_points: 1,
+            maximum_fee: 50,
+        }),
+    };
+    let mint = h.create_mint("diff-fee-1bp", &spec_1bp).unwrap();
+    let src = h
+        .create_token_account("diff-fee-1bp-src", &mint, &alice)
+        .unwrap();
+    let dst = h
+        .create_token_account("diff-fee-1bp-dst", &mint, &bob)
+        .unwrap();
+    h.mint_to(&mint, &src, 2_000_000).unwrap();
+
+    let mut model = TokenReferenceModel::from_scenario(&scenario_template(
+        "diff-fee-1bp",
+        spec_1bp,
+        2_000_000,
+        vec![],
+        vec![],
+    ));
+
+    for (amount, expected_fee) in [
+        (0u64, 0u64),
+        (1, 1),
+        (10_000, 1),
+        (10_001, 2),
+        (1_000_000, 50),
+    ] {
+        let before = h.token_account(&dst).unwrap();
+        h.execute(
+            &h.transfer_checked_ix(&src, &mint, &dst, &alice, amount, 6)
+                .unwrap(),
+        )
+        .unwrap();
+        let after = h.token_account(&dst).unwrap();
+        let svm_net = after.amount - before.amount;
+        let svm_fee = after.withheld.unwrap() - before.withheld.unwrap();
+        let ref_fee = model.calculate_fee(amount);
+        assert_eq!(ref_fee, expected_fee, "unexpected fee for amount {amount}");
+        assert_eq!(svm_fee, ref_fee, "SVM/ref fee mismatch for amount {amount}");
+        assert_eq!(
+            svm_net,
+            amount - ref_fee,
+            "SVM/ref net mismatch for amount {amount}"
+        );
+    }
+
+    // 10_000 bp (100% fee) with cap = 500.
+    let spec_100pct = MintSpec {
+        decimals: 6,
+        transfer_fee: Some(TransferFeeParams {
+            basis_points: 10_000,
+            maximum_fee: 500,
+        }),
+    };
+    let mint_full = h.create_mint("diff-fee-100pct", &spec_100pct).unwrap();
+    let src_full = h
+        .create_token_account("diff-fee-100pct-src", &mint_full, &alice)
+        .unwrap();
+    let dst_full = h
+        .create_token_account("diff-fee-100pct-dst", &mint_full, &bob)
+        .unwrap();
+    h.mint_to(&mint_full, &src_full, 10_000).unwrap();
+    let model_full = TokenReferenceModel::from_scenario(&scenario_template(
+        "diff-fee-100pct",
+        spec_100pct,
+        10_000,
+        vec![],
+        vec![],
+    ));
+
+    for (amount, expected_fee) in [(0u64, 0u64), (1, 1), (250, 250), (1_000, 500)] {
+        let before = h.token_account(&dst_full).unwrap();
+        h.execute(
+            &h.transfer_checked_ix(&src_full, &mint_full, &dst_full, &alice, amount, 6)
+                .unwrap(),
+        )
+        .unwrap();
+        let after = h.token_account(&dst_full).unwrap();
+        let svm_fee = after.withheld.unwrap() - before.withheld.unwrap();
+        let svm_net = after.amount - before.amount;
+        let ref_fee = model_full.calculate_fee(amount);
+        assert_eq!(ref_fee, expected_fee);
+        assert_eq!(svm_fee, ref_fee);
+        assert_eq!(svm_net, amount - ref_fee);
+    }
+
+    // 10_001 bp rejection: TokenError::TransferFeeExceedsMaximum (Custom(30)) vs reference model.
+    assert_eq!(TokenError::TransferFeeExceedsMaximum as u32, 30);
+    let rep_over = h.execute_logged(
+        &h.set_transfer_fee_ix(&mint, &h.payer(), 10_001, 500)
+            .unwrap(),
+    );
+    assert!(
+        rep_over
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Custom(30)"),
+        "10_001 bps must fail with Custom(30): {:?}",
+        rep_over.error
+    );
+    assert_eq!(
+        model.set_transfer_fee("payer", 10_001, 500),
+        Err(ReferenceError::TransferFeeExceedsMaximum {
+            basis_points: 10_001
+        })
+    );
+
+    // Valid SetTransferFee (500 bps, max 1_000) activates exactly 2 epochs later.
+    h.execute(
+        &h.set_transfer_fee_ix(&mint, &h.payer(), 500, 1_000)
+            .unwrap(),
+    )
+    .unwrap();
+    model.set_transfer_fee("payer", 500, 1_000).unwrap();
+
+    for (epoch, expected_fee) in [(0u64, 1u64), (1, 1), (2, 500)] {
+        h.warp_to_epoch(epoch);
+        model.warp_to_epoch(epoch);
+        let before = h.token_account(&dst).unwrap();
+        h.execute(
+            &h.transfer_checked_ix(&src, &mint, &dst, &alice, 10_000, 6)
+                .unwrap(),
+        )
+        .unwrap();
+        let after = h.token_account(&dst).unwrap();
+        let svm_fee = after.withheld.unwrap() - before.withheld.unwrap();
+        let svm_net = after.amount - before.amount;
+        let ref_fee = model.calculate_fee(10_000);
+        assert_eq!(ref_fee, expected_fee, "epoch {epoch} expected fee");
+        assert_eq!(svm_fee, ref_fee, "epoch {epoch} SVM/ref fee mismatch");
+        assert_eq!(
+            svm_net,
+            10_000 - ref_fee,
+            "epoch {epoch} SVM/ref net mismatch"
+        );
+    }
+}
+
+#[test]
+fn differential_withheld_fees_harvest_withdraw_and_supply_conservation() {
+    let elf = std::fs::read(default_program_dir().join("demo_escrow_corrected.so"))
+        .expect("demo_escrow_corrected.so must be built");
+    let mut h = Harness::new();
+    let program_id = derive_address("diff-withheld/program");
+    h.load_program(&program_id, &elf);
+
+    let token_program = spl_token_2022_interface::id();
+    let initial_balance = 20_000u64;
+    let spec = MintSpec {
+        decimals: 6,
+        transfer_fee: Some(TransferFeeParams {
+            basis_points: 250, // 2.5%
+            maximum_fee: 10_000,
+        }),
+    };
+    let mut model = TokenReferenceModel::from_scenario(&scenario_template(
+        "diff-withheld",
+        spec,
+        initial_balance,
+        vec![],
+        vec![],
+    ));
+
+    let mint = h.create_mint("diff-withheld-mint", &spec).unwrap();
+    let state = h
+        .create_owned_account("diff-withheld-state", 105, &program_id)
+        .unwrap();
+    let (authority, _bump) =
+        Pubkey::find_program_address(&[b"escrow", state.as_ref()], &program_id);
+    let depositor = derive_address("diff-withheld-depositor");
+    let delegate = derive_address("diff-withheld-delegate");
+    let attacker = derive_address("diff-withheld-attacker");
+    let fee_owner = derive_address("diff-withheld-fee-owner");
+
+    let source = h
+        .create_token_account("diff-withheld-src", &mint, &depositor)
+        .unwrap();
+    let destination = h
+        .create_token_account("diff-withheld-dst", &mint, &depositor)
+        .unwrap();
+    let delegate_dst = h
+        .create_token_account("diff-withheld-del-dst", &mint, &delegate)
+        .unwrap();
+    let vault = h
+        .create_token_account("diff-withheld-vault", &mint, &authority)
+        .unwrap();
+    let fee_recipient = h
+        .create_token_account("diff-withheld-recipient", &mint, &fee_owner)
+        .unwrap();
+    h.mint_to(&mint, &source, initial_balance).unwrap();
+
+    // Initialize escrow.
+    h.execute(&Instruction {
+        program_id,
+        accounts: vec![
+            AccountMeta::new(state, false),
+            AccountMeta::new_readonly(depositor, true),
+            AccountMeta::new_readonly(mint, false),
+            AccountMeta::new_readonly(vault, false),
+        ],
+        data: vec![0],
+    })
+    .unwrap();
+
+    let deposit_ix = |amount: u64| {
+        let mut data = vec![1];
+        data.extend_from_slice(&amount.to_le_bytes());
+        Instruction {
+            program_id,
+            accounts: vec![
+                AccountMeta::new(state, false),
+                AccountMeta::new_readonly(depositor, true),
+                AccountMeta::new(source, false),
+                AccountMeta::new(vault, false),
+                AccountMeta::new_readonly(mint, false),
+                AccountMeta::new_readonly(token_program, false),
+            ],
+            data,
+        }
+    };
+    let withdraw_ix = Instruction {
+        program_id,
+        accounts: vec![
+            AccountMeta::new(state, false),
+            AccountMeta::new_readonly(depositor, true),
+            AccountMeta::new(vault, false),
+            AccountMeta::new(destination, false),
+            AccountMeta::new_readonly(mint, false),
+            AccountMeta::new_readonly(token_program, false),
+            AccountMeta::new_readonly(authority, false),
+        ],
+        data: vec![2],
+    };
+
+    let assert_parity = |label: &str, h: &Harness, model: &TokenReferenceModel| {
+        let src_v = h.token_account(&source).unwrap();
+        let vault_v = h.token_account(&vault).unwrap();
+        let dst_v = h.token_account(&destination).unwrap();
+        let del_v = h.token_account(&delegate_dst).unwrap();
+        let fee_v = h.token_account(&fee_recipient).unwrap();
+        let mint_w = h.mint_withheld(&mint).unwrap();
+        let snap = model.snapshot();
+
+        assert_eq!(src_v.amount, snap.depositor_balance, "{label}: depositor");
+        assert_eq!(vault_v.amount, snap.vault_amount, "{label}: vault amount");
+        assert_eq!(
+            vault_v.withheld, snap.vault_withheld,
+            "{label}: vault withheld"
+        );
+        assert_eq!(
+            dst_v.amount, snap.destination_balance,
+            "{label}: destination"
+        );
+        assert_eq!(
+            del_v.amount,
+            model.delegate_destination_balance(),
+            "{label}: delegate destination"
+        );
+        assert_eq!(mint_w, model.mint_withheld(), "{label}: mint withheld");
+        assert_eq!(
+            fee_v.amount,
+            model.fee_recipient_balance(),
+            "{label}: fee recipient"
+        );
+
+        let svm_total = src_v.amount
+            + vault_v.amount
+            + dst_v.amount
+            + del_v.amount
+            + fee_v.amount
+            + vault_v.withheld.unwrap_or(0)
+            + dst_v.withheld.unwrap_or(0)
+            + del_v.withheld.unwrap_or(0)
+            + mint_w.unwrap_or(0);
+        assert_eq!(svm_total, initial_balance, "{label}: SVM conservation");
+        assert_eq!(
+            model.total_accounted_supply(),
+            initial_balance,
+            "{label}: reference conservation"
+        );
+    };
+
+    assert_parity("initial", &h, &model);
+
+    // Deposit 4_000 (fee = 100, net = 3_900).
+    h.execute(&deposit_ix(4_000)).unwrap();
+    model.step(Action::Deposit { amount: 4_000 }, true).unwrap();
+    assert_parity("after deposit 1", &h, &model);
+
+    // Withdraw 3_900 (fee = ceil(3_900 * 250 / 10_000) = 98, net = 3_802).
+    h.execute(&withdraw_ix).unwrap();
+    model.step(Action::Withdraw, true).unwrap();
+    assert_parity("after withdraw", &h, &model);
+
+    // Second deposit 2_000 (fee = 50, net = 1_950) + delegate transfer 1_000 (fee = 25, net = 975).
+    h.execute(&deposit_ix(2_000)).unwrap();
+    model.step(Action::Deposit { amount: 2_000 }, true).unwrap();
+    h.execute(
+        &token_ix::approve(&token_program, &source, &delegate, &depositor, &[], 1_000).unwrap(),
+    )
+    .unwrap();
+    model
+        .step(Action::ApproveDelegate { amount: 1_000 }, true)
+        .unwrap();
+    h.execute(
+        &h.transfer_checked_ix(&source, &mint, &delegate_dst, &delegate, 1_000, 6)
+            .unwrap(),
+    )
+    .unwrap();
+    model
+        .step(Action::DelegateTransfer { amount: 1_000 }, true)
+        .unwrap();
+    assert_parity("after deposit 2 and delegate transfer", &h, &model);
+
+    // Freeze the vault and harvest withheld fees across all recipient accounts (including frozen vault).
+    h.execute(&h.freeze_ix(&vault, &mint, true).unwrap())
+        .unwrap();
+    model.freeze_account_by("payer", true, true).unwrap();
+    h.execute(
+        &h.harvest_withheld_to_mint_ix(&mint, &[&vault, &destination, &delegate_dst])
+            .unwrap(),
+    )
+    .unwrap();
+    let harvested = model.harvest_withheld_to_mint().unwrap();
+    assert_eq!(harvested, 100 + 98 + 50 + 25);
+    assert_eq!(h.token_account(&destination).unwrap().withheld, Some(0));
+    assert_eq!(h.token_account(&delegate_dst).unwrap().withheld, Some(0));
+    assert_parity("after harvest with frozen vault", &h, &model);
+
+    // Unauthorized withdraw from mint fails on both SVM and reference model.
+    let rep_unauth = h.execute_logged(
+        &h.withdraw_withheld_from_mint_ix(&mint, &fee_recipient, &attacker)
+            .unwrap(),
+    );
+    assert!(
+        rep_unauth
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Custom(4)"),
+        "unauthorized withdraw must fail with Custom(4): {:?}",
+        rep_unauth.error
+    );
+    assert_eq!(
+        model.withdraw_withheld_from_mint("attacker"),
+        Err(ReferenceError::Unauthorized)
+    );
+    assert_parity("after unauthorized withdraw", &h, &model);
+
+    // Authorized withdraw moves all 273 withheld tokens into fee_recipient.
+    h.execute(
+        &h.withdraw_withheld_from_mint_ix(&mint, &fee_recipient, &h.payer())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(model.withdraw_withheld_from_mint("payer"), Ok(273));
+    assert_parity("after authorized withdraw", &h, &model);
+}
+
+#[test]
+fn differential_authority_rotation_renunciation_and_cpi_guard_owner_lock() {
+    let h = Harness::new();
+    let token = spl_token_2022_interface::id();
+    let depositor = derive_address("diff-auth-depositor");
+    let attacker = derive_address("diff-auth-attacker");
+    let new_admin = derive_address("diff-auth-new-admin");
+    let new_owner = derive_address("diff-auth-new-owner");
+
+    let spec = MintSpec {
+        decimals: 6,
+        transfer_fee: Some(TransferFeeParams {
+            basis_points: 200,
+            maximum_fee: 5_000,
+        }),
+    };
+    let mint = h.create_mint("diff-auth-mint", &spec).unwrap();
+    let source = h
+        .create_token_account("diff-auth-src", &mint, &depositor)
+        .unwrap();
+    let treasury = h
+        .create_token_account("diff-auth-treasury", &mint, &new_admin)
+        .unwrap();
+    h.mint_to(&mint, &source, 10_000).unwrap();
+
+    let mut model = TokenReferenceModel::from_scenario(&scenario_template(
+        "diff-auth",
+        spec,
+        10_000,
+        vec![],
+        vec![],
+    ));
+
+    // TransferFeeConfig and WithheldWithdraw: unauthorized rotation -> authorized rotation ->
+    // old authority rejected -> new authority succeeds -> renunciation -> NoAuthorityExists.
+    for (svm_kind, ref_kind) in [
+        (
+            AuthorityType::TransferFeeConfig,
+            ReferenceAuthorityKind::TransferFeeConfig,
+        ),
+        (
+            AuthorityType::WithheldWithdraw,
+            ReferenceAuthorityKind::WithheldWithdraw,
+        ),
+    ] {
+        let rep_bad = h.execute_logged(
+            &token_ix::set_authority(
+                &token,
+                &mint,
+                Some(&attacker),
+                svm_kind.clone(),
+                &attacker,
+                &[],
+            )
+            .unwrap(),
+        );
+        assert!(
+            rep_bad.error.as_deref().unwrap_or("").contains("Custom(4)"),
+            "unauthorized rotation must fail with Custom(4): {:?}",
+            rep_bad.error
+        );
+        assert_eq!(
+            model.set_authority(ref_kind, "attacker", Some("attacker")),
+            Err(ReferenceError::Unauthorized)
+        );
+
+        h.execute(
+            &token_ix::set_authority(&token, &mint, Some(&new_admin), svm_kind, &h.payer(), &[])
+                .unwrap(),
+        )
+        .unwrap();
+        model
+            .set_authority(ref_kind, "payer", Some("new_admin"))
+            .unwrap();
+    }
+
+    // Old authority fails on SetTransferFee and WithdrawWithheld; new authority succeeds.
+    let rep_old_fee = h.execute_logged(
+        &h.set_transfer_fee_ix(&mint, &h.payer(), 400, 5_000)
+            .unwrap(),
+    );
+    assert!(
+        rep_old_fee
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Custom(4)")
+    );
+    assert_eq!(
+        model.set_transfer_fee("payer", 400, 5_000),
+        Err(ReferenceError::Unauthorized)
+    );
+    h.execute(
+        &h.set_transfer_fee_ix(&mint, &new_admin, 400, 5_000)
+            .unwrap(),
+    )
+    .unwrap();
+    model.set_transfer_fee("new_admin", 400, 5_000).unwrap();
+
+    let rep_old_withdraw = h.execute_logged(
+        &h.withdraw_withheld_from_mint_ix(&mint, &treasury, &h.payer())
+            .unwrap(),
+    );
+    assert!(
+        rep_old_withdraw
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Custom(4)")
+    );
+    assert_eq!(
+        model.withdraw_withheld_from_mint("payer"),
+        Err(ReferenceError::Unauthorized)
+    );
+    h.execute(
+        &h.withdraw_withheld_from_mint_ix(&mint, &treasury, &new_admin)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(model.withdraw_withheld_from_mint("new_admin"), Ok(0));
+
+    // Renounce both authorities -> TokenError::NoAuthorityExists (Custom(29)) vs NoAuthorityExists.
+    assert_eq!(TokenError::NoAuthorityExists as u32, 29);
+    for (svm_kind, ref_kind) in [
+        (
+            AuthorityType::TransferFeeConfig,
+            ReferenceAuthorityKind::TransferFeeConfig,
+        ),
+        (
+            AuthorityType::WithheldWithdraw,
+            ReferenceAuthorityKind::WithheldWithdraw,
+        ),
+    ] {
+        h.execute(
+            &token_ix::set_authority(&token, &mint, None, svm_kind, &new_admin, &[]).unwrap(),
+        )
+        .unwrap();
+        model.set_authority(ref_kind, "new_admin", None).unwrap();
+    }
+
+    let rep_no_fee = h.execute_logged(
+        &h.set_transfer_fee_ix(&mint, &new_admin, 300, 5_000)
+            .unwrap(),
+    );
+    assert!(
+        rep_no_fee
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Custom(29)"),
+        "renounced TransferFeeConfig must fail with Custom(29): {:?}",
+        rep_no_fee.error
+    );
+    assert_eq!(
+        model.set_transfer_fee("new_admin", 300, 5_000),
+        Err(ReferenceError::NoAuthorityExists)
+    );
+
+    let rep_no_withdraw = h.execute_logged(
+        &h.withdraw_withheld_from_mint_ix(&mint, &treasury, &new_admin)
+            .unwrap(),
+    );
+    assert!(
+        rep_no_withdraw
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Custom(29)"),
+        "renounced WithheldWithdraw must fail with Custom(29): {:?}",
+        rep_no_withdraw.error
+    );
+    assert_eq!(
+        model.withdraw_withheld_from_mint("new_admin"),
+        Err(ReferenceError::NoAuthorityExists)
+    );
+
+    // AccountOwner change under CPI Guard: blocked with Custom(47) vs CpiGuardBlocked, then
+    // succeeds once CPI Guard is disabled.
+    assert_eq!(TokenError::CpiGuardOwnerChangeBlocked as u32, 47);
+    for ix in h.cpi_guard_instructions(&source, &depositor, true).unwrap() {
+        h.execute(&ix).unwrap();
+    }
+    model.step(Action::EnableCpiGuard, true).unwrap();
+
+    let change_owner = token_ix::set_authority(
+        &token,
+        &source,
+        Some(&new_owner),
+        AuthorityType::AccountOwner,
+        &depositor,
+        &[],
+    )
+    .unwrap();
+    let rep_locked = h.execute_logged(&change_owner);
+    assert!(
+        rep_locked
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Custom(47)"),
+        "AccountOwner change under CPI Guard must fail with Custom(47): {:?}",
+        rep_locked.error
+    );
+    assert_eq!(h.token_account(&source).unwrap().owner, depositor);
+    assert_eq!(
+        model.set_authority(
+            ReferenceAuthorityKind::SourceOwner,
+            "depositor",
+            Some("new_owner"),
+        ),
+        Err(ReferenceError::CpiGuardBlocked)
+    );
+
+    for ix in h
+        .cpi_guard_instructions(&source, &depositor, false)
+        .unwrap()
+    {
+        h.execute(&ix).unwrap();
+    }
+    model.step(Action::DisableCpiGuard, true).unwrap();
+
+    h.execute(&change_owner).unwrap();
+    assert_eq!(h.token_account(&source).unwrap().owner, new_owner);
+    model
+        .set_authority(
+            ReferenceAuthorityKind::SourceOwner,
+            "depositor",
+            Some("new_owner"),
+        )
+        .unwrap();
+
+    // Former owner can no longer rotate ownership.
+    let rep_stale_owner = h.execute_logged(&change_owner);
+    assert!(
+        rep_stale_owner
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Custom(4)")
+    );
+    assert_eq!(
+        model.set_authority(
+            ReferenceAuthorityKind::SourceOwner,
+            "depositor",
+            Some("attacker"),
+        ),
+        Err(ReferenceError::Unauthorized)
+    );
+}
+
+#[test]
+fn differential_default_frozen_pausable_cpi_guard_and_delegate_transitions() {
+    let fee_mint = MintSpec {
+        decimals: 6,
+        transfer_fee: Some(TransferFeeParams {
+            basis_points: 200,
+            maximum_fee: 1_000,
+        }),
+    };
+    let plain_mint = MintSpec {
+        decimals: 6,
+        transfer_fee: None,
+    };
+
+    // 1. DefaultAccountState { frozen: true }: vault starts frozen, depositor starts thawed.
+    // Deposit blocked -> ThawVault -> Deposit ok -> FreezeDepositor -> Deposit blocked -> Withdraw ok.
+    let default_frozen = scenario_template(
+        "diff-default-frozen",
+        fee_mint,
+        5_000,
+        vec![MintExtension::DefaultAccountState { frozen: true }],
+        vec![
+            Action::Deposit { amount: 1_000 },
+            Action::ThawVault,
+            Action::Deposit { amount: 1_000 },
+            Action::FreezeDepositor,
+            Action::Deposit { amount: 500 },
+            Action::Withdraw,
+        ],
+    );
+    assert_scenario_matches_reference(&default_frozen, &[false, true, true, true, false, true]);
+
+    // 2a. Pausable: Pause blocks Deposit/Withdraw while allowing ApproveDelegate/FreezeDepositor;
+    // Resume restores transfers.
+    let pausable = scenario_template(
+        "diff-pausable",
+        plain_mint,
+        5_000,
+        vec![MintExtension::Pausable],
+        vec![
+            Action::Deposit { amount: 1_000 },
+            Action::Pause,
+            Action::Deposit { amount: 500 },
+            Action::Withdraw,
+            Action::ApproveDelegate { amount: 300 },
+            Action::FreezeDepositor,
+            Action::ThawDepositor,
+            Action::Resume,
+            Action::Deposit { amount: 500 },
+            Action::Withdraw,
+        ],
+    );
+    assert_scenario_matches_reference(
+        &pausable,
+        &[true, true, false, false, true, true, true, true, true, true],
+    );
+
+    // 2b. Pause / Resume without Pausable extension fail atomically.
+    let pause_no_ext = scenario_template(
+        "diff-pause-no-ext",
+        plain_mint,
+        1_000,
+        vec![],
+        vec![
+            Action::Pause,
+            Action::Resume,
+            Action::Deposit { amount: 250 },
+        ],
+    );
+    assert_scenario_matches_reference(&pause_no_ext, &[false, false, true]);
+
+    // 3. CpiGuard: DisableCpiGuard before EnableCpiGuard fails; EnableCpiGuard blocks Deposit
+    // while allowing direct DelegateTransfer; DisableCpiGuard restores Deposit.
+    let cpi_guard = scenario_template(
+        "diff-cpi-guard",
+        fee_mint,
+        5_000,
+        vec![],
+        vec![
+            Action::DisableCpiGuard,
+            Action::ApproveDelegate { amount: 1_000 },
+            Action::EnableCpiGuard,
+            Action::Deposit { amount: 500 },
+            Action::DelegateTransfer { amount: 400 },
+            Action::DisableCpiGuard,
+            Action::Deposit { amount: 500 },
+        ],
+    );
+    assert_scenario_matches_reference(&cpi_guard, &[false, true, true, false, true, true, true]);
+
+    // 4a. PermanentDelegateDrain without PermanentDelegate extension fails.
+    let drain_no_ext = scenario_template(
+        "diff-drain-no-ext",
+        fee_mint,
+        5_000,
+        vec![],
+        vec![
+            Action::Deposit { amount: 1_000 },
+            Action::PermanentDelegateDrain { amount: 100 },
+        ],
+    );
+    assert_scenario_matches_reference(&drain_no_ext, &[true, false]);
+
+    // 4b. PermanentDelegateDrain with extension: fails on over-drain (no clamping), succeeds
+    // within vault balance without mutating vault_withheld, and causes later Withdraw to fail.
+    let drain_with_ext = scenario_template(
+        "diff-drain-with-ext",
+        fee_mint,
+        5_000,
+        vec![MintExtension::PermanentDelegate],
+        vec![
+            Action::Deposit { amount: 1_000 },
+            Action::PermanentDelegateDrain { amount: 981 },
+            Action::PermanentDelegateDrain { amount: 500 },
+            Action::Withdraw,
+        ],
+    );
+    assert_scenario_matches_reference(&drain_with_ext, &[true, false, true, false]);
 }

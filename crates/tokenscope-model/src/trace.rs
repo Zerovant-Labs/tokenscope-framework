@@ -75,8 +75,29 @@ pub struct ObservedPrivilegeChange {
     pub detail: String,
 }
 
+/// One top-level or CPI program invocation observed from real SVM execution logs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedProgramInvocation {
+    /// Base58 program ID invoked.
+    pub program_id: String,
+    /// Resolved logical label (`"target"`, `"token2022"`, `"memo"`, companion label, or Base58).
+    pub program_label: String,
+    /// Call-stack depth (`1` = top-level instruction, `>= 2` = CPI).
+    pub depth: u32,
+    /// Whether this invocation completed with `"success"`.
+    pub succeeded: bool,
+}
+
+fn default_instruction_count() -> usize {
+    1
+}
+
+fn is_single_instruction(count: &usize) -> bool {
+    *count <= 1
+}
+
 /// Target-agnostic transition observation captured for one step.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepObservation {
     /// Objective balance/supply/liability/reserve/shares/fee deltas across tracked accounts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -87,6 +108,31 @@ pub struct StepObservation {
     /// Observed authority pubkey or token ownership mutations.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub privilege_changes: Vec<ObservedPrivilegeChange>,
+    /// Number of top-level instructions executed in this transaction step (`1` when omitted).
+    #[serde(
+        default = "default_instruction_count",
+        skip_serializing_if = "is_single_instruction"
+    )]
+    pub instruction_count: usize,
+    /// Top-level and CPI program invocations parsed from real SVM execution logs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invocations: Vec<ObservedProgramInvocation>,
+    /// Detected transaction or CPI privilege/atomicity violations (empty when clean).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub privilege_violations: Vec<String>,
+}
+
+impl Default for StepObservation {
+    fn default() -> Self {
+        Self {
+            value_flows: Vec::new(),
+            state_deltas: Vec::new(),
+            privilege_changes: Vec::new(),
+            instruction_count: 1,
+            invocations: Vec::new(),
+            privilege_violations: Vec::new(),
+        }
+    }
 }
 
 /// Real account quantities observed after setup and after each step.
@@ -353,12 +399,41 @@ mod tests {
                 }],
                 state_deltas: vec![],
                 privilege_changes: vec![],
+                ..StepObservation::default()
             }),
         });
         let json = t.to_json();
         assert!(json.contains("\"observation_model\": \"generic\""));
+        assert!(!json.contains("instruction_count"));
+        assert!(!json.contains("\"invocations\""));
         let back = ExecutionTrace::from_json(&json).unwrap();
         assert_eq!(back, t);
         assert_eq!(back.observation_model, ObservationModel::Generic);
+
+        let tx_obs = StepObservation {
+            instruction_count: 2,
+            invocations: vec![
+                ObservedProgramInvocation {
+                    program_id: "Fwd111".into(),
+                    program_label: "forwarder".into(),
+                    depth: 1,
+                    succeeded: true,
+                },
+                ObservedProgramInvocation {
+                    program_id: "TokenzQd".into(),
+                    program_label: "token2022".into(),
+                    depth: 2,
+                    succeeded: true,
+                },
+            ],
+            privilege_violations: vec!["readonly account mutated".into()],
+            ..StepObservation::default()
+        };
+        let obs_json = serde_json::to_string(&tx_obs).unwrap();
+        assert!(obs_json.contains("\"instruction_count\":2"));
+        assert_eq!(
+            serde_json::from_str::<StepObservation>(&obs_json).unwrap(),
+            tx_obs
+        );
     }
 }

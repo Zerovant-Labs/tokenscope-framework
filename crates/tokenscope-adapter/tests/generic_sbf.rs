@@ -1,11 +1,17 @@
 //! Integration tests for GenericSbfAdapter and SbfRpcHandler.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, str::FromStr};
 
+use solana_pubkey::Pubkey;
+use spl_token_2022_interface::{
+    extension::pausable,
+    instruction::{AuthorityType, TokenInstruction},
+};
 use tokenscope_adapter::{
-    AccountSetupSpec, CheckLocation, CheckSpec, GenericBatchSpec, GenericSbfAdapter,
-    GenericSbfConfig, MintSetupSpec, QuantitySpec, SbfAccountMetaSpec, SbfCallSpec, SbfRpcHandler,
-    SbfRpcRequest, SeedSpec, TargetAdapter, U64FieldSpec, default_program_dir, findings_to_sarif,
+    AccountSetupSpec, CheckLocation, CheckSpec, ExtraProgramSpec, GenericBatchSpec,
+    GenericSbfAdapter, GenericSbfConfig, GenericSbfSession, MintSetupSpec, QuantitySpec,
+    SbfAccountMetaSpec, SbfCallSpec, SbfRpcHandler, SbfRpcRequest, SeedSpec, TargetAdapter,
+    U64FieldSpec, default_program_dir, findings_to_sarif,
 };
 use tokenscope_executor::ExecError;
 use tokenscope_model::{
@@ -684,4 +690,369 @@ fn generic_sbf_adapter_with_scenario_mint_drives_fee_vs_plain_control() {
         .expect("plain escrow liability flow");
     assert_eq!(plain_vault.delta, 1_000);
     assert_eq!(plain_liab.delta, 1_000);
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn meta(label: &str, is_signer: bool, is_writable: bool) -> SbfAccountMetaSpec {
+    SbfAccountMetaSpec {
+        label: label.into(),
+        pubkey: None,
+        is_signer,
+        is_writable,
+    }
+}
+
+fn simple_system_account(label: &str, role: &str) -> AccountSetupSpec {
+    AccountSetupSpec {
+        label: label.into(),
+        pubkey: None,
+        role: role.into(),
+        kind: "system".into(),
+        mint: None,
+        owner_label: None,
+        associated: false,
+        initial_amount: None,
+        lamports: None,
+        space: None,
+        data_hex: None,
+        pda_seeds: vec![],
+        pda_program_label: None,
+        u64_fields: vec![],
+        authority_offsets: vec![],
+    }
+}
+
+fn simple_token_account(
+    label: &str,
+    role: &str,
+    mint: &str,
+    owner: &str,
+    initial_amount: u64,
+) -> AccountSetupSpec {
+    AccountSetupSpec {
+        label: label.into(),
+        pubkey: None,
+        role: role.into(),
+        kind: "token".into(),
+        mint: Some(mint.into()),
+        owner_label: Some(owner.into()),
+        associated: false,
+        initial_amount: Some(initial_amount),
+        lamports: None,
+        space: None,
+        data_hex: None,
+        pda_seeds: vec![],
+        pda_program_label: None,
+        u64_fields: vec![],
+        authority_offsets: vec![],
+    }
+}
+
+fn approve_call(amount: u64) -> SbfCallSpec {
+    SbfCallSpec {
+        program_label: Some("token2022".into()),
+        data_hex: hex_bytes(&TokenInstruction::Approve { amount }.pack()),
+        accounts: vec![
+            meta("source", false, true),
+            meta("delegate", false, false),
+            meta("owner", true, false),
+        ],
+        caller_label: Some("owner".into()),
+        caller_role: Some("depositor".into()),
+        fn_name: Some("approve".into()),
+    }
+}
+
+fn forwarded_delegate_transfer_call(
+    amount: u64,
+    source_writable: bool,
+    delegate_signer: bool,
+) -> SbfCallSpec {
+    SbfCallSpec {
+        program_label: Some("forwarder".into()),
+        data_hex: hex_bytes(
+            &TokenInstruction::TransferChecked {
+                amount,
+                decimals: 6,
+            }
+            .pack(),
+        ),
+        accounts: vec![
+            meta("token2022", false, false),
+            meta("source", false, source_writable),
+            meta("mint", false, false),
+            meta("dest", false, true),
+            meta("delegate", delegate_signer, false),
+        ],
+        caller_label: Some("delegate".into()),
+        caller_role: Some("user".into()),
+        fn_name: Some("forwarded_transfer".into()),
+    }
+}
+
+fn build_forwarder_token_config(target_id: &str) -> GenericSbfConfig {
+    let dir: PathBuf = default_program_dir();
+    GenericSbfConfig {
+        target_id: target_id.into(),
+        program_id: None,
+        elf_path: dir.join("demo_hook.so"),
+        extra_programs: vec![ExtraProgramSpec {
+            label: "forwarder".into(),
+            program_id: None,
+            elf_path: dir.join("demo_forwarder.so"),
+        }],
+        mints: vec![MintSetupSpec {
+            label: "mint".into(),
+            seed_label: None,
+            decimals: 6,
+            transfer_fee_bp: None,
+            maximum_fee: None,
+            pausable: false,
+            default_frozen: None,
+            freeze_authority: None,
+            permanent_delegate: None,
+            hook_program_label: None,
+        }],
+        accounts: vec![
+            simple_system_account("owner", "depositor"),
+            simple_system_account("delegate", "user"),
+            simple_token_account("source", "depositor", "mint", "owner", 1_000),
+            simple_token_account("dest", "user", "mint", "delegate", 0),
+        ],
+        setup_calls: vec![],
+    }
+}
+
+#[test]
+fn generic_sbf_transaction_observes_multi_ix_cpi_invocations_and_atomic_rollback() {
+    let batch = GenericBatchSpec {
+        config: build_forwarder_token_config("generic-forwarder-tx"),
+        scenario: None,
+        calls: vec![],
+        checks: vec![],
+    };
+    let adapter = GenericSbfAdapter::new(batch).with_transaction_steps(vec![
+        vec![
+            approve_call(500),
+            forwarded_delegate_transfer_call(200, true, true),
+        ],
+        vec![
+            forwarded_delegate_transfer_call(100, true, true),
+            forwarded_delegate_transfer_call(10_000, true, true),
+        ],
+    ]);
+
+    let sc = scenario_for(
+        adapter.target_id(),
+        None,
+        vec![Action::generic(0), Action::generic(1)],
+    );
+    let trace = adapter.run(&sc).expect("forwarder transaction trace");
+    assert_eq!(trace.steps.len(), 2);
+
+    let step0 = &trace.steps[0];
+    assert_eq!(step0.status, StepStatus::Ok);
+    let obs0 = step0.observation.as_ref().expect("step 0 observation");
+    assert_eq!(obs0.instruction_count, 2);
+    assert!(
+        obs0.invocations
+            .iter()
+            .any(|i| i.depth == 1 && i.program_label == "forwarder" && i.succeeded),
+        "expected depth-1 forwarder invocation: {:?}",
+        obs0.invocations
+    );
+    assert!(
+        obs0.invocations
+            .iter()
+            .any(|i| i.depth == 2 && i.program_label == "token2022" && i.succeeded),
+        "expected depth-2 token2022 CPI invocation: {:?}",
+        obs0.invocations
+    );
+    assert!(
+        obs0.privilege_violations.is_empty(),
+        "unexpected privilege violations: {:?}",
+        obs0.privilege_violations
+    );
+
+    let step1 = &trace.steps[1];
+    assert!(
+        matches!(step1.status, StepStatus::Failed { .. }),
+        "expected step 1 failure, got {:?}",
+        step1.status
+    );
+    assert_eq!(step1.raw_before, step1.raw_after);
+    let obs1 = step1.observation.as_ref().expect("step 1 observation");
+    assert_eq!(obs1.instruction_count, 2);
+    assert!(
+        obs1.value_flows.iter().all(|f| f.delta == 0),
+        "failed atomic transaction must have zero net value flows: {:?}",
+        obs1.value_flows
+    );
+    assert!(
+        obs1.privilege_violations.is_empty(),
+        "unexpected privilege violations on rollback: {:?}",
+        obs1.privilege_violations
+    );
+}
+
+#[test]
+fn generic_sbf_observes_mint_and_account_authority_freeze_and_pause_transitions() {
+    let dir: PathBuf = default_program_dir();
+    let cfg = GenericSbfConfig {
+        target_id: "generic-mint-account-transitions".into(),
+        program_id: None,
+        elf_path: dir.join("demo_hook.so"),
+        extra_programs: vec![],
+        mints: vec![MintSetupSpec {
+            label: "mint".into(),
+            seed_label: None,
+            decimals: 6,
+            transfer_fee_bp: Some(100),
+            maximum_fee: Some(u64::MAX),
+            pausable: true,
+            default_frozen: None,
+            freeze_authority: Some(true),
+            permanent_delegate: None,
+            hook_program_label: None,
+        }],
+        accounts: vec![
+            simple_system_account("owner", "depositor"),
+            simple_system_account("delegate", "user"),
+            simple_system_account("new_fee_auth", "admin"),
+            simple_token_account("source", "depositor", "mint", "owner", 1_000),
+        ],
+        setup_calls: vec![],
+    };
+
+    let mut sess = GenericSbfSession::deploy(cfg).expect("deploy transitions session");
+    let resolved = sess.resolved_accounts();
+    let new_fee_auth_pk =
+        Pubkey::from_str(resolved.get("new_fee_auth").expect("new_fee_auth pubkey"))
+            .expect("parse new_fee_auth pubkey");
+    let token_pid = spl_token_2022_interface::id();
+    let dummy = Pubkey::new_unique();
+
+    let approve_obs = sess.call(&approve_call(250)).expect("approve call");
+    assert_eq!(approve_obs.status, "ok", "{:?}", approve_obs.revert_reason);
+    assert!(
+        approve_obs
+            .privilege_changes
+            .iter()
+            .any(|p| p.action == "delegate_change" && p.target == "source"),
+        "expected delegate_change privilege change: {:?}",
+        approve_obs.privilege_changes
+    );
+
+    let freeze_obs = sess
+        .call(&SbfCallSpec {
+            program_label: Some("token2022".into()),
+            data_hex: hex_bytes(&TokenInstruction::FreezeAccount.pack()),
+            accounts: vec![
+                meta("source", false, true),
+                meta("mint", false, false),
+                meta("payer", true, false),
+            ],
+            caller_label: Some("payer".into()),
+            caller_role: Some("admin".into()),
+            fn_name: Some("freeze_account".into()),
+        })
+        .expect("freeze call");
+    assert_eq!(freeze_obs.status, "ok", "{:?}", freeze_obs.revert_reason);
+    assert!(
+        freeze_obs
+            .state_deltas
+            .iter()
+            .any(|d| d.var_name == "frozen"
+                && d.contract == "source"
+                && d.before == serde_json::json!(false)
+                && d.after == serde_json::json!(true)),
+        "expected frozen state delta: {:?}",
+        freeze_obs.state_deltas
+    );
+
+    let pause_ix = pausable::instruction::pause(&token_pid, &dummy, &dummy, &[]).expect("pause ix");
+    let pause_obs = sess
+        .call(&SbfCallSpec {
+            program_label: Some("token2022".into()),
+            data_hex: hex_bytes(&pause_ix.data),
+            accounts: vec![meta("mint", false, true), meta("payer", true, false)],
+            caller_label: Some("payer".into()),
+            caller_role: Some("admin".into()),
+            fn_name: Some("pause".into()),
+        })
+        .expect("pause call");
+    assert_eq!(pause_obs.status, "ok", "{:?}", pause_obs.revert_reason);
+    assert!(
+        pause_obs
+            .state_deltas
+            .iter()
+            .any(|d| d.var_name == "mint_paused"
+                && d.contract == "mint"
+                && d.before == serde_json::json!(false)
+                && d.after == serde_json::json!(true)),
+        "expected mint_paused state delta: {:?}",
+        pause_obs.state_deltas
+    );
+
+    let set_auth_data = TokenInstruction::SetAuthority {
+        authority_type: AuthorityType::TransferFeeConfig,
+        new_authority: Some(new_fee_auth_pk).into(),
+    }
+    .pack();
+    let set_auth_obs = sess
+        .call(&SbfCallSpec {
+            program_label: Some("token2022".into()),
+            data_hex: hex_bytes(&set_auth_data),
+            accounts: vec![meta("mint", false, true), meta("payer", true, false)],
+            caller_label: Some("payer".into()),
+            caller_role: Some("admin".into()),
+            fn_name: Some("set_transfer_fee_config_authority".into()),
+        })
+        .expect("set_authority call");
+    assert_eq!(
+        set_auth_obs.status, "ok",
+        "{:?}",
+        set_auth_obs.revert_reason
+    );
+    assert!(
+        set_auth_obs.privilege_changes.iter().any(|p| {
+            p.action == "mint_authority_change"
+                && p.subject == "mint.transfer_fee_config_authority"
+                && p.target == "mint"
+        }),
+        "expected mint_authority_change privilege change: {:?}",
+        set_auth_obs.privilege_changes
+    );
+}
+
+#[test]
+fn generic_sbf_cpi_privilege_demotion_is_rejected_without_violation() {
+    let mut cfg = build_forwarder_token_config("generic-forwarder-privilege-demotion");
+    cfg.setup_calls.push(approve_call(500));
+    let mut sess = GenericSbfSession::deploy(cfg).expect("deploy demotion session");
+
+    let readonly_obs = sess
+        .call(&forwarded_delegate_transfer_call(100, false, true))
+        .expect("readonly source forwarded call");
+    assert_eq!(readonly_obs.status, "reverted");
+    assert_eq!(readonly_obs.raw_before, readonly_obs.raw_after);
+    assert!(
+        readonly_obs.privilege_violations.is_empty(),
+        "unexpected privilege violations: {:?}",
+        readonly_obs.privilege_violations
+    );
+
+    let non_signer_obs = sess
+        .call(&forwarded_delegate_transfer_call(100, true, false))
+        .expect("non-signer delegate forwarded call");
+    assert_eq!(non_signer_obs.status, "reverted");
+    assert_eq!(non_signer_obs.raw_before, non_signer_obs.raw_after);
+    assert!(
+        non_signer_obs.privilege_violations.is_empty(),
+        "unexpected privilege violations: {:?}",
+        non_signer_obs.privilege_violations
+    );
 }

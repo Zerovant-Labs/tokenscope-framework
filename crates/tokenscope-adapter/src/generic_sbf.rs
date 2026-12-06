@@ -6,7 +6,7 @@
 //! and authority slots) without hardcoding protocol-specific logic.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     str::FromStr,
 };
@@ -19,7 +19,9 @@ use tokenscope_executor::{
     sha256_hex,
 };
 use tokenscope_model::{Action, MintExtension, RawSnapshot, Scenario, StepObservation, StepStatus};
-pub use tokenscope_model::{ObservedPrivilegeChange, ObservedStateDelta, ObservedValueFlow};
+pub use tokenscope_model::{
+    ObservedPrivilegeChange, ObservedProgramInvocation, ObservedStateDelta, ObservedValueFlow,
+};
 
 use crate::{
     AdapterCapabilities, AdapterVersion, TargetAdapter,
@@ -238,6 +240,10 @@ pub struct GenericSbfConfig {
     pub setup_calls: Vec<SbfCallSpec>,
 }
 
+fn default_one() -> usize {
+    1
+}
+
 /// Normalized outcome of executing one [`SbfCallSpec`] or multi-instruction sequence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SbfCallObservation {
@@ -259,6 +265,15 @@ pub struct SbfCallObservation {
     pub raw_before: RawSnapshot,
     /// Optional raw SVM snapshot after execution.
     pub raw_after: RawSnapshot,
+    /// Number of top-level instructions executed in this transaction step.
+    #[serde(default = "default_one")]
+    pub instruction_count: usize,
+    /// Top-level and CPI program invocations parsed from runtime logs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invocations: Vec<ObservedProgramInvocation>,
+    /// Detected transaction or CPI privilege/atomicity violations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub privilege_violations: Vec<String>,
 }
 
 /// Spec accepted by `tokenscope sbf-run` and [`GenericSbfAdapter`] for batch trace execution.
@@ -361,6 +376,114 @@ fn read_pubkey32(data: &[u8], offset: usize) -> Option<Pubkey> {
     let mut buf = [0u8; 32];
     buf.copy_from_slice(slice);
     Some(Pubkey::new_from_array(buf))
+}
+
+fn unpack_token_cpi_guard(data: &[u8]) -> Option<bool> {
+    use spl_token_2022_interface::{
+        extension::{BaseStateWithExtensions, StateWithExtensions, cpi_guard::CpiGuard},
+        state::Account as TokenAccount,
+    };
+    let state = StateWithExtensions::<TokenAccount>::unpack(data).ok()?;
+    state
+        .get_extension::<CpiGuard>()
+        .ok()
+        .map(|ext| bool::from(ext.lock_cpi))
+}
+
+fn unpack_token_close_authority(data: &[u8]) -> Option<Option<Pubkey>> {
+    use spl_token_2022_interface::{
+        extension::StateWithExtensions, state::Account as TokenAccount,
+    };
+    let state = StateWithExtensions::<TokenAccount>::unpack(data).ok()?;
+    Some(Option::<Pubkey>::from(state.base.close_authority))
+}
+
+struct MintDecoded {
+    supply: u64,
+    paused: Option<bool>,
+    withheld_amount: Option<u64>,
+    authorities: [(&'static str, Option<Pubkey>); 8],
+}
+
+fn decode_mint_state(data: &[u8]) -> Option<MintDecoded> {
+    use spl_token_2022_interface::{
+        extension::{
+            BaseStateWithExtensions, StateWithExtensions, group_member_pointer::GroupMemberPointer,
+            group_pointer::GroupPointer, metadata_pointer::MetadataPointer,
+            pausable::PausableConfig, transfer_fee::TransferFeeConfig,
+        },
+        state::Mint,
+    };
+    let state = StateWithExtensions::<Mint>::unpack(data).ok()?;
+    let fee_cfg = state.get_extension::<TransferFeeConfig>().ok();
+    let pausable_cfg = state.get_extension::<PausableConfig>().ok();
+    let meta_ptr = state.get_extension::<MetadataPointer>().ok();
+    let group_ptr = state.get_extension::<GroupPointer>().ok();
+    let member_ptr = state.get_extension::<GroupMemberPointer>().ok();
+
+    Some(MintDecoded {
+        supply: state.base.supply,
+        paused: pausable_cfg.map(|c| bool::from(c.paused)),
+        withheld_amount: fee_cfg.map(|c| u64::from(c.withheld_amount)),
+        authorities: [
+            (
+                "mint_authority",
+                Option::<Pubkey>::from(state.base.mint_authority),
+            ),
+            (
+                "freeze_authority",
+                Option::<Pubkey>::from(state.base.freeze_authority),
+            ),
+            (
+                "transfer_fee_config_authority",
+                fee_cfg.and_then(|c| {
+                    c.transfer_fee_config_authority
+                        .get()
+                        .map(|a| Pubkey::new_from_array(a.to_bytes()))
+                }),
+            ),
+            (
+                "withdraw_withheld_authority",
+                fee_cfg.and_then(|c| {
+                    c.withdraw_withheld_authority
+                        .get()
+                        .map(|a| Pubkey::new_from_array(a.to_bytes()))
+                }),
+            ),
+            (
+                "pausable_authority",
+                pausable_cfg.and_then(|c| {
+                    c.authority
+                        .get()
+                        .map(|a| Pubkey::new_from_array(a.to_bytes()))
+                }),
+            ),
+            (
+                "metadata_pointer_authority",
+                meta_ptr.and_then(|p| {
+                    p.authority
+                        .get()
+                        .map(|a| Pubkey::new_from_array(a.to_bytes()))
+                }),
+            ),
+            (
+                "group_pointer_authority",
+                group_ptr.and_then(|p| {
+                    p.authority
+                        .get()
+                        .map(|a| Pubkey::new_from_array(a.to_bytes()))
+                }),
+            ),
+            (
+                "group_member_pointer_authority",
+                member_ptr.and_then(|p| {
+                    p.authority
+                        .get()
+                        .map(|a| Pubkey::new_from_array(a.to_bytes()))
+                }),
+            ),
+        ],
+    })
 }
 
 impl GenericSbfSession {
@@ -753,6 +876,83 @@ impl GenericSbfSession {
         })
     }
 
+    fn resolve_program_label(&self, pid_str: &str) -> String {
+        if let Ok(pk) = Pubkey::from_str(pid_str) {
+            if pk == self.target_program_id {
+                return "target".to_string();
+            }
+            if pk == spl_token_2022_interface::id() {
+                return "token2022".to_string();
+            }
+            if pk == Harness::spl_token_program_id() {
+                return "spl_token".to_string();
+            }
+            if pid_str == "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr" {
+                return "memo".to_string();
+            }
+            if pid_str == "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo" {
+                return "memo_v1".to_string();
+            }
+            if pk == solana_system_interface::program::ID {
+                return "system".to_string();
+            }
+            if pk == Harness::associated_token_program_id() {
+                return "ata".to_string();
+            }
+            for ep in &self.config.extra_programs {
+                if self.programs.get(&ep.label) == Some(&pk) {
+                    return ep.label.clone();
+                }
+            }
+        }
+        pid_str.to_string()
+    }
+
+    /// Parse top-level and CPI program invocations from Agave/Mollusk runtime log lines.
+    pub fn parse_program_invocations(&self, logs: &[String]) -> Vec<ObservedProgramInvocation> {
+        let mut invocations = Vec::new();
+        let mut stack: Vec<(String, usize)> = Vec::new();
+        for line in logs {
+            let Some(rest) = line.strip_prefix("Program ") else {
+                continue;
+            };
+            if let Some((pid, tail)) = rest.split_once(" invoke [")
+                && !pid.contains(' ')
+                && let Some(depth_str) = tail.strip_suffix(']')
+                && let Ok(depth) = depth_str.parse::<u32>()
+            {
+                let idx = invocations.len();
+                invocations.push(ObservedProgramInvocation {
+                    program_id: pid.to_string(),
+                    program_label: self.resolve_program_label(pid),
+                    depth,
+                    succeeded: false,
+                });
+                stack.push((pid.to_string(), idx));
+                continue;
+            }
+            if let Some(pid) = rest.strip_suffix(" success")
+                && !pid.contains(' ')
+            {
+                if let Some(pos) = stack.iter().rposition(|(p, _)| p == pid) {
+                    let (_, idx) = stack.remove(pos);
+                    invocations[idx].succeeded = true;
+                }
+                continue;
+            }
+            if let Some((pid, _)) = rest
+                .split_once(" failed:")
+                .or_else(|| rest.split_once(" failed "))
+                && !pid.contains(' ')
+                && let Some(pos) = stack.iter().rposition(|(p, _)| p == pid)
+            {
+                let (_, idx) = stack.remove(pos);
+                invocations[idx].succeeded = false;
+            }
+        }
+        invocations
+    }
+
     /// Execute one SBF instruction in the live SVM and capture objective before/after deltas.
     pub fn call(&mut self, call: &SbfCallSpec) -> Result<SbfCallObservation, ExecError> {
         self.call_many(std::slice::from_ref(call))
@@ -770,6 +970,12 @@ impl GenericSbfSession {
         for c in calls {
             ixs.push(self.build_instruction(c)?);
         }
+        let writable_pks: HashSet<Pubkey> = ixs
+            .iter()
+            .flat_map(|ix| ix.accounts.iter())
+            .filter(|meta| meta.is_writable)
+            .map(|meta| meta.pubkey)
+            .collect();
         let caller_label = calls[0]
             .caller_label
             .clone()
@@ -792,16 +998,17 @@ impl GenericSbfSession {
             .iter()
             .map(|(_, pk)| self.live_account(pk))
             .collect();
-        let mint_supplies_before: Vec<(String, Option<u64>)> = self
-            .mint_specs
-            .keys()
+        let mut mint_labels: Vec<String> = self.mint_specs.keys().cloned().collect();
+        mint_labels.sort();
+        let mint_before_data: Vec<(String, Option<Vec<u8>>)> = mint_labels
+            .into_iter()
             .map(|mlbl| {
-                let sup = self
+                let data = self
                     .accounts
-                    .get(mlbl)
+                    .get(&mlbl)
                     .and_then(|mpk| self.harness.inspect_account(mpk))
-                    .and_then(|ins| ins.mint_supply);
-                (mlbl.clone(), sup)
+                    .map(|ins| ins.data);
+                (mlbl, data)
             })
             .collect();
         let raw_before = self.harness.raw_snapshot(&tracked);
@@ -821,6 +1028,11 @@ impl GenericSbfSession {
         let mut value_flows = Vec::new();
         let mut state_deltas = Vec::new();
         let mut privilege_changes = Vec::new();
+        let mut privilege_violations = Vec::new();
+
+        if report.error.is_some() && raw_before != raw_after {
+            privilege_violations.push("failed transaction mutated raw account state".to_string());
+        }
 
         for (idx, spec) in self.account_specs.iter().enumerate() {
             // An account the call created (or closed) is compared against an empty account of the
@@ -841,6 +1053,18 @@ impl GenericSbfSession {
                 }
                 (None, None) => continue,
             };
+
+            if report.error.is_none()
+                && spec.label != "payer"
+                && let Some(pk) = self.accounts.get(&spec.label)
+                && !writable_pks.contains(pk)
+                && (b.lamports, &b.owner, &b.data) != (a.lamports, &a.owner, &a.data)
+            {
+                privilege_violations.push(format!(
+                    "readonly account `{}` mutated during transaction",
+                    spec.label
+                ));
+            }
 
             if let (Some(bt), Some(at)) = (b.token, a.token) {
                 let asset = spec.mint.clone().unwrap_or_else(|| "SPL_TOKEN".to_string());
@@ -896,6 +1120,36 @@ impl GenericSbfSession {
                         actor_role: caller_role.clone(),
                         target: spec.label.clone(),
                         detail: format!("{:?} -> {:?}", bt.delegate, at.delegate),
+                    });
+                }
+                if bt.frozen != at.frozen {
+                    state_deltas.push(ObservedStateDelta {
+                        var_name: "frozen".to_string(),
+                        contract: spec.label.clone(),
+                        before: serde_json::json!(bt.frozen),
+                        after: serde_json::json!(at.frozen),
+                    });
+                }
+                let b_cpi_guard = unpack_token_cpi_guard(&b.data).unwrap_or(false);
+                let a_cpi_guard = unpack_token_cpi_guard(&a.data).unwrap_or(false);
+                if b_cpi_guard != a_cpi_guard {
+                    state_deltas.push(ObservedStateDelta {
+                        var_name: "cpi_guard".to_string(),
+                        contract: spec.label.clone(),
+                        before: serde_json::json!(b_cpi_guard),
+                        after: serde_json::json!(a_cpi_guard),
+                    });
+                }
+                let b_close_auth = unpack_token_close_authority(&b.data).flatten();
+                let a_close_auth = unpack_token_close_authority(&a.data).flatten();
+                if b_close_auth != a_close_auth {
+                    privilege_changes.push(ObservedPrivilegeChange {
+                        subject: format!("{}.close_authority", spec.label),
+                        action: "close_authority_change".to_string(),
+                        actor: caller_label.clone(),
+                        actor_role: caller_role.clone(),
+                        target: spec.label.clone(),
+                        detail: format!("{b_close_auth:?} -> {a_close_auth:?}"),
                     });
                 }
             }
@@ -977,28 +1231,70 @@ impl GenericSbfSession {
             }
         }
 
-        // Track mint supply transitions across configured mints
-        for (mlbl, sup_b_opt) in &mint_supplies_before {
-            if let Some(sb) = sup_b_opt
+        // Track mint supply, pause state, withheld fees, and authority transitions across configured mints
+        for (mlbl, before_bytes_opt) in &mint_before_data {
+            if let Some(before_bytes) = before_bytes_opt
                 && let Some(mpk) = self.accounts.get(mlbl)
-                && let Some(sa) = self
-                    .harness
-                    .inspect_account(mpk)
-                    .and_then(|ins| ins.mint_supply)
-                && *sb != sa
+                && let Some(after_ins) = self.harness.inspect_account(mpk)
+                && let (Some(mb), Some(ma)) = (
+                    decode_mint_state(before_bytes),
+                    decode_mint_state(&after_ins.data),
+                )
             {
-                value_flows.push(ObservedValueFlow {
-                    asset: mlbl.clone(),
-                    account: mlbl.clone(),
-                    role: "protocol".to_string(),
-                    owner: mlbl.clone(),
-                    before: i128::from(*sb),
-                    after: i128::from(sa),
-                    delta: i128::from(sa) - i128::from(*sb),
-                    kind: "supply".to_string(),
-                });
+                if mb.supply != ma.supply {
+                    value_flows.push(ObservedValueFlow {
+                        asset: mlbl.clone(),
+                        account: mlbl.clone(),
+                        role: "protocol".to_string(),
+                        owner: mlbl.clone(),
+                        before: i128::from(mb.supply),
+                        after: i128::from(ma.supply),
+                        delta: i128::from(ma.supply) - i128::from(mb.supply),
+                        kind: "supply".to_string(),
+                    });
+                }
+                if mb.paused != ma.paused
+                    && let (Some(pb), Some(pa)) = (mb.paused, ma.paused)
+                {
+                    state_deltas.push(ObservedStateDelta {
+                        var_name: "mint_paused".to_string(),
+                        contract: mlbl.clone(),
+                        before: serde_json::json!(pb),
+                        after: serde_json::json!(pa),
+                    });
+                }
+                if let (Some(wb), Some(wa)) = (mb.withheld_amount, ma.withheld_amount)
+                    && wb != wa
+                {
+                    value_flows.push(ObservedValueFlow {
+                        asset: mlbl.clone(),
+                        account: mlbl.clone(),
+                        role: "protocol".to_string(),
+                        owner: mlbl.clone(),
+                        before: i128::from(wb),
+                        after: i128::from(wa),
+                        delta: i128::from(wa) - i128::from(wb),
+                        kind: "withheld".to_string(),
+                    });
+                }
+                for ((slot, before_auth), (_, after_auth)) in
+                    mb.authorities.iter().zip(ma.authorities.iter())
+                {
+                    if before_auth != after_auth {
+                        privilege_changes.push(ObservedPrivilegeChange {
+                            subject: format!("{mlbl}.{slot}"),
+                            action: "mint_authority_change".to_string(),
+                            actor: caller_label.clone(),
+                            actor_role: caller_role.clone(),
+                            target: mlbl.clone(),
+                            detail: format!("{before_auth:?} -> {after_auth:?}"),
+                        });
+                    }
+                }
             }
         }
+
+        let invocations = self.parse_program_invocations(&report.logs);
 
         Ok(SbfCallObservation {
             status: if report.error.is_none() {
@@ -1014,6 +1310,9 @@ impl GenericSbfSession {
             privilege_changes,
             raw_before,
             raw_after,
+            instruction_count: ixs.len(),
+            invocations,
+            privilege_violations,
         })
     }
 
@@ -1273,6 +1572,7 @@ fn patch_generic_amount_hex(data_hex: &str, amount: u64) -> Result<String, ExecE
 pub struct GenericSbfAdapter {
     batch: GenericBatchSpec,
     apply_scenario_mint: bool,
+    transaction_steps: Vec<Vec<SbfCallSpec>>,
 }
 
 impl GenericSbfAdapter {
@@ -1281,6 +1581,7 @@ impl GenericSbfAdapter {
         Self {
             batch,
             apply_scenario_mint: false,
+            transaction_steps: Vec::new(),
         }
     }
 
@@ -1290,7 +1591,14 @@ impl GenericSbfAdapter {
         Self {
             batch,
             apply_scenario_mint: true,
+            transaction_steps: Vec::new(),
         }
+    }
+
+    /// Configure multi-instruction atomic transaction steps indexed by `Action::Generic { slot, .. }`.
+    pub fn with_transaction_steps(mut self, steps: Vec<Vec<SbfCallSpec>>) -> Self {
+        self.transaction_steps = steps;
+        self
     }
 
     /// Return the underlying [`GenericBatchSpec`].
@@ -1369,27 +1677,47 @@ impl TargetAdapter for GenericSbfAdapter {
             });
         }
 
-        let mut resolved_calls: Vec<(Action, SbfCallSpec)> =
+        let mut resolved_steps: Vec<(Action, Vec<SbfCallSpec>)> =
             Vec::with_capacity(scenario.actions.len());
         for (idx, &act) in scenario.actions.iter().enumerate() {
             match act {
                 Action::Generic { slot, amount, .. } => {
-                    let mut call = self
-                        .batch
-                        .calls
-                        .get(usize::from(slot))
-                        .cloned()
-                        .ok_or_else(|| ExecError::Setup {
-                            step: "action-slot-out-of-bounds".into(),
-                            detail: format!(
-                                "generic action slot {slot} is out of bounds for {} configured calls",
-                                self.batch.calls.len()
-                            ),
-                        })?;
-                    if let Some(amt) = amount {
-                        call.data_hex = patch_generic_amount_hex(&call.data_hex, amt)?;
+                    if !self.transaction_steps.is_empty() {
+                        let mut tx_calls = self
+                            .transaction_steps
+                            .get(usize::from(slot))
+                            .cloned()
+                            .ok_or_else(|| ExecError::Setup {
+                                step: "action-slot-out-of-bounds".into(),
+                                detail: format!(
+                                    "generic action slot {slot} is out of bounds for {} configured transaction steps",
+                                    self.transaction_steps.len()
+                                ),
+                            })?;
+                        if let Some(amt) = amount
+                            && let Some(last) = tx_calls.last_mut()
+                        {
+                            last.data_hex = patch_generic_amount_hex(&last.data_hex, amt)?;
+                        }
+                        resolved_steps.push((act, tx_calls));
+                    } else {
+                        let mut call = self
+                            .batch
+                            .calls
+                            .get(usize::from(slot))
+                            .cloned()
+                            .ok_or_else(|| ExecError::Setup {
+                                step: "action-slot-out-of-bounds".into(),
+                                detail: format!(
+                                    "generic action slot {slot} is out of bounds for {} configured calls",
+                                    self.batch.calls.len()
+                                ),
+                            })?;
+                        if let Some(amt) = amount {
+                            call.data_hex = patch_generic_amount_hex(&call.data_hex, amt)?;
+                        }
+                        resolved_steps.push((act, vec![call]));
                     }
-                    resolved_calls.push((act, call));
                 }
                 other => {
                     let mut call = self.batch.calls.get(idx).cloned().ok_or_else(|| {
@@ -1418,7 +1746,7 @@ impl TargetAdapter for GenericSbfAdapter {
                             call.data_hex = format!("{}{}", &trimmed[..2], encode_u64_le_hex(amt));
                         }
                     }
-                    resolved_calls.push((other, call));
+                    resolved_steps.push((other, vec![call]));
                 }
             }
         }
@@ -1479,8 +1807,8 @@ impl TargetAdapter for GenericSbfAdapter {
             raw_initial,
             accounts,
         );
-        for (index, (act, call)) in resolved_calls.into_iter().enumerate() {
-            let obs = sess.call(&call)?;
+        for (index, (act, tx_calls)) in resolved_steps.into_iter().enumerate() {
+            let obs = sess.call_many(&tx_calls)?;
             trace.steps.push(tokenscope_model::StepRecord {
                 index,
                 action: act,
@@ -1501,6 +1829,9 @@ impl TargetAdapter for GenericSbfAdapter {
                     value_flows: obs.value_flows,
                     state_deltas: obs.state_deltas,
                     privilege_changes: obs.privilege_changes,
+                    instruction_count: obs.instruction_count,
+                    invocations: obs.invocations,
+                    privilege_violations: obs.privilege_violations,
                 }),
             });
         }

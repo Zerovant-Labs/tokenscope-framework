@@ -1217,3 +1217,77 @@ fn generic_dilut_001_zero_001_and_has_applicable_verdicts() {
     ));
     assert!(!has_applicable_verdicts(&[]));
 }
+
+#[test]
+fn priv_001_enforces_readonly_and_attacker_authority_boundaries_on_generic_traces() {
+    let mut reg = InvariantRegistry::empty();
+    reg.register(privilege_invariant());
+
+    let escrow_tr = trace(vec![vulnerable_deposit()]);
+    assert!(reg.applicable_catalog(&escrow_tr).is_empty());
+    assert_eq!(reg.evaluate(&escrow_tr)[0].verdict, Verdict::NotApplicable);
+
+    let raw = raw_snap("00", 100);
+    let admin_change = tokenscope_model::ObservedPrivilegeChange {
+        subject: "mint.transfer_fee_config_authority".into(),
+        action: "mint_authority_change".into(),
+        actor: "payer".into(),
+        actor_role: "admin".into(),
+        target: "mint".into(),
+        detail: "Some(A) -> Some(B)".into(),
+    };
+    let ok_admin = generic_step(
+        0,
+        Action::generic(0),
+        true,
+        Some(raw.clone()),
+        Some(raw.clone()),
+        Some(StepObservation {
+            privilege_changes: vec![admin_change],
+            ..StepObservation::default()
+        }),
+    );
+    let tr_admin = generic_trace(vec![ok_admin], vec![]);
+    assert_eq!(reg.applicable_catalog(&tr_admin).len(), 1);
+    assert_eq!(reg.evaluate(&tr_admin)[0].verdict, Verdict::Held);
+
+    let attacker_hijack = tokenscope_model::ObservedPrivilegeChange {
+        subject: "escrow_state@1".into(),
+        action: "authority_change".into(),
+        actor: "mallory".into(),
+        actor_role: "attacker".into(),
+        target: "escrow_state".into(),
+        detail: "A -> M".into(),
+    };
+    let bad_hijack = generic_step(
+        0,
+        Action::generic(0),
+        true,
+        Some(raw.clone()),
+        Some(raw.clone()),
+        Some(StepObservation {
+            privilege_changes: vec![attacker_hijack],
+            ..StepObservation::default()
+        }),
+    );
+    assert!(matches!(
+        reg.evaluate(&generic_trace(vec![bad_hijack], vec![]))[0].verdict,
+        Verdict::Violated { .. }
+    ));
+
+    let bad_readonly = generic_step(
+        0,
+        Action::generic(0),
+        true,
+        Some(raw.clone()),
+        Some(raw),
+        Some(StepObservation {
+            privilege_violations: vec!["readonly account `vault` mutated".into()],
+            ..StepObservation::default()
+        }),
+    );
+    assert!(matches!(
+        reg.evaluate(&generic_trace(vec![bad_readonly], vec![]))[0].verdict,
+        Verdict::Violated { .. }
+    ));
+}
