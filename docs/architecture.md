@@ -48,7 +48,7 @@ Design rules:
 
 ## Decisions
 
-* **Mollusk over LiteSVM for real Token-2022 execution**: TokenScope executes on-chain programs directly at the instruction level using Mollusk SVM. This eliminates transaction fee, signature, and blockhash plumbing, provides deterministic instruction-level failure atomicity, inspects raw program return codes explicitly, and uses the verified mainnet Token-2022 ELF bundled by `mollusk-svm-programs-token-2022`.
+* **Mollusk over LiteSVM for real Token-2022 execution**: TokenScope executes on-chain programs via Mollusk SVM, supporting both single instructions (`process_instruction`) and multi-instruction transactions (`process_transaction_instructions`, populating the `Instructions` sysvar). This eliminates validator transaction fee, signature, and blockhash plumbing, provides deterministic instruction- and transaction-level failure atomicity, inspects raw program return codes explicitly, and uses the verified mainnet Token-2022 ELF bundled by `mollusk-svm-programs-token-2022`.
 * **Native escrow with pinocchio**, no Anchor: smallest dependency surface.
 * **Program kept out of the host workspace**: different toolchain (platform-tools Rust), own lockfile.
 * **Scenario/finding IDs are content hashes** so artifacts are self-verifying and dedupe naturally.
@@ -59,8 +59,7 @@ Design rules:
 * **Suites are split** (`core` fee accounting, `extensions`, `profiles`, plus `all` = `core`+`extensions` and
   `full` = `core`+`extensions`+`profiles`) so the original demonstration stays unchanged and the
   permanent-delegate finding on both flavors is explicit.
-* **Single failure atomicity model**: Mollusk's context persists state only for successful
-  instructions, matching Solana transaction semantics for the single-instruction steps used here.
+* **Failure atomicity model**: Mollusk's context persists state only when execution succeeds — per instruction for single-instruction steps (`Harness::execute` / `execute_logged`) and across the entire instruction slice for multi-instruction transactions (`Harness::execute_transaction` / `execute_transaction_logged`, used for `MemoTransfer` and multi-instruction `GenericSbfSession` steps), rolling back earlier instructions atomically if a later instruction fails.
 
 ## Extension points
 

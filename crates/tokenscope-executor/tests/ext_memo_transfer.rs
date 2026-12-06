@@ -2,15 +2,24 @@
 //!
 //! Verified behaviors:
 //! 1. A token account with `MemoTransfer` enabled rejects transfers that are not preceded
-//!    by an SPL Memo program instruction (custom error 38, NoTransferMemos).
-//! 2. Multi-instruction transaction execution: a transaction containing `[memo, transfer]` succeeds.
+//!    by an SPL Memo program instruction (custom error 36 / 0x24, `NoMemo`).
+//! 2. Multi-instruction transaction execution: `[memo, transfer]` succeeds via both SPL Memo v2
+//!    and SPL Memo v1 (`Harness::load_memo_programs` + `Harness::execute_transaction`).
 //! 3. Finding: an **empty memo** (`""` / `&[]`) satisfies the requirement.
-//! 4. Instruction ordering matters: putting the memo after the transfer fails.
+//! 4. Instruction ordering is strict: a memo after the transfer or separated by another
+//!    instruction fails with `NoMemo` (`Custom(36)`).
 //! 5. Atomic rollback: a failure in any instruction in a transaction rolls back all state
-//!    changes made by earlier instructions in that transaction.
-//! 6. Disabling `MemoTransfer` allows transfers without memos once again.
+//!    changes (balances, lamports, account reallocation, and extension state) made by earlier
+//!    instructions in that transaction.
+//! 6. Disabling `MemoTransfer` allows transfers without memos once again; only the owner can
+//!    enable or disable it.
 
-use solana_instruction::Instruction;
+use solana_instruction::{AccountMeta, Instruction};
+use spl_token_2022_interface::{
+    error::TokenError,
+    extension::{ExtensionType, memo_transfer::instruction as memo_transfer_ix},
+    instruction as token_ix,
+};
 use tokenscope_executor::Harness;
 use tokenscope_model::MintSpec;
 
@@ -53,16 +62,23 @@ fn transfer_without_memo_to_memo_required_account_fails() {
         .transfer_checked_ix(&src, &mint, &dst, &alice, 1_000, 6)
         .unwrap();
     let rep = h.execute_logged(&transfer_ix);
-    assert!(rep.error.is_some(), "transfer without memo must fail");
+    let no_memo_code = format!("Custom({})", TokenError::NoMemo as u32);
+    assert!(
+        rep.error.as_deref().unwrap_or("").contains(&no_memo_code),
+        "transfer without memo must fail with {no_memo_code} (NoMemo): {:?}",
+        rep.error
+    );
     assert!(
         rep.logs
             .iter()
             .any(|l| l.contains("No memo in previous instruction") || l.contains("0x24")),
-        "log must indicate NoTransferMemos (0x24): {:?}",
+        "log must indicate NoMemo (0x24): {:?}",
         rep.logs
     );
     assert_eq!(h.token_account(&src).unwrap().amount, 10_000);
     assert_eq!(h.token_account(&dst).unwrap().amount, 0);
+    assert_eq!(h.mint_supply(&mint).unwrap(), 10_000);
+    assert_eq!(h.token_memo_transfer(&dst).unwrap(), Some(true));
 }
 
 #[test]
@@ -155,7 +171,12 @@ fn instruction_ordering_matters() {
     let txn = [transfer_ix, memo_ix("too late")];
 
     let rep = h.execute_transaction_logged(&txn);
-    assert!(rep.error.is_some(), "transfer placed before memo must fail");
+    let no_memo_code = format!("Custom({})", TokenError::NoMemo as u32);
+    assert!(
+        rep.error.as_deref().unwrap_or("").contains(&no_memo_code),
+        "transfer placed before memo must fail with {no_memo_code} (NoMemo): {:?}",
+        rep.error
+    );
     assert_eq!(
         h.token_account(&src).unwrap().amount,
         10_000,
@@ -166,6 +187,58 @@ fn instruction_ordering_matters() {
         0,
         "failed transaction must leave destination balance intact"
     );
+
+    let plain_dst = h.create_token_account("plain_dst", &mint, &bob).unwrap();
+    let tracked = [
+        ("src", src),
+        ("plain_dst", plain_dst),
+        ("dst", dst),
+        ("mint", mint),
+    ];
+    let snap_before = h.raw_snapshot(&tracked);
+
+    let plain_transfer = h
+        .transfer_checked_ix(&src, &mint, &plain_dst, &alice, 250, 6)
+        .unwrap();
+    let memo_required_transfer = h
+        .transfer_checked_ix(&src, &mint, &dst, &alice, 1_000, 6)
+        .unwrap();
+    let non_adjacent = [
+        memo_ix("earlier memo"),
+        plain_transfer,
+        memo_required_transfer,
+    ];
+    let rep_non_adjacent = h.execute_transaction_logged(&non_adjacent);
+    assert!(
+        rep_non_adjacent
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains(&no_memo_code),
+        "non-adjacent earlier memo must fail with {no_memo_code} (NoMemo): {:?}",
+        rep_non_adjacent.error
+    );
+    assert_eq!(
+        h.raw_snapshot(&tracked),
+        snap_before,
+        "failed non-adjacent memo transaction must roll back earlier plain transfer byte-for-byte"
+    );
+
+    let first_transfer = h
+        .transfer_checked_ix(&src, &mint, &dst, &alice, 500, 6)
+        .unwrap();
+    let second_transfer = h
+        .transfer_checked_ix(&src, &mint, &dst, &alice, 700, 6)
+        .unwrap();
+    let paired = [
+        memo_ix("first"),
+        first_transfer,
+        memo_ix("second"),
+        second_transfer,
+    ];
+    h.execute_transaction(&paired).unwrap();
+    assert_eq!(h.token_account(&src).unwrap().amount, 8_800);
+    assert_eq!(h.token_account(&dst).unwrap().amount, 1_200);
 }
 
 #[test]
@@ -195,6 +268,14 @@ fn transaction_failure_rolls_back_entire_state_atomically() {
         .transfer_checked_ix(&src, &mint, &dst, &alice, 1_000_000, 6)
         .unwrap();
 
+    let tracked = [
+        ("payer", h.payer()),
+        ("src", src),
+        ("dst", dst),
+        ("mint", mint),
+    ];
+    let snap_before = h.raw_snapshot(&tracked);
+
     let txn = [memo_ix("valid memo"), valid_transfer, failing_transfer];
 
     let rep = h.execute_transaction_logged(&txn);
@@ -214,6 +295,11 @@ fn transaction_failure_rolls_back_entire_state_atomically() {
         h.token_account(&dst).unwrap().amount,
         0,
         "destination balance must remain 0 due to atomic rollback"
+    );
+    assert_eq!(
+        h.raw_snapshot(&tracked),
+        snap_before,
+        "failed transaction must preserve all tracked account bytes and lamports"
     );
 }
 
@@ -251,4 +337,143 @@ fn disabling_memo_transfers_allows_plain_transfers() {
     h.execute(&transfer_ix).unwrap();
     assert_eq!(h.token_account(&src).unwrap().amount, 9_000);
     assert_eq!(h.token_account(&dst).unwrap().amount, 1_000);
+}
+
+#[test]
+fn load_memo_programs_supports_v1_v2_signed_memos_and_rejects_invalid_memo_ix() {
+    let mut h = Harness::new();
+    h.load_memo_programs();
+
+    let alice = tokenscope_executor::derive_address("alice");
+    let bob = tokenscope_executor::derive_address("bob");
+    let mint = h.create_mint("m", &plain_spec()).unwrap();
+    let src = h.create_token_account("src", &mint, &alice).unwrap();
+    let dst = h.create_token_account("dst", &mint, &bob).unwrap();
+    h.mint_to(&mint, &src, 10_000).unwrap();
+
+    let enable_ixs = h.memo_transfer_instructions(&dst, &bob, true).unwrap();
+    h.execute_transaction(&enable_ixs).unwrap();
+    assert_eq!(h.token_memo_transfer(&dst).unwrap(), Some(true));
+
+    let memo_v1_ix = Instruction {
+        program_id: mollusk_svm_programs_memo::memo_v1::ID,
+        accounts: vec![],
+        data: b"v1 memo".to_vec(),
+    };
+    let transfer_v1 = h
+        .transfer_checked_ix(&src, &mint, &dst, &alice, 1_000, 6)
+        .unwrap();
+    h.execute_transaction(&[memo_v1_ix, transfer_v1]).unwrap();
+    assert_eq!(h.token_account(&src).unwrap().amount, 9_000);
+    assert_eq!(h.token_account(&dst).unwrap().amount, 1_000);
+
+    let signed_memo_v2 = Instruction {
+        program_id: mollusk_svm_programs_memo::memo::ID,
+        accounts: vec![AccountMeta::new_readonly(alice, true)],
+        data: b"signed v2 memo".to_vec(),
+    };
+    let transfer_v2 = h
+        .transfer_checked_ix(&src, &mint, &dst, &alice, 1_500, 6)
+        .unwrap();
+    h.execute_transaction(&[signed_memo_v2, transfer_v2])
+        .unwrap();
+    assert_eq!(h.token_account(&src).unwrap().amount, 7_500);
+    assert_eq!(h.token_account(&dst).unwrap().amount, 2_500);
+
+    let tracked = [("src", src), ("dst", dst), ("mint", mint)];
+    let snap_before = h.raw_snapshot(&tracked);
+
+    let unsigned_memo_v2 = Instruction {
+        program_id: mollusk_svm_programs_memo::memo::ID,
+        accounts: vec![AccountMeta::new_readonly(bob, false)],
+        data: b"unsigned v2 memo".to_vec(),
+    };
+    let transfer_unsigned = h
+        .transfer_checked_ix(&src, &mint, &dst, &alice, 500, 6)
+        .unwrap();
+    assert!(
+        h.execute_transaction(&[unsigned_memo_v2, transfer_unsigned])
+            .is_err(),
+        "memo v2 with unsigned account must fail transaction"
+    );
+    assert_eq!(h.raw_snapshot(&tracked), snap_before);
+
+    let invalid_utf8_memo_v2 = Instruction {
+        program_id: mollusk_svm_programs_memo::memo::ID,
+        accounts: vec![],
+        data: vec![0xff, 0xfe],
+    };
+    let transfer_bad_utf8 = h
+        .transfer_checked_ix(&src, &mint, &dst, &alice, 500, 6)
+        .unwrap();
+    assert!(
+        h.execute_transaction(&[invalid_utf8_memo_v2, transfer_bad_utf8])
+            .is_err(),
+        "memo v2 with invalid UTF-8 must fail transaction"
+    );
+    assert_eq!(h.raw_snapshot(&tracked), snap_before);
+}
+
+#[test]
+fn failed_transaction_rolls_back_reallocate_lamports_and_unauthorized_memo_toggle() {
+    let h = Harness::new();
+    let token = spl_token_2022_interface::id();
+    let bob = tokenscope_executor::derive_address("bob");
+    let attacker = tokenscope_executor::derive_address("attacker");
+    let mint = h.create_mint("m", &plain_spec()).unwrap();
+    let dst = h.create_token_account("dst", &mint, &bob).unwrap();
+
+    assert_eq!(h.token_memo_transfer(&dst).unwrap(), None);
+    assert_eq!(h.inspect_account(&dst).unwrap().data.len(), 165);
+
+    let tracked = [("payer", h.payer()), ("dst", dst), ("mint", mint)];
+    let snap_before = h.raw_snapshot(&tracked);
+
+    let realloc_ix = token_ix::reallocate(
+        &token,
+        &dst,
+        &h.payer(),
+        &bob,
+        &[],
+        &[ExtensionType::MemoTransfer],
+    )
+    .unwrap();
+    let bad_enable_ix =
+        memo_transfer_ix::enable_required_transfer_memos(&token, &dst, &attacker, &[]).unwrap();
+
+    let owner_mismatch_code = format!("Custom({})", TokenError::OwnerMismatch as u32);
+    let rep = h.execute_transaction_logged(&[realloc_ix, bad_enable_ix]);
+    assert!(
+        rep.error
+            .as_deref()
+            .unwrap_or("")
+            .contains(&owner_mismatch_code),
+        "unauthorized Enable must fail with {owner_mismatch_code} (OwnerMismatch): {:?}",
+        rep.error
+    );
+    assert_eq!(h.token_memo_transfer(&dst).unwrap(), None);
+    assert_eq!(h.inspect_account(&dst).unwrap().data.len(), 165);
+    assert_eq!(
+        h.raw_snapshot(&tracked),
+        snap_before,
+        "failed transaction must roll back reallocate rent lamports and account data length"
+    );
+
+    let enable_ixs = h.memo_transfer_instructions(&dst, &bob, true).unwrap();
+    h.execute_transaction(&enable_ixs).unwrap();
+    assert_eq!(h.token_memo_transfer(&dst).unwrap(), Some(true));
+
+    let bad_disable_ix =
+        memo_transfer_ix::disable_required_transfer_memos(&token, &dst, &attacker, &[]).unwrap();
+    let rep_disable = h.execute_logged(&bad_disable_ix);
+    assert!(
+        rep_disable
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains(&owner_mismatch_code),
+        "unauthorized Disable must fail with {owner_mismatch_code} (OwnerMismatch): {:?}",
+        rep_disable.error
+    );
+    assert_eq!(h.token_memo_transfer(&dst).unwrap(), Some(true));
 }
