@@ -224,6 +224,7 @@ impl tokenscope_core::TargetAdapter for MockVaultAdapter {
             accounts: vec![],
             raw_initial: None,
             observation_model: tokenscope_model::ObservationModel::Escrow,
+            provenance: None,
         })
     }
 }
@@ -859,4 +860,44 @@ fn existing_escrow_scenario_and_finding_ids_are_preserved() {
         .find(|f| f.invariant_id == "INV-ACCT-001")
         .expect("INV-ACCT-001 finding");
     assert_eq!(acct.id, "fd_eb4facd442285199");
+}
+
+#[test]
+fn escrow_campaign_records_the_loaded_elf_and_configuration_identity() {
+    let scenario = builtin_suite(FIXED).remove(0);
+    let campaign = Engine::new().run_campaign(FIXED, 0, std::slice::from_ref(&scenario));
+    let trace = campaign.runs[0].trace.as_ref().unwrap();
+    let provenance = trace.provenance.as_ref().unwrap();
+    let path = tokenscope_adapter::default_program_dir().join("demo_escrow_corrected.so");
+    let bytes = std::fs::read(path).unwrap();
+    let target = tokenscope_executor::derive_address(&format!("program/{FIXED}"));
+    assert_eq!(
+        provenance.program_elf_sha256[&target.to_string()],
+        tokenscope_executor::sha256_hex(&bytes),
+    );
+    assert!(
+        provenance
+            .program_elf_sha256
+            .values()
+            .any(|digest| { *digest == tokenscope_executor::token_2022_elf_sha256() })
+    );
+    assert_eq!(
+        provenance.scenario_config_sha256,
+        tokenscope_executor::sha256_hex(scenario.to_json().as_bytes()),
+    );
+    assert_eq!(provenance.runtime_dependency_lock_sha256.len(), 64);
+    assert_eq!(
+        tokenscope_model::Campaign::from_json(&campaign.to_json()).unwrap(),
+        campaign,
+    );
+    let mut old_trace = trace.clone();
+    old_trace.provenance = None;
+    let old_json = old_trace.to_json();
+    assert!(!old_json.contains("provenance"));
+    assert!(
+        tokenscope_model::ExecutionTrace::from_json(&old_json)
+            .unwrap()
+            .provenance
+            .is_none()
+    );
 }

@@ -23,7 +23,7 @@ pub use scenario::{
     Mismatch, Scenario, TransferFeeParams,
 };
 pub use trace::{
-    AccountRef, ExecutionTrace, ObservationModel, ObservedPrivilegeChange,
+    AccountRef, ExecutionProvenance, ExecutionTrace, ObservationModel, ObservedPrivilegeChange,
     ObservedProgramInvocation, ObservedStateDelta, ObservedValueFlow, Snapshot, StepObservation,
     StepRecord, StepStatus,
 };

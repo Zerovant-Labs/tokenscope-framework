@@ -1,22 +1,28 @@
 //! Adapter for the demo escrow (vulnerable and corrected flavors).
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 use spl_token_2022_interface::{extension::pausable, instruction as token_ix};
 use tokenscope_executor::{
-    ExecError, Harness, MintExt, MintPlan, demo_hook_program_id, derive_address,
+    ExecError, Harness, MintExt, MintPlan, demo_hook_program_id, derive_address, sha256_hex,
+    token_2022_elf_sha256,
 };
 use tokenscope_model::{
-    AccountRef, Action, ExecutionTrace, MintExtension, Mismatch, Scenario, Snapshot, StepRecord,
-    StepStatus,
+    AccountRef, Action, ExecutionProvenance, ExecutionTrace, MintExtension, Mismatch, Scenario,
+    Snapshot, StepRecord, StepStatus,
 };
 
 /// Escrow state account size; must match `demo_escrow::STATE_LEN`.
 const STATE_LEN: usize = 105;
 const OFF_RECORDED: usize = 97;
 const ESCROW_SEED: &[u8] = b"escrow";
+static RUNTIME_LOCK_SHA256: OnceLock<String> = OnceLock::new();
 
 /// Accounts of a withdraw instruction (overridden one at a time by adversarial variants).
 #[derive(Clone, Copy)]
@@ -187,8 +193,15 @@ impl EscrowAdapter {
         }
         let decimals = scenario.mint.decimals;
         let mint = h.create_mint_ext("mint", &MintPlan::new(decimals, ext_plan))?;
+        let mut loaded_programs = BTreeMap::from([
+            (program_id.to_string(), sha256_hex(&elf)),
+            (token_program.to_string(), token_2022_elf_sha256()),
+        ]);
         let hook = if hooked {
-            Some(h.install_demo_hook(&read_elf("demo_hook.so")?, &mint)?)
+            let hook_elf = read_elf("demo_hook.so")?;
+            let fixture = h.install_demo_hook(&hook_elf, &mint)?;
+            loaded_programs.insert(fixture.program_id.to_string(), sha256_hex(&hook_elf));
+            Some(fixture)
         } else {
             None
         };
@@ -338,6 +351,14 @@ impl EscrowAdapter {
             snapshot(&h)?,
             accounts,
         );
+
+        trace.provenance = Some(ExecutionProvenance {
+            program_elf_sha256: loaded_programs,
+            scenario_config_sha256: sha256_hex(scenario.to_json().as_bytes()),
+            runtime_dependency_lock_sha256: RUNTIME_LOCK_SHA256
+                .get_or_init(|| sha256_hex(include_bytes!("../../../Cargo.lock")))
+                .clone(),
+        });
 
         let deposit_ix = |amount: u64, mint_key: Pubkey, vault_key: Pubkey, token_key: Pubkey| {
             let mut data = vec![1];

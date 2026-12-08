@@ -1,5 +1,7 @@
 //! Observations captured while executing a scenario against a target.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{Action, RawSnapshot, SCHEMA_VERSION};
@@ -222,6 +224,17 @@ pub struct AccountRef {
     pub address: String,
 }
 
+/// Fingerprints of inputs observed by an execution adapter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionProvenance {
+    /// SHA-256 by base58 program ID for identified program ELFs loaded for the run.
+    pub program_elf_sha256: BTreeMap<String, String>,
+    /// SHA-256 of the serialized scenario configuration.
+    pub scenario_config_sha256: String,
+    /// SHA-256 of the producer's build-time dependency lockfile.
+    pub runtime_dependency_lock_sha256: String,
+}
+
 /// Complete observation of one scenario run (setup succeeded).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionTrace {
@@ -243,6 +256,9 @@ pub struct ExecutionTrace {
     /// Observation contract populated on this trace (`Escrow` by default for v1 compatibility).
     #[serde(default, skip_serializing_if = "ObservationModel::is_escrow")]
     pub observation_model: ObservationModel,
+    /// Execution fingerprints supplied by the adapter, absent from older traces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<ExecutionProvenance>,
 }
 
 impl ExecutionTrace {
@@ -262,6 +278,7 @@ impl ExecutionTrace {
             steps: Vec::new(),
             raw_initial: None,
             observation_model: ObservationModel::Escrow,
+            provenance: None,
         }
     }
 
@@ -281,6 +298,7 @@ impl ExecutionTrace {
             steps: Vec::new(),
             raw_initial: Some(raw_initial),
             observation_model: ObservationModel::Generic,
+            provenance: None,
         }
     }
 
