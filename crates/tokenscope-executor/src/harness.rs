@@ -2,6 +2,16 @@
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+#[cfg(feature = "sbf-coverage")]
+use std::{cell::Cell, collections::BTreeSet, num::NonZeroUsize};
+
+#[cfg(feature = "sbf-coverage")]
+use mollusk_svm::{EmptyInvocationInspectCallback, InvocationInspectCallback};
+#[cfg(feature = "sbf-coverage")]
+use solana_program_runtime::invoke_context::InvokeContext;
+#[cfg(feature = "sbf-coverage")]
+use solana_transaction_context::instruction_accounts::InstructionAccount;
+
 use mollusk_svm::{
     Mollusk, MolluskContext, program::loader_keys::LOADER_V3, result::ProgramResult,
 };
@@ -86,11 +96,99 @@ pub struct PointerView {
     pub address: Option<Pubkey>,
 }
 
+/// An executed SBF instruction in a specific loaded ELF.
+#[cfg(feature = "sbf-coverage")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SbfInstructionLocation {
+    /// Address of the executing program.
+    pub program_id: Pubkey,
+    /// SHA-256 digest of the program's ELF bytes.
+    pub elf_sha256: [u8; 32],
+    /// Instruction index in the executable text.
+    pub pc: u64,
+}
+
+/// Executed SBF instruction locations retained by a traced harness.
+#[cfg(feature = "sbf-coverage")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SbfCoverage {
+    /// Unique locations, sorted by program ID, ELF digest and instruction index.
+    pub locations: BTreeSet<SbfInstructionLocation>,
+    /// At least one additional unique location was omitted due to the configured limit.
+    pub truncated: bool,
+}
+
+#[cfg(feature = "sbf-coverage")]
+struct CoverageCollector {
+    coverage: Rc<RefCell<SbfCoverage>>,
+    limit: NonZeroUsize,
+    first_instruction_index: Cell<usize>,
+}
+
+#[cfg(feature = "sbf-coverage")]
+impl InvocationInspectCallback for CoverageCollector {
+    fn before_invocation(
+        &self,
+        _: &Mollusk,
+        _: &Pubkey,
+        _: &[u8],
+        _: &[InstructionAccount],
+        context: &mut InvokeContext,
+        _: bool,
+    ) {
+        self.first_instruction_index.set(
+            context
+                .transaction_context
+                .get_next_instruction_context()
+                .map_or(usize::MAX, |instruction| instruction.get_index_in_trace()),
+        );
+    }
+
+    fn after_invocation(&self, mollusk: &Mollusk, context: &InvokeContext, enabled: bool) {
+        if !enabled || self.coverage.borrow().truncated {
+            return;
+        }
+
+        context.iterate_vm_traces(&|instruction, _, registers| {
+            if instruction.get_index_in_trace() < self.first_instruction_index.get() {
+                return;
+            }
+            let mut coverage = self.coverage.borrow_mut();
+            if coverage.truncated {
+                return;
+            }
+            let Ok(program_id) = instruction.get_program_key().copied() else {
+                return;
+            };
+            let Some(elf) = mollusk.program_cache.get_program_elf_bytes(&program_id) else {
+                return;
+            };
+            let elf_sha256 = Sha256::digest(elf).into();
+            for row in registers {
+                // SBPF 0.23.0 stores the instruction PC in trace register 11.
+                let location = SbfInstructionLocation {
+                    program_id,
+                    elf_sha256,
+                    pc: row[11],
+                };
+                if coverage.locations.len() < self.limit.get() {
+                    coverage.locations.insert(location);
+                } else if !coverage.locations.contains(&location) {
+                    coverage.truncated = true;
+                    break;
+                }
+            }
+        });
+    }
+}
+
 /// Execution environment holding a Mollusk SVM and its persistent account store.
 pub struct Harness {
     ctx: MolluskContext<HashMap<Pubkey, Account>>,
     payer: Pubkey,
     logs: Rc<RefCell<LogCollector>>,
+    #[cfg(feature = "sbf-coverage")]
+    sbf_coverage: Option<Rc<RefCell<SbfCoverage>>>,
 }
 
 /// Outcome of executing one instruction, including captured logs.
@@ -107,7 +205,48 @@ pub struct ExecReport {
 impl Harness {
     /// Create an environment with the system program and Token-2022 loaded and a funded payer.
     pub fn new() -> Self {
-        let mut mollusk = Mollusk::default();
+        let mollusk = Mollusk::default();
+        #[cfg(feature = "sbf-coverage")]
+        let mollusk = {
+            let mut mollusk = mollusk;
+            mollusk.invocation_inspect_callback = Box::new(EmptyInvocationInspectCallback);
+            mollusk
+        };
+        Self::from_mollusk(mollusk)
+    }
+
+    /// Load a local SBF ELF and collect up to `limit` unique instruction locations in memory.
+    ///
+    /// Pass the program name or an absolute path stem without `.so`, following Mollusk's
+    /// ELF lookup rules. Mollusk panics if it cannot load the ELF. The limit bounds retained
+    /// locations. The VM still allocates its per-execution register trace.
+    #[cfg(feature = "sbf-coverage")]
+    pub fn new_with_sbf_coverage(
+        program_id: &Pubkey,
+        program_name: &str,
+        limit: NonZeroUsize,
+    ) -> Self {
+        let mut mollusk = Mollusk::new_debuggable(program_id, program_name, true);
+        let coverage = Rc::new(RefCell::new(SbfCoverage::default()));
+        mollusk.invocation_inspect_callback = Box::new(CoverageCollector {
+            coverage: Rc::clone(&coverage),
+            limit,
+            first_instruction_index: Cell::new(0),
+        });
+        let mut harness = Self::from_mollusk(mollusk);
+        harness.sbf_coverage = Some(coverage);
+        harness
+    }
+
+    /// Snapshot the locations observed since construction, if coverage collection is enabled.
+    #[cfg(feature = "sbf-coverage")]
+    pub fn sbf_coverage(&self) -> Option<SbfCoverage> {
+        self.sbf_coverage
+            .as_ref()
+            .map(|coverage| coverage.borrow().clone())
+    }
+
+    fn from_mollusk(mut mollusk: Mollusk) -> Self {
         // Mollusk installs a debug-level logger by default. Silence it unless the user opted in
         // via RUST_LOG; execution logs are captured explicitly through `LogCollector` instead.
         if std::env::var_os("RUST_LOG").is_none() {
@@ -128,6 +267,8 @@ impl Harness {
             ctx: mollusk.with_context(store),
             payer,
             logs,
+            #[cfg(feature = "sbf-coverage")]
+            sbf_coverage: None,
         }
     }
 

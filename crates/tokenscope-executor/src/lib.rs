@@ -18,3 +18,6 @@ pub use harness::{
     derive_address, self_check, sha256_hex, token_2022_elf_sha256,
 };
 pub use hook::{EXECUTE_DISCRIMINATOR, HookCounter, HookFixture, demo_hook_program_id};
+
+#[cfg(feature = "sbf-coverage")]
+pub use harness::{SbfCoverage, SbfInstructionLocation};

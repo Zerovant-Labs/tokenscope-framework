@@ -477,3 +477,86 @@ fn failed_transaction_rolls_back_reallocate_lamports_and_unauthorized_memo_toggl
     );
     assert_eq!(h.token_memo_transfer(&dst).unwrap(), Some(true));
 }
+
+#[cfg(feature = "sbf-coverage")]
+#[test]
+fn sbf_instruction_locations_are_opt_in_deterministic_and_bounded() {
+    use sha2::{Digest, Sha256};
+    use std::{num::NonZeroUsize, path::PathBuf};
+    use tokenscope_executor::demo_hook_program_id;
+
+    let fixture_dir = std::env::var_os("TOKENSCOPE_PROGRAM_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/sbf-programs")
+        });
+    let hook = fixture_dir.canonicalize().unwrap().join("demo_hook");
+    let new_traced = |limit| {
+        let mut harness = Harness::new_with_sbf_coverage(
+            &demo_hook_program_id(),
+            hook.to_str().unwrap(),
+            NonZeroUsize::new(limit).unwrap(),
+        );
+        harness.load_memo_programs();
+        harness
+    };
+
+    let mut disabled = Harness::new();
+    disabled.load_memo_programs();
+    let first = disabled.execute_logged(&memo_ix("a"));
+    assert!(first.error.is_none());
+    assert!(disabled.sbf_coverage().is_none());
+
+    let traced = new_traced(8_192);
+    assert!(traced.sbf_coverage().unwrap().locations.is_empty());
+    assert_eq!(traced.execute_logged(&memo_ix("a")), first);
+    let coverage = traced.sbf_coverage().unwrap();
+    assert!(!coverage.truncated);
+    assert!(!coverage.locations.is_empty());
+    let memo = mollusk_svm_programs_memo::memo::ID;
+    let elf_hash: [u8; 32] = Sha256::digest(mollusk_svm_programs_memo::memo::ELF).into();
+    assert!(
+        coverage
+            .locations
+            .iter()
+            .all(|location| { location.program_id == memo && location.elf_sha256 == elf_hash })
+    );
+
+    let repeated = new_traced(8_192);
+    repeated.execute(&memo_ix("a")).unwrap();
+    assert_eq!(repeated.sbf_coverage().unwrap(), coverage);
+    traced.execute(&memo_ix("é")).unwrap();
+    assert!(traced.sbf_coverage().unwrap().locations.len() > coverage.locations.len());
+
+    let multi = new_traced(8_192);
+    let v1 = Instruction {
+        program_id: mollusk_svm_programs_memo::memo_v1::ID,
+        ..memo_ix("a")
+    };
+    multi
+        .execute_transaction(&[memo_ix("a"), v1.clone()])
+        .unwrap();
+    let separate = new_traced(8_192);
+    separate.execute(&memo_ix("a")).unwrap();
+    separate.execute(&v1).unwrap();
+    let multi_coverage = multi.sbf_coverage().unwrap();
+    assert_eq!(multi_coverage, separate.sbf_coverage().unwrap());
+    let v1_hash: [u8; 32] = Sha256::digest(mollusk_svm_programs_memo::memo_v1::ELF).into();
+    assert!(multi_coverage.locations.iter().any(|location| {
+        location.program_id == v1.program_id && location.elf_sha256 == v1_hash
+    }));
+
+    let rejected = new_traced(8_192);
+    let invalid = Instruction {
+        data: vec![0xff],
+        ..memo_ix("a")
+    };
+    assert!(rejected.execute(&invalid).is_err());
+    assert!(!rejected.sbf_coverage().unwrap().locations.is_empty());
+
+    let capped = new_traced(1);
+    capped.execute(&memo_ix("a")).unwrap();
+    let capped = capped.sbf_coverage().unwrap();
+    assert_eq!(capped.locations.len(), 1);
+    assert!(capped.truncated);
+}
