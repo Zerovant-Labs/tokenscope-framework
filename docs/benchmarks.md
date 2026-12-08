@@ -185,6 +185,5 @@ target/debug/tokenscope run --target demo-escrow-corrected --no-suite \
 Measure wall time and peak RSS for each child process. All measured campaign
 artifacts matched byte for byte. The acceptance test checks equality with
 serial execution and guards against changes to campaign order and IDs. The
-parallel run emitted intermittent Mollusk debug lines to stderr. This was
-observed separately from the deterministic artifacts and remains a T13
-diagnostics issue.
+parallel run emitted intermittent Mollusk debug lines to stderr in this sample.
+T13c corrected the CLI's default logging behavior after these measurements.
