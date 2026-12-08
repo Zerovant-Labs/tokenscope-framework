@@ -94,14 +94,49 @@ impl Harness {
         })
     }
 
-    /// The extra accounts a hook-enabled transfer must carry: counter, validation PDA and the
-    /// hook program.
+    /// The fixture's initial extra accounts, before any validation list update.
     pub fn hook_extra_accounts(&self, hook: &HookFixture) -> Vec<AccountMeta> {
         vec![
             AccountMeta::new(hook.counter, false),
             AccountMeta::new_readonly(hook.validation, false),
             AccountMeta::new_readonly(hook.program_id, false),
         ]
+    }
+
+    /// Resolve the fixture's current writable counter, static or literal-seed PDA.
+    pub fn resolve_hook_extra_accounts(
+        &self,
+        hook: &HookFixture,
+    ) -> Result<Vec<AccountMeta>, ExecError> {
+        let validation = self.raw_account(&hook.validation)?;
+        let data = &validation.data;
+        let malformed = || ExecError::Decode {
+            account: hook.validation.to_string(),
+            detail: "expected one writable static or literal-seed PDA counter".into(),
+        };
+        if validation.owner != hook.program_id
+            || data.len() != VALIDATION_LEN
+            || data[..8] != EXECUTE_DISCRIMINATOR
+            || data[8..12] != 39u32.to_le_bytes()
+            || data[12..16] != 1u32.to_le_bytes()
+            || data[49..] != [0, 1]
+        {
+            return Err(malformed());
+        }
+        let seed_len = usize::from(data[18]);
+        let counter = match data[16] {
+            0 => Pubkey::new_from_array(data[17..49].try_into().map_err(|_| malformed())?),
+            1 if data[17] == 1
+                && (1..=30).contains(&seed_len)
+                && data[19 + seed_len..49].iter().all(|&byte| byte == 0) =>
+            {
+                Pubkey::try_find_program_address(&[&data[19..19 + seed_len]], &hook.program_id)
+                    .ok_or_else(malformed)?
+                    .0
+            }
+            _ => return Err(malformed()),
+        };
+        Ok(self.hook_extra_accounts(&HookFixture { counter, ..*hook }))
     }
 
     /// Decode the hook's counter account.

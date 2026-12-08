@@ -81,7 +81,7 @@ nothing; it succeeds after the thaw.
 
 Tested with a fixture hook (`programs/demo-hook`) that implements the `spl-transfer-hook-interface`
 `Execute` layout with a counter, a reject flag and a `transferring`-flag check. Its validation
-account (`ExtraAccountMetaList`) is written in the documented TLV layout with one fixed extra account.
+account (`ExtraAccountMetaList`) is initialized in the documented TLV layout with one writable counter.
 The docs state that a hook is not optional at the account level; observed on the runtime:
 
 * A transfer carrying the hook program, the validation PDA and the extra account invokes the hook
@@ -97,8 +97,14 @@ The docs state that a hook is not optional at the account level; observed on the
 * Pause is enforced **before** the hook runs; minting does not invoke the hook.
 * The demo escrow does not forward extra accounts, so deposits into a hook mint fail
   (`NotEnoughAccountKeys`, hook never ran): an integration incompatibility, shown as an execution failure.
-* Not covered: PDA-derived or other-program extra accounts, `UpdateExtraAccountMetaList`, changing the
-  hook program or authority. The fixture's `SetReject` instruction is unauthenticated: test-only.
+* The fixture supports `UpdateExtraAccountMetaList` for one writable static counter or a
+  hook-program PDA derived from one literal seed. The current mint authority must sign.
+  The harness resolves the current validation TLV before building a transfer. An unauthorized or
+  malformed update leaves the validation account unchanged, and a transfer using the previous
+  counter fails atomically.
+* Other-program PDAs, instruction-data and account-data seeds, list resizing, and changing the
+  mint's hook program or hook authority are outside the fixture scope. The fixture's
+  `SetReject` instruction is unauthenticated and intended for tests.
 
 ## CPI Guard
 

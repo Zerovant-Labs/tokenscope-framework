@@ -10,7 +10,7 @@
 mod common;
 
 use common::*;
-use solana_instruction::AccountMeta;
+use solana_instruction::{AccountMeta, Instruction};
 use spl_token_2022_interface::{extension::pausable, instruction as ti};
 use tokenscope_executor::{
     ExecReport, HookFixture, MintExt, MintPlan, demo_hook_program_id, derive_address,
@@ -54,7 +54,7 @@ impl Hooked {
             .h
             .transfer_checked_ix(&self.e.a, &self.e.mint, &self.e.b, &self.e.alice, amount, 6)
             .unwrap();
-        let extras = self.e.h.hook_extra_accounts(&self.hook);
+        let extras = self.e.h.resolve_hook_extra_accounts(&self.hook).unwrap();
         ix.accounts.extend(keep.iter().map(|&i| extras[i].clone()));
         self.e.h.execute_logged(&ix)
     }
@@ -227,4 +227,104 @@ fn hook_program_that_is_not_installed_fails_the_transfer() {
     let rep = e.transfer(&e.a, &e.b, &e.alice, 10);
     assert!(rep.error.is_some(), "{rep:?}");
     assert_eq!((e.amount(&e.a), e.amount(&e.b)), (100, 0));
+}
+
+#[test]
+fn authorized_list_update_changes_resolved_counter_and_rejects_stale_accounts() {
+    let t = hooked(vec![]);
+    let new_counter =
+        t.e.h
+            .create_owned_account("replacement-counter", 17, &t.hook.program_id)
+            .unwrap();
+    let stale = t.e.h.hook_extra_accounts(&t.hook);
+    let mut data = vec![157, 105, 42, 146, 102, 85, 241, 174];
+    data.extend_from_slice(&[1, 0, 0, 0, 0]);
+    data.extend_from_slice(new_counter.as_ref());
+    data.extend_from_slice(&[0, 1]);
+    let update = |authority| Instruction {
+        program_id: t.hook.program_id,
+        accounts: vec![
+            AccountMeta::new(t.hook.validation, false),
+            AccountMeta::new_readonly(t.e.mint, false),
+            AccountMeta::new_readonly(authority, true),
+        ],
+        data: data.clone(),
+    };
+    let original_validation = t.e.h.raw_account(&t.hook.validation).unwrap().data;
+    assert_eq!(
+        t.e.h.execute_logged(&update(t.e.alice)).error.as_deref(),
+        Some("Failure(MissingRequiredSignature)"),
+    );
+    assert_eq!(
+        t.e.h.raw_account(&t.hook.validation).unwrap().data,
+        original_validation
+    );
+    t.e.h.execute(&update(t.e.h.payer())).unwrap();
+
+    let resolved = t.e.h.resolve_hook_extra_accounts(&t.hook).unwrap();
+    assert_eq!(resolved[0], AccountMeta::new(new_counter, false));
+    let transfer = |extras: Vec<AccountMeta>| {
+        let mut ix =
+            t.e.h
+                .transfer_checked_ix(&t.e.a, &t.e.mint, &t.e.b, &t.e.alice, 10, 6)
+                .unwrap();
+        ix.accounts.extend(extras);
+        t.e.h.execute_logged(&ix)
+    };
+    let before = t.state();
+    assert_eq!(code(&transfer(stale)), Some(ACCOUNT_RESOLUTION));
+    assert_eq!(t.state(), before);
+    assert!(transfer(resolved).error.is_none());
+    assert_eq!(t.e.amount(&t.e.b), 10);
+    let new_fixture = HookFixture {
+        counter: new_counter,
+        ..t.hook
+    };
+    assert_eq!(t.e.h.hook_counter(&new_fixture).unwrap().invocations, 1);
+    assert_eq!(t.e.h.hook_counter(&t.hook).unwrap().invocations, 0);
+}
+
+#[test]
+fn updated_list_resolves_literal_seed_pda_in_the_runtime() {
+    let t = hooked(vec![]);
+    let seed = b"pda-counter";
+    let (counter, _) = solana_pubkey::Pubkey::find_program_address(&[seed], &t.hook.program_id);
+    t.e.h
+        .create_owned_account_at(&counter, 17, &t.hook.program_id)
+        .unwrap();
+    let mut data = vec![157, 105, 42, 146, 102, 85, 241, 174];
+    data.extend_from_slice(&[1, 0, 0, 0, 1]);
+    let mut config = [0u8; 32];
+    config[0] = 1;
+    config[1] = seed.len() as u8;
+    config[2..2 + seed.len()].copy_from_slice(seed);
+    data.extend_from_slice(&config);
+    data.extend_from_slice(&[0, 1]);
+    let mut update = Instruction {
+        program_id: t.hook.program_id,
+        accounts: vec![
+            AccountMeta::new(t.hook.validation, false),
+            AccountMeta::new_readonly(t.e.mint, false),
+            AccountMeta::new_readonly(t.e.h.payer(), true),
+        ],
+        data,
+    };
+
+    let original_validation = t.e.h.raw_account(&t.hook.validation).unwrap().data;
+    update.data[14] = 31;
+    assert!(t.e.h.execute(&update).is_err());
+    assert_eq!(
+        t.e.h.raw_account(&t.hook.validation).unwrap().data,
+        original_validation
+    );
+    update.data[14] = seed.len() as u8;
+    t.e.h.execute(&update).unwrap();
+
+    assert_eq!(
+        t.e.h.resolve_hook_extra_accounts(&t.hook).unwrap()[0],
+        AccountMeta::new(counter, false),
+    );
+    assert_eq!(t.transfer(15, &[0, 1, 2]).error, None);
+    let new_fixture = HookFixture { counter, ..t.hook };
+    assert_eq!(t.e.h.hook_counter(&new_fixture).unwrap().last_amount, 15);
 }
