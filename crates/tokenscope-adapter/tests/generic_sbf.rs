@@ -390,6 +390,25 @@ fn generic_checks_report_reverted_steps_and_render_sarif() {
 }
 
 #[test]
+fn generic_deploy_validates_account_size_and_pda_seeds_before_loading_programs() {
+    let mut cfg = build_escrow_generic_config("unavailable-test-fixture.so");
+    cfg.accounts[1].space = Some(solana_system_interface::MAX_PERMITTED_DATA_LENGTH as usize + 1);
+    assert!(matches!(
+        GenericSbfSession::deploy(cfg.clone()),
+        Err(ExecError::Setup { step, .. }) if step == "account-data-limit"
+    ));
+    cfg.accounts[1].space = None;
+    cfg.accounts[1].kind = "pda".into();
+    cfg.accounts[1].pda_seeds = vec![SeedSpec::Utf8 {
+        value: "a".repeat(solana_pubkey::MAX_SEED_LEN + 1),
+    }];
+    assert!(matches!(
+        GenericSbfSession::deploy(cfg),
+        Err(ExecError::Setup { step, .. }) if step == "pda-seed-limit"
+    ));
+}
+
+#[test]
 fn generic_sbf_explicit_program_owned_pubkey_is_preserved() {
     let mut cfg = build_escrow_generic_config("demo_escrow_corrected.so");
     let explicit_state = "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM";

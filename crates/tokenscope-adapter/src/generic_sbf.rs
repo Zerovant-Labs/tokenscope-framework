@@ -13,7 +13,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use solana_instruction::{AccountMeta, Instruction};
-use solana_pubkey::Pubkey;
+use solana_pubkey::{MAX_SEED_LEN, MAX_SEEDS, Pubkey};
 use tokenscope_executor::{
     AccountInspection, ExecError, Harness, MintExt, MintPlan, SvmSnapshot, derive_address,
     sha256_hex, token_2022_elf_sha256,
@@ -295,6 +295,68 @@ pub struct GenericBatchSpec {
     pub checks: Vec<CheckSpec>,
 }
 
+fn validate_deployment_limits(config: &GenericSbfConfig) -> Result<(), ExecError> {
+    const TOTAL_DATA_LIMIT: usize = 32 * 1024 * 1024;
+    let account_limit = solana_system_interface::MAX_PERMITTED_DATA_LENGTH as usize;
+    if config.accounts.len() > 256
+        || config.mints.len() > 64
+        || config.extra_programs.len() > 32
+        || config.setup_calls.len() > 256
+    {
+        return Err(ExecError::Setup {
+            step: "deployment-limits".into(),
+            detail:
+                "expected at most 256 accounts, 64 mints, 32 extra programs, and 256 setup calls"
+                    .into(),
+        });
+    }
+
+    let mut total = 0;
+    for account in &config.accounts {
+        let hex = account.data_hex.as_deref().unwrap_or("").trim();
+        let data_len = hex.strip_prefix("0x").unwrap_or(hex).len().div_ceil(2);
+        let size = account.space.unwrap_or_default().max(data_len);
+        if size > account_limit {
+            return Err(ExecError::Setup {
+                step: "account-data-limit".into(),
+                detail: format!(
+                    "account `{}` exceeds the {account_limit}-byte limit",
+                    account.label
+                ),
+            });
+        }
+        total += size;
+        if total > TOTAL_DATA_LIMIT {
+            return Err(ExecError::Setup {
+                step: "account-data-limit".into(),
+                detail: format!(
+                    "account data exceeds the {TOTAL_DATA_LIMIT}-byte deployment limit"
+                ),
+            });
+        }
+        if account.kind == "pda"
+            && (account.pda_seeds.len() >= MAX_SEEDS
+                || account.pda_seeds.iter().any(|seed| match seed {
+                    SeedSpec::Utf8 { value } => value.len() > MAX_SEED_LEN,
+                    SeedSpec::Hex { hex } => {
+                        let hex = hex.trim();
+                        hex.strip_prefix("0x").unwrap_or(hex).len() > 2 * MAX_SEED_LEN
+                    }
+                    SeedSpec::Account { .. } => false,
+                }))
+        {
+            return Err(ExecError::Setup {
+                step: "pda-seed-limit".into(),
+                detail: format!(
+                    "PDA `{}` needs fewer than {MAX_SEEDS} seeds of at most {MAX_SEED_LEN} bytes each",
+                    account.label
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Persistent interactive Mollusk SVM session over arbitrary compiled SBF `.so` programs.
 pub struct GenericSbfSession {
     config: GenericSbfConfig,
@@ -493,6 +555,7 @@ fn decode_mint_state(data: &[u8]) -> Option<MintDecoded> {
 impl GenericSbfSession {
     /// Provision a fresh Mollusk VM from `config`, load ELFs, create mints/accounts, and run `setup_calls`.
     pub fn deploy(config: GenericSbfConfig) -> Result<Self, ExecError> {
+        validate_deployment_limits(&config)?;
         let mut h = Harness::new();
         let target_program_id = parse_or_derive(
             config.program_id.as_deref(),
@@ -621,7 +684,13 @@ impl GenericSbfSession {
                         }
                     }
                     let slices: Vec<&[u8]> = raw_seeds.iter().map(Vec::as_slice).collect();
-                    let (pda, _) = Pubkey::find_program_address(&slices, &pid);
+                    let (pda, _) =
+                        Pubkey::try_find_program_address(&slices, &pid).ok_or_else(|| {
+                            ExecError::Setup {
+                                step: "pda-address".into(),
+                                detail: format!("no derived address for PDA `{}`", acct.label),
+                            }
+                        })?;
                     if acct.space.is_some() || acct.data_hex.is_some() || acct.owner_label.is_some()
                     {
                         let owner_pk = match acct.owner_label.as_deref() {
