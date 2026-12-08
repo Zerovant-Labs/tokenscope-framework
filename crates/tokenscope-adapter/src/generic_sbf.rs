@@ -16,15 +16,18 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 use tokenscope_executor::{
     AccountInspection, ExecError, Harness, MintExt, MintPlan, SvmSnapshot, derive_address,
-    sha256_hex,
+    sha256_hex, token_2022_elf_sha256,
 };
-use tokenscope_model::{Action, MintExtension, RawSnapshot, Scenario, StepObservation, StepStatus};
+use tokenscope_model::{
+    Action, ExecutionProvenance, MintExtension, RawSnapshot, Scenario, StepObservation, StepStatus,
+};
 pub use tokenscope_model::{
     ObservedPrivilegeChange, ObservedProgramInvocation, ObservedStateDelta, ObservedValueFlow,
 };
 
 use crate::{
     AdapterCapabilities, AdapterVersion, TargetAdapter,
+    escrow::runtime_dependency_lock_sha256,
     generic_checks::{CheckFinding, CheckSpec, evaluate_checks},
 };
 
@@ -297,6 +300,7 @@ pub struct GenericSbfSession {
     config: GenericSbfConfig,
     harness: Harness,
     target_program_id: Pubkey,
+    program_elf_sha256: BTreeMap<String, String>,
     programs: HashMap<String, Pubkey>,
     accounts: HashMap<String, Pubkey>,
     account_specs: Vec<AccountSetupSpec>,
@@ -499,6 +503,13 @@ impl GenericSbfSession {
             detail: format!("{}: {e}", config.elf_path.display()),
         })?;
         h.load_program(&target_program_id, &elf);
+        let mut program_elf_sha256 = BTreeMap::from([
+            (target_program_id.to_string(), sha256_hex(&elf)),
+            (
+                spl_token_2022_interface::id().to_string(),
+                token_2022_elf_sha256(),
+            ),
+        ]);
         h.load_associated_token_program();
         h.load_spl_token_program();
         h.load_memo_programs();
@@ -521,6 +532,7 @@ impl GenericSbfSession {
                 detail: format!("{}: {e}", ep.elf_path.display()),
             })?;
             h.load_program(&pid, &extra_elf);
+            program_elf_sha256.insert(pid.to_string(), sha256_hex(&extra_elf));
             programs.insert(ep.label.clone(), pid);
         }
 
@@ -742,6 +754,7 @@ impl GenericSbfSession {
             config: config.clone(),
             harness: h,
             target_program_id,
+            program_elf_sha256,
             programs,
             accounts,
             account_specs,
@@ -1793,6 +1806,9 @@ impl TargetAdapter for GenericSbfAdapter {
             }
         }
 
+        let adapter_config_sha256 = serde_json::to_vec(&(&config, &resolved_steps))
+            .ok()
+            .map(|config| sha256_hex(&config));
         let mut sess = GenericSbfSession::deploy(config)?;
         let raw_initial = sess.raw_snapshot();
         let mut accounts: Vec<tokenscope_model::AccountRef> = sess
@@ -1807,6 +1823,12 @@ impl TargetAdapter for GenericSbfAdapter {
             raw_initial,
             accounts,
         );
+        trace.provenance = Some(ExecutionProvenance {
+            program_elf_sha256: std::mem::take(&mut sess.program_elf_sha256),
+            scenario_config_sha256: sha256_hex(scenario.to_json().as_bytes()),
+            adapter_config_sha256,
+            runtime_dependency_lock_sha256: runtime_dependency_lock_sha256(),
+        });
         for (index, (act, tx_calls)) in resolved_steps.into_iter().enumerate() {
             let obs = sess.call_many(&tx_calls)?;
             trace.steps.push(tokenscope_model::StepRecord {

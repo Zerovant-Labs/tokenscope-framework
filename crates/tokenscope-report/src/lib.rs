@@ -11,7 +11,9 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokenscope_model::{Campaign, Finding, ModelError, OutcomeClass, SCHEMA_VERSION, Totals};
+use tokenscope_model::{
+    Campaign, ExecutionProvenance, Finding, ModelError, OutcomeClass, SCHEMA_VERSION, Totals,
+};
 
 /// Version of the tool that produced a report.
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -29,6 +31,9 @@ pub struct RunSummary {
     pub setup_error: Option<String>,
     /// Identifiers of findings from this run.
     pub finding_ids: Vec<String>,
+    /// Execution fingerprints carried by the trace, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<ExecutionProvenance>,
 }
 
 /// The versioned JSON report (see `FORMAT.md`).
@@ -98,6 +103,7 @@ pub fn build_report(c: &Campaign) -> Report {
                 outcome: r.outcome,
                 setup_error: r.setup_error.clone(),
                 finding_ids: r.findings.iter().map(|f| f.id.clone()).collect(),
+                provenance: r.trace.as_ref().and_then(|trace| trace.provenance.clone()),
             })
             .collect(),
         findings: c.findings().cloned().collect(),

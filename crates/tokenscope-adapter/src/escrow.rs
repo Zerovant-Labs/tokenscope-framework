@@ -22,7 +22,12 @@ use tokenscope_model::{
 const STATE_LEN: usize = 105;
 const OFF_RECORDED: usize = 97;
 const ESCROW_SEED: &[u8] = b"escrow";
-static RUNTIME_LOCK_SHA256: OnceLock<String> = OnceLock::new();
+pub(crate) fn runtime_dependency_lock_sha256() -> String {
+    static RUNTIME_LOCK_SHA256: OnceLock<String> = OnceLock::new();
+    RUNTIME_LOCK_SHA256
+        .get_or_init(|| sha256_hex(include_bytes!("../../../Cargo.lock")))
+        .clone()
+}
 
 /// Accounts of a withdraw instruction (overridden one at a time by adversarial variants).
 #[derive(Clone, Copy)]
@@ -355,9 +360,8 @@ impl EscrowAdapter {
         trace.provenance = Some(ExecutionProvenance {
             program_elf_sha256: loaded_programs,
             scenario_config_sha256: sha256_hex(scenario.to_json().as_bytes()),
-            runtime_dependency_lock_sha256: RUNTIME_LOCK_SHA256
-                .get_or_init(|| sha256_hex(include_bytes!("../../../Cargo.lock")))
-                .clone(),
+            adapter_config_sha256: None,
+            runtime_dependency_lock_sha256: runtime_dependency_lock_sha256(),
         });
 
         let deposit_ix = |amount: u64, mint_key: Pubkey, vault_key: Pubkey, token_key: Pubkey| {
