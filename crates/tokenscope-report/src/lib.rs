@@ -4,13 +4,14 @@
 //! rendering (JSON, text, CLI, TUI) is a view of the same [`Campaign`] value.
 
 use std::{
+    fmt::Write as _,
     fs, io,
     path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokenscope_model::{Campaign, Finding, OutcomeClass, SCHEMA_VERSION, Totals};
+use tokenscope_model::{Campaign, Finding, ModelError, OutcomeClass, SCHEMA_VERSION, Totals};
 
 /// Version of the tool that produced a report.
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -49,6 +50,21 @@ pub struct Report {
     pub runs: Vec<RunSummary>,
     /// All findings with full evidence and reproduction details.
     pub findings: Vec<Finding>,
+}
+
+impl Report {
+    /// Parse a JSON report and reject unsupported schema versions.
+    pub fn from_json(input: &str) -> Result<Self, ModelError> {
+        let report: Self = serde_json::from_str(input)
+            .map_err(|error| ModelError::Malformed(error.to_string()))?;
+        if report.schema_version != SCHEMA_VERSION {
+            return Err(ModelError::UnsupportedSchema {
+                found: report.schema_version,
+                supported: SCHEMA_VERSION,
+            });
+        }
+        Ok(report)
+    }
 }
 
 /// Report/artifact errors.
@@ -92,6 +108,79 @@ pub fn build_report(c: &Campaign) -> Report {
 pub fn render_json(c: &Campaign) -> String {
     serde_json::to_string_pretty(&build_report(c)).expect("report serialization is infallible")
         + "\n"
+}
+
+fn xml_text(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            '\t' => escaped.push_str("&#9;"),
+            '\n' => escaped.push_str("&#10;"),
+            '\r' => escaped.push_str("&#13;"),
+            '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}' => {
+                escaped.push(ch)
+            }
+            _ => escaped.push('\u{fffd}'),
+        }
+    }
+    escaped
+}
+
+/// Render deterministic JUnit XML, with setup errors and invariant failures reported separately.
+pub fn render_junit(c: &Campaign) -> String {
+    let totals = c.totals();
+    let target = xml_text(&c.target);
+    let mut xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n  <testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" errors=\"{}\" skipped=\"{}\">\n",
+        target,
+        totals.executed,
+        totals.invariant_violations,
+        totals.setup_errors,
+        totals.execution_failures,
+    );
+    for (index, run) in c.runs.iter().enumerate() {
+        let name = xml_text(&format!(
+            "{} [{} #{}]",
+            run.scenario.name,
+            run.scenario_id,
+            index + 1
+        ));
+        writeln!(xml, "    <testcase classname=\"{target}\" name=\"{name}\">").unwrap();
+        match run.outcome {
+            OutcomeClass::Pass => {}
+            OutcomeClass::SetupError => {
+                let detail = xml_text(run.setup_error.as_deref().unwrap_or("setup failed"));
+                writeln!(xml, "      <error type=\"setup-error\">{detail}</error>").unwrap();
+            }
+            OutcomeClass::ExecutionFailure => {
+                xml.push_str("      <skipped message=\"execution rejected without an invariant violation\"/>\n");
+            }
+            OutcomeClass::InvariantViolation | OutcomeClass::SuspectedVulnerability => {
+                writeln!(
+                    xml,
+                    "      <failure type=\"{}\">",
+                    outcome_label(run.outcome)
+                )
+                .unwrap();
+                for finding in &run.findings {
+                    let detail = xml_text(&format!(
+                        "{} expected {} observed {}",
+                        finding.invariant_id, finding.expected, finding.observed,
+                    ));
+                    writeln!(xml, "        {detail}").unwrap();
+                }
+                xml.push_str("      </failure>\n");
+            }
+        }
+        xml.push_str("    </testcase>\n");
+    }
+    xml.push_str("  </testsuite>\n</testsuites>\n");
+    xml
 }
 
 fn outcome_label(o: OutcomeClass) -> &'static str {
@@ -373,7 +462,7 @@ pub fn render_sarif(c: &Campaign) -> String {
                     "driver": {
                         "name": "TokenScope",
                         "version": TOOL_VERSION,
-                        "informationUri": "https://github.com/integral-830/tokenscope",
+                        "informationUri": "https://github.com/Zerovant-Labs/tokenscope",
                         "rules": rules
                     }
                 },
@@ -413,13 +502,15 @@ pub struct Artifacts {
     pub report_markdown: PathBuf,
     /// SARIF 2.1.0 report.
     pub report_sarif: PathBuf,
+    /// JUnit XML report.
+    pub report_junit: PathBuf,
     /// One file per finding (`findings/<id>.json`), usable with `tokenscope minimize`.
     pub findings: Vec<PathBuf>,
     /// One file per distinct finding scenario (`scenarios/<id>.json`), usable with `replay`.
     pub scenarios: Vec<PathBuf>,
 }
 
-/// Write `<dir>/<campaign-id>/{campaign.json,report.json,report.txt,report.md,report.sarif,findings/*,scenarios/*}`.
+/// Write `<dir>/<campaign-id>/{campaign.json,report.json,report.txt,report.md,report.sarif,report.junit.xml,findings/*,scenarios/*}`.
 pub fn write_artifacts(c: &Campaign, out_dir: &Path) -> Result<Artifacts, ReportError> {
     let dir = out_dir.join(&c.id);
     let campaign = dir.join("campaign.json");
@@ -427,11 +518,13 @@ pub fn write_artifacts(c: &Campaign, out_dir: &Path) -> Result<Artifacts, Report
     let report_text = dir.join("report.txt");
     let report_markdown = dir.join("report.md");
     let report_sarif = dir.join("report.sarif");
+    let report_junit = dir.join("report.junit.xml");
     write(&campaign, &(c.to_json() + "\n"))?;
     write(&report_json, &render_json(c))?;
     write(&report_text, &render_text(c))?;
     write(&report_markdown, &render_markdown(c))?;
     write(&report_sarif, &render_sarif(c))?;
+    write(&report_junit, &render_junit(c))?;
     let mut findings = Vec::new();
     let mut scenarios = Vec::new();
     for f in c.findings() {
@@ -453,6 +546,7 @@ pub fn write_artifacts(c: &Campaign, out_dir: &Path) -> Result<Artifacts, Report
         report_text,
         report_markdown,
         report_sarif,
+        report_junit,
         findings,
         scenarios,
     })

@@ -149,5 +149,44 @@ fn artifacts_are_written_and_reloadable() {
             && a.report_text.exists()
             && a.report_markdown.exists()
             && a.report_sarif.exists()
+            && a.report_junit.exists()
     );
+}
+
+#[test]
+fn report_json_rejects_unknown_schema_versions() {
+    let report = render_json(&campaign());
+    assert_eq!(
+        Report::from_json(&report).unwrap(),
+        build_report(&campaign())
+    );
+    let mut document: serde_json::Value = serde_json::from_str(&report).unwrap();
+    document["schema_version"] = 99.into();
+    assert!(matches!(
+        Report::from_json(&document.to_string()),
+        Err(tokenscope_model::ModelError::UnsupportedSchema { found: 99, .. }),
+    ));
+}
+
+#[test]
+fn junit_distinguishes_outcomes_and_escapes_evidence() {
+    let mut c = campaign();
+    c.target = "target & \"quotes\"".into();
+    c.runs[0].findings[0].observed = "<mismatch> & value".into();
+    let mut setup = c.runs[1].clone();
+    setup.outcome = OutcomeClass::SetupError;
+    setup.setup_error = Some("bad <fixture>\u{0}".into());
+    let mut rejected = c.runs[1].clone();
+    rejected.outcome = OutcomeClass::ExecutionFailure;
+    c.runs.extend([setup, rejected]);
+
+    let xml = render_junit(&c);
+    assert_eq!(xml, render_junit(&c));
+    assert!(xml.contains(r#"tests="4" failures="1" errors="1" skipped="1""#));
+    assert!(xml.contains("target &amp; &quot;quotes&quot;"));
+    assert!(xml.contains("<failure"));
+    assert!(xml.contains("&lt;mismatch&gt; &amp; value"));
+    assert!(xml.contains("<error"));
+    assert!(xml.contains("bad &lt;fixture&gt;\u{fffd}"));
+    assert!(xml.contains("<skipped"));
 }
