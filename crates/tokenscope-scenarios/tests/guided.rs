@@ -1,10 +1,10 @@
 //! Boundary exploration, mutation, dimension tracking and guided selection (property tests).
 
 use proptest::prelude::*;
-use tokenscope_model::{Action, MintExtension, Scenario};
+use tokenscope_model::{Action, MintExtension, Scenario, TokenReferenceModel};
 use tokenscope_scenarios::{
     Coverage, SplitMix64, boundary_scenarios, builtin_suite, cells, extension_suite, generate,
-    generate_extended, generate_guided, mutate, rounding_boundaries, universe,
+    generate_extended, generate_guided, generate_stateful, mutate, rounding_boundaries, universe,
 };
 
 const T: &str = "demo-escrow-vulnerable";
@@ -134,6 +134,36 @@ proptest! {
         }
         prop_assert_eq!(&g.scenarios, &generate_guided(seed, count, T, &seeds).scenarios);
     }
+}
+
+#[test]
+fn structural_mutation_preserves_successful_delegate_transfer_dependencies() {
+    let original = generate_stateful(1, 9, "demo-escrow-corrected")
+        .pop()
+        .unwrap();
+    let run_transfers = |scenario: &Scenario| {
+        let mut model = TokenReferenceModel::from_scenario(scenario);
+        scenario
+            .actions
+            .iter()
+            .filter_map(|&action| {
+                let result = model.step(action, true);
+                matches!(action, Action::DelegateTransfer { .. }).then_some(result.is_ok())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(run_transfers(&original), vec![true]);
+
+    for seed in [15, 45] {
+        let mutant = mutate(&original, &mut SplitMix64::new(seed));
+        assert_eq!(run_transfers(&mutant), vec![true], "mutation seed {seed}");
+    }
+
+    let mut rejected = original;
+    rejected.actions.swap(0, 1);
+    assert_eq!(run_transfers(&rejected), vec![false]);
+    let mutant = mutate(&rejected, &mut SplitMix64::new(45));
+    assert_ne!(mutant, rejected);
 }
 
 #[test]

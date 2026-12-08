@@ -12,7 +12,7 @@ Targets (`fuzz/fuzz_targets/`), each a thin libFuzzer wrapper around a body in
 | `evaluate_trace` | invariant engine on arbitrary traces | JSON trace | no panic; findings only from violations |
 | `shrink_scenario` | shrinker | JSON scenario + synthetic predicate | result valid, satisfies predicate, never larger |
 | `reference_model_scenario` | `TokenReferenceModel` (`tokenscope-model`) | JSON scenario | balance bounds, fee ceiling, atomic rollback |
-| `replay_scenario` | real SVM execution (`--features engine`) | JSON scenario | outcome self-consistent; **not run here** (see below) |
+| `replay_scenario` | real SVM execution (`--features engine`) | JSON scenario | outcome self-consistent |
 
 Seeds are real engine output (`cargo run -p tokenscope-fuzz-harness --example make_seeds`) plus
 regression inputs found by fuzzing (`regression-*.json`).
@@ -52,6 +52,13 @@ trace whose `index` fields did not match positions panicked (`index out of bound
 the step position and bounds-checked lookup; the crashing input is committed as
 `corpus/evaluate_trace/regression-step-index-out-of-bounds.json` with unit tests.
 
-`replay_scenario` executes the real SVM (about 15 scenarios/s), and an instrumented build of the
-whole Agave tree was not attempted in the sandbox's disk budget, so it has **not** been fuzzed;
-its body is exercised on stable by `crates/tokenscope-fuzz-harness/tests/targets.rs`.
+The original runs above omitted `replay_scenario`. During T08, all eight wrappers
+built with the detached lockfile, Rust 1.99.0, and SanitizerCoverage flags on
+macOS arm64. Each completed 100 runs with `-seed=7` and no crashes. The replay
+wrapper exercised the host SVM path and local fixture scenarios. These are
+short smoke runs without AddressSanitizer. SBF instruction coverage was
+outside the measurement.
+
+Use `scripts/fuzz.sh replay_scenario 1` for a short stable replay smoke run
+with the built SBF fixtures available. The runner selects the `engine`
+feature required by replay and builds against the detached lockfile.

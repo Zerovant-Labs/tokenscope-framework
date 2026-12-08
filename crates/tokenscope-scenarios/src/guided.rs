@@ -6,7 +6,9 @@
 
 use std::collections::BTreeSet;
 
-use tokenscope_model::{Action, MAX_ACTIONS, MintExtension, Mismatch, Scenario, TransferFeeParams};
+use tokenscope_model::{
+    Action, MAX_ACTIONS, MintExtension, Mismatch, Scenario, TokenReferenceModel, TransferFeeParams,
+};
 
 use crate::{Coverage, SplitMix64, dimensions::cells};
 
@@ -177,6 +179,33 @@ fn s_balance_half(b: u64) -> u64 {
     b / 2 + 1
 }
 
+fn preserves_delegate_transfers(original: &Scenario, mutant: &Scenario, indices: &[usize]) -> bool {
+    if !mutant
+        .actions
+        .iter()
+        .any(|action| matches!(action, Action::DelegateTransfer { .. }))
+    {
+        return true;
+    }
+
+    let corrected = original.target.contains("corrected");
+    let mut original_model = TokenReferenceModel::from_scenario(original);
+    let successful: Vec<_> = original
+        .actions
+        .iter()
+        .map(|&action| {
+            let result = original_model.step(action, corrected);
+            matches!(action, Action::DelegateTransfer { .. }) && result.is_ok()
+        })
+        .collect();
+
+    let mut mutant_model = TokenReferenceModel::from_scenario(mutant);
+    mutant.actions.iter().zip(indices).all(|(&action, &index)| {
+        let result = mutant_model.step(action, corrected);
+        !successful[index] || result.is_ok()
+    })
+}
+
 /// One deterministic mutation of `s`. The result is always a valid scenario (an invalid mutant
 /// falls back to the original).
 pub fn mutate(s: &Scenario, rng: &mut SplitMix64) -> Scenario {
@@ -233,7 +262,12 @@ pub fn mutate(s: &Scenario, rng: &mut SplitMix64) -> Scenario {
             m.actions.insert(i, m.actions[i]); // duplicate an action
         }
         5 if m.actions.len() > 1 => {
-            m.actions.remove(rng.below(m.actions.len() as u64) as usize);
+            let index = rng.below(m.actions.len() as u64) as usize;
+            m.actions.remove(index);
+            let indices: Vec<_> = (0..s.actions.len()).filter(|&i| i != index).collect();
+            if !preserves_delegate_transfers(s, &m, &indices) {
+                return s.clone();
+            }
         }
         6 if m.actions.len() > 1 => {
             let (i, j) = (
@@ -241,6 +275,11 @@ pub fn mutate(s: &Scenario, rng: &mut SplitMix64) -> Scenario {
                 rng.below(m.actions.len() as u64) as usize,
             );
             m.actions.swap(i, j);
+            let mut indices: Vec<_> = (0..s.actions.len()).collect();
+            indices.swap(i, j);
+            if !preserves_delegate_transfers(s, &m, &indices) {
+                return s.clone();
+            }
         }
         _ => m.initial_balance = pick(rng, &[0, 1, 2, 1_000, u64::MAX]),
     }

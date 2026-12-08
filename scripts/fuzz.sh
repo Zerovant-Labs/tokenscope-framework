@@ -18,10 +18,15 @@ mkdir -p "$ART"
 FLAGS="--cfg fuzzing -Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=4 \
 -Cllvm-args=-sanitizer-coverage-inline-8bit-counters -Cllvm-args=-sanitizer-coverage-pc-table \
 -Cllvm-args=-sanitizer-coverage-trace-compares -Cdebug-assertions -Ccodegen-units=1 -Cdebuginfo=0"
+if [ "$TARGET" = replay_scenario ]; then
+  set -- --features engine
+else
+  set --
+fi
 HOST=$(rustc -vV | sed -n 's/^host: //p')
 # An explicit --target keeps the flags off build scripts and proc macros (as cargo-fuzz does).
 (cd "$ROOT/fuzz" && RUSTFLAGS="$FLAGS" CARGO_TARGET_DIR="$OUT" \
-  cargo build --release --target "$HOST" --bin "$TARGET" >&2)
+  cargo build --locked --release --target "$HOST" --bin "$TARGET" "$@" >&2)
 "$OUT/$HOST/release/$TARGET" -max_total_time="$SECS" -max_len=65536 -print_final_stats=1 \
   -artifact_prefix="$ART/" "$SCRATCH" "$ROOT/fuzz/corpus/$TARGET"
 rm -rf "$SCRATCH"
