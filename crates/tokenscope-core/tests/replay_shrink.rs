@@ -183,6 +183,10 @@ fn corpus_reports_bad_files_and_missing_cases() {
         corpus.get("rc_nope"),
         Err(CorpusError::NotFound(_))
     ));
+    assert!(matches!(
+        corpus.get("../rc_0000000000000000"),
+        Err(CorpusError::NotFound(_))
+    ));
     std::fs::write(dir.path().join("README.txt"), "ignored").unwrap();
     assert!(corpus.list().unwrap().is_empty());
     std::fs::write(dir.path().join("broken.json"), "{not json").unwrap();

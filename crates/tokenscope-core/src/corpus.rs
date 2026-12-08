@@ -122,6 +122,9 @@ impl Corpus {
 
     /// Load one case by ID.
     pub fn get(&self, id: &str) -> Result<CorpusCase, CorpusError> {
+        if !CorpusCase::is_valid_id(id) {
+            return Err(CorpusError::NotFound(id.to_string()));
+        }
         let path = self.path_for(id);
         let text = match crate::read_document(&path) {
             Ok(t) => t,

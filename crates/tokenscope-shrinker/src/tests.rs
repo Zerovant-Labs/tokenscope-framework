@@ -106,6 +106,46 @@ fn budget_bounds_work_and_result_is_still_valid_and_failing() {
 }
 
 #[test]
+fn contiguous_chunk_deletion_preserves_spread_out_failure_actions() {
+    let input = scenario(vec![
+        Action::Deposit { amount: 8 },
+        Action::Withdraw,
+        Action::Deposit { amount: 9 },
+        Action::Withdraw,
+        Action::Deposit { amount: 10 },
+    ]);
+    let predicate = |s: &Scenario| {
+        s.actions
+            .iter()
+            .any(|a| matches!(a, Action::Deposit { amount: 8..=10 }))
+            && s.actions.iter().any(|a| matches!(a, Action::Withdraw))
+    };
+    let report = shrink(&input, ShrinkConfig::default(), predicate).unwrap();
+    assert!(predicate(&report.minimized));
+    assert!(report.minimized.actions.len() <= input.actions.len());
+}
+
+#[test]
+fn coupled_amount_shrinking_keeps_both_accepted_changes() {
+    let input = scenario(vec![
+        Action::Deposit { amount: 8 },
+        Action::PermanentDelegateDrain { amount: 8 },
+    ]);
+    let report = shrink(&input, ShrinkConfig::default(), |s| {
+        matches!(s.actions.as_slice(), [Action::Deposit { amount: deposit },
+            Action::PermanentDelegateDrain { amount: drain }] if deposit == drain && *deposit >= 2)
+    })
+    .unwrap();
+    assert_eq!(
+        report.minimized.actions,
+        vec![
+            Action::Deposit { amount: 2 },
+            Action::PermanentDelegateDrain { amount: 2 },
+        ]
+    );
+}
+
+#[test]
 fn shrinking_is_deterministic() {
     let a = shrink(&many(), ShrinkConfig::default(), big_deposit_with_fee).unwrap();
     let b = shrink(&many(), ShrinkConfig::default(), big_deposit_with_fee).unwrap();

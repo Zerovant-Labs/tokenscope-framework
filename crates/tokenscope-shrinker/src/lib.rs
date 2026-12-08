@@ -145,6 +145,7 @@ where
     loop {
         let before = cur.clone();
         cur = keep_single_action(&mut ctx, cur);
+        cur = delete_action_chunks(&mut ctx, cur);
         cur = delete_actions(&mut ctx, cur);
         cur = shrink_amounts(&mut ctx, cur);
         cur = shrink_config(&mut ctx, cur);
@@ -184,6 +185,31 @@ fn keep_single_action<F: FnMut(&Scenario) -> bool>(ctx: &mut Ctx<F>, cur: Scenar
     cur
 }
 
+fn delete_action_chunks<F: FnMut(&Scenario) -> bool>(
+    ctx: &mut Ctx<F>,
+    mut cur: Scenario,
+) -> Scenario {
+    let mut width = (cur.actions.len() / 2).max(2);
+    while width > 1 && !ctx.exhausted() {
+        let mut start = 0;
+        let mut reduced = false;
+        while start + width < cur.actions.len() && !ctx.exhausted() {
+            let mut candidate = cur.clone();
+            candidate.actions.drain(start..start + width);
+            if ctx.accepts(&candidate) {
+                cur = candidate;
+                reduced = true;
+            } else {
+                start += if width == 2 { 1 } else { width };
+            }
+        }
+        if !reduced {
+            width = if width > 2 { (width / 2).max(2) } else { 1 };
+        }
+    }
+    cur
+}
+
 fn delete_actions<F: FnMut(&Scenario) -> bool>(ctx: &mut Ctx<F>, mut cur: Scenario) -> Scenario {
     let mut i = cur.actions.len();
     while i > 0 {
@@ -200,17 +226,46 @@ fn delete_actions<F: FnMut(&Scenario) -> bool>(ctx: &mut Ctx<F>, mut cur: Scenar
     cur
 }
 
+fn coupled_amount_index(scenario: &Scenario, index: usize) -> Option<usize> {
+    if !matches!(
+        scenario.actions[index],
+        tokenscope_model::Action::PermanentDelegateDrain { .. }
+    ) {
+        return None;
+    }
+    scenario.actions[..index]
+        .iter()
+        .rposition(|action| matches!(action, tokenscope_model::Action::Deposit { .. }))
+}
+
 fn shrink_amounts<F: FnMut(&Scenario) -> bool>(ctx: &mut Ctx<F>, mut cur: Scenario) -> Scenario {
-    for i in 0..cur.actions.len() {
-        if let Some(amount) = cur.actions[i].amount() {
+    for i in (0..cur.actions.len()).rev() {
+        let action = cur.actions[i];
+        let Some(amount) = action.amount() else {
+            continue;
+        };
+        let base = cur.clone();
+        let best = ctx.shrink_u64(amount, |v| {
+            let mut candidate = base.clone();
+            candidate.actions[i] = action.with_amount(v);
+            candidate
+        });
+        cur.actions[i] = action.with_amount(best);
+
+        if let Some(other) = coupled_amount_index(&cur, i) {
+            let paired = cur.actions[other];
+            let amount = paired.amount().expect("paired action is a deposit");
             let base = cur.clone();
-            let action = cur.actions[i];
-            let best = ctx.shrink_u64(amount, |v| {
-                let mut s = base.clone();
-                s.actions[i] = action.with_amount(v);
-                s
-            });
-            cur.actions[i] = action.with_amount(best);
+            let coupled = |v| {
+                let mut candidate = base.clone();
+                candidate.actions[i] = action.with_amount(v);
+                candidate.actions[other] = paired.with_amount(amount.min(v));
+                candidate
+            };
+            let smaller = ctx.shrink_u64(best, coupled);
+            if smaller < best {
+                cur = coupled(smaller);
+            }
         }
     }
     let base = cur.clone();

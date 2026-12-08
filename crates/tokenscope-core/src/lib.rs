@@ -273,11 +273,15 @@ impl Engine {
         config: ShrinkConfig,
     ) -> Result<(Finding, ShrinkReport), ShrinkError> {
         let invariant = finding.invariant_id.clone();
-        let report = shrink(&finding.reproduction.scenario, config, |candidate| {
-            self.run_scenario(candidate)
-                .findings
-                .iter()
-                .any(|f| f.invariant_id == invariant)
+        let original = &finding.reproduction.scenario;
+        let target = original.target.clone();
+        let report = shrink(original, config, |candidate| {
+            candidate.target == target
+                && self
+                    .run_scenario(candidate)
+                    .findings
+                    .iter()
+                    .any(|f| f.invariant_id == invariant)
         })?;
         let mut out = finding.clone();
         out.minimized = Some(report.minimized.clone());
