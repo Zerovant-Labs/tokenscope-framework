@@ -901,3 +901,77 @@ fn escrow_campaign_records_the_loaded_elf_and_configuration_identity() {
             .is_none()
     );
 }
+
+#[test]
+fn parallel_campaign_preserves_serial_order_and_honors_cancellation() {
+    use std::{num::NonZeroUsize, sync::atomic::AtomicBool};
+
+    let engine = Engine::new();
+    let mut scenarios = builtin_suite(FIXED);
+    let mut unavailable = scenarios[0].clone();
+    unavailable.target = "unregistered-test-target".into();
+    scenarios.insert(1, unavailable);
+    let expected = engine.run_campaign(FIXED, 7, &scenarios);
+    let jobs = NonZeroUsize::new(3).unwrap();
+    let output = engine
+        .run_campaign_parallel(FIXED, 7, &scenarios, jobs, &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(output, expected);
+    assert_eq!(output.to_json(), expected.to_json());
+    assert!(
+        engine
+            .run_campaign_parallel(FIXED, 7, &scenarios, jobs, &AtomicBool::new(true))
+            .is_none()
+    );
+}
+
+#[test]
+fn campaign_cancellation_discards_partial_runs() {
+    use std::{
+        num::NonZeroUsize,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
+    };
+    use tokenscope_core::TargetAdapter;
+
+    struct CancellingAdapter {
+        cancelled: Arc<AtomicBool>,
+        started: Arc<AtomicUsize>,
+    }
+
+    impl TargetAdapter for CancellingAdapter {
+        fn target_id(&self) -> &str {
+            MockVaultAdapter.target_id()
+        }
+
+        fn run(
+            &self,
+            scenario: &Scenario,
+        ) -> Result<tokenscope_model::ExecutionTrace, tokenscope_executor::ExecError> {
+            self.started.fetch_add(1, Ordering::Relaxed);
+            self.cancelled.store(true, Ordering::Relaxed);
+            MockVaultAdapter.run(scenario)
+        }
+    }
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(AtomicUsize::new(0));
+    let adapter = CancellingAdapter {
+        cancelled: cancelled.clone(),
+        started: started.clone(),
+    };
+    let target = adapter.target_id().to_string();
+    let engine = Engine::new().with_target(adapter);
+    let mut scenario = builtin_suite(FIXED).remove(0);
+    scenario.target = target.clone();
+    let scenarios = vec![scenario; 3];
+
+    assert!(
+        engine
+            .run_campaign_parallel(&target, 1, &scenarios, NonZeroUsize::MIN, &cancelled)
+            .is_none()
+    );
+    assert_eq!(started.load(Ordering::Relaxed), 1);
+}

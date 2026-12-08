@@ -5,8 +5,13 @@ use std::{
     collections::BTreeMap,
     io,
     io::Read,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
 };
 
 use tokenscope_adapter::{EscrowAdapter, EscrowFlavor};
@@ -48,6 +53,9 @@ pub fn read_document(path: &Path) -> io::Result<String> {
 
 /// Target identifiers this build can run.
 pub const TARGETS: [&str; 2] = ["demo-escrow-vulnerable", "demo-escrow-corrected"];
+
+/// Upper bound on workers for a local campaign.
+pub const MAX_CAMPAIGN_JOBS: usize = 16;
 
 /// Result of replaying a finding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,5 +315,52 @@ impl Engine {
     pub fn run_campaign(&self, target: &str, seed: u64, scenarios: &[Scenario]) -> Campaign {
         let runs = scenarios.iter().map(|s| self.run_scenario(s)).collect();
         Campaign::new(target.to_string(), seed, runs)
+    }
+
+    /// Run a campaign with bounded local workers, preserving serial result order.
+    ///
+    /// A set cancellation flag stops workers before their next scenario. Running scenarios
+    /// finish normally, and a cancelled campaign returns no partial artifact.
+    pub fn run_campaign_parallel(
+        &self,
+        target: &str,
+        seed: u64,
+        scenarios: &[Scenario],
+        jobs: NonZeroUsize,
+        cancelled: &AtomicBool,
+    ) -> Option<Campaign> {
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        let run_chunk = |chunk: &[Scenario]| {
+            chunk
+                .iter()
+                .take_while(|_| !cancelled.load(Ordering::Relaxed))
+                .map(|scenario| self.run_scenario(scenario))
+                .collect::<Vec<_>>()
+        };
+        let workers = jobs.get().min(MAX_CAMPAIGN_JOBS).min(scenarios.len());
+        let runs = if workers <= 1 {
+            run_chunk(scenarios)
+        } else {
+            thread::scope(|scope| {
+                let handles: Vec<_> = scenarios
+                    .chunks(scenarios.len().div_ceil(workers))
+                    .map(|chunk| scope.spawn(move || run_chunk(chunk)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .flat_map(|handle| {
+                        handle
+                            .join()
+                            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    })
+                    .collect()
+            })
+        };
+        if cancelled.load(Ordering::Relaxed) || runs.len() != scenarios.len() {
+            return None;
+        }
+        Some(Campaign::new(target.to_string(), seed, runs))
     }
 }

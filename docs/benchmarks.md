@@ -158,3 +158,33 @@ baseline holds within the noise of a shared VM. The optimized build is roughly 8
 * Campaigns are single-threaded. Scenario runs are independent, so parallelism is possible
   future work; it has not been built or measured.
 * Link-time optimization and `codegen-units=1` were not tried; the default release profile was used.
+
+
+## Local worker comparison
+
+T12 compared the dev CLI on macOS 27.3 arm64 with Rust 1.99.0. Each sample
+started a new process and ran 50 corrected-escrow generated scenarios with seed
+7. The first trial for each worker count was excluded. Timing includes scenario
+generation, execution, and artifact writes. Peak RSS is the maximum of the
+three measured child-process peaks.
+
+| Workers | Wall-time samples (s) | Median (s) | Scenarios per second | Peak RSS (bytes) |
+|---|---|---:|---:|---:|
+| 1 | 3.233, 3.238, 3.245 | 3.238 | 15.4 | 18,366,464 |
+| 4 | 0.912, 0.914, 0.911 | 0.912 | 54.8 | 36,847,616 |
+
+Build the dev CLI with `cargo build -p tokenscope-cli --locked`. For each
+sample, run the following command with a new output directory and set
+`<jobs>` to 1 or 4.
+
+```sh
+target/debug/tokenscope run --target demo-escrow-corrected --no-suite \
+  --count 50 --seed 7 --jobs <jobs> --out <sample-dir>
+```
+
+Measure wall time and peak RSS for each child process. All measured campaign
+artifacts matched byte for byte. The acceptance test checks equality with
+serial execution and guards against changes to campaign order and IDs. The
+parallel run emitted intermittent Mollusk debug lines to stderr. This was
+observed separately from the deterministic artifacts and remains a T13
+diagnostics issue.
