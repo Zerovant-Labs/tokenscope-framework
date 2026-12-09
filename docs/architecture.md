@@ -1,72 +1,100 @@
 # Architecture
 
+TokenScope uses a pinned Mollusk SVM to execute SBF and observe account state.
+The host workspace separates runtime execution, target provisioning,
+property evaluation, and presentation.
+
+## Execution modes
+
+| Entry point | Inputs and responsibilities |
+| --- | --- |
+| Campaigns | `run`, `replay`, `minimize`, and `corpus` use `Engine` with a built-in escrow or registered generic target. The engine evaluates its invariant registry and assembles versioned campaign records. |
+| Generic batches and sessions | `sbf-run` loads a declared spec, executes its calls and evaluates its declarative checks. `sbf-session` exposes the generic adapter over newline-delimited JSON-RPC, including session snapshot and restore. The web batch endpoint uses the same adapter. |
+| AutoScan | `scan` and the web scanner resolve program metadata, bytecode and optional Anchor IDL through read-only RPC. Local SVM profiling and fee comparisons use the layouts and witness paths AutoScan supports. Profile-only requests skip those automatic checks. |
+
+A batch spec supplies the accounts, calls, and watched fields needed to observe
+a target. Its `checks` belong to batch execution. Campaign invariants come
+from the engine registry. [Generic target onboarding](guides/generic-targets.md)
+
 ## Data flow
 
-```
-Scenario (JSON, validated)
-   |  tokenscope-core::Engine::run_scenario
-   v
-Target adapter (tokenscope-adapter)  --builds-->  instructions + accounts
-   |  uses tokenscope-executor::Harness (Mollusk SVM, real system + Token-2022 + target ELF)
-   v
-ExecutionTrace  (real before/after Snapshots, step statuses, program logs, compute units)
-   |  tokenscope-invariants::{evaluate, classify, findings}
-   v
-RunRecord { outcome, findings }  ->  Campaign  ->  Report / TUI / corpus / shrinker
+```text
+Scenario and target configuration
+  -> adapter provisions the local accounts and programs
+  -> executor runs the instruction or transaction in Mollusk
+  -> trace records execution status, account observations, logs and provenance
+  -> registry evaluates applicable invariants
+  -> campaign records outcomes and findings for reports, replay and corpus
 ```
 
-Setup problems (invalid scenario, unknown target, missing program ELF, harness failure) stop at the
-adapter and become `OutcomeClass::SetupError`; they never reach the invariant engine and never
-produce findings.
+Setup errors stop before invariant evaluation. Execution failures, expected
+rejections, and invariant violations have separate evidence. Applicable
+verdicts are recorded independently of the legacy run outcome. Reports also
+distinguish absent applicability evidence in older artifacts.
+[Schema, provenance, and exit-code contracts](../FORMAT.md)
+
+Serial and bounded parallel campaigns preserve input order. Guided generation
+in the CLI explores declared action prefixes and compatible corpus cases for
+registered generic specs. The shrinker re-executes candidates to preserve the
+finding predicate.
+Saved-campaign replay can compare provenance, outcome, and invariant IDs.
 
 ## Crates
 
-| Crate | Responsibility | Depends on |
-|---|---|---|
-| `tokenscope-model` | Serializable, validated types: `Scenario`, `Action`, `ExecutionTrace`, `Finding`, `Campaign`, `CorpusCase`, `OutcomeClass`, `RawAccount`, `RawSnapshot`; content-derived IDs; schema versioning | serde, sha2, thiserror |
-| `tokenscope-executor` | `Harness`: creates Token-2022 mints/accounts via real instructions (`MintPlan` / `MintExt` for fee, hook, default state, pausable, permanent delegate, non-transferable, close authority, interest-bearing, scaled UI), loads program ELFs (escrow, demo hook), executes with unlimited log capture, decodes real account state (frozen, paused, delegate, CPI Guard, hook counter) | mollusk-svm, spl-token-2022-interface |
-| `tokenscope-adapter` | `TargetAdapter` trait (`AdapterCapabilities`, `AdapterVersion`) and `EscrowAdapter`: deploys programs, creates accounts, builds instructions, records snapshots | executor, model |
-| `tokenscope-invariants` | Pure functions over traces with `InvariantLevel` classification (`GlobalSvm`, `Token2022`, `TargetSpecific`, `Custom`); core (6) and `--extended` (13) catalogs via `InvariantRegistry`; finding construction | model |
-| `tokenscope-scenarios` | Core, extension, and mint-profile suites; seeded generators (`random`, `extended`, `stateful`), boundary exploration, deterministic mutation, dimension tracking and guided selection | model |
-| `tokenscope-shrinker` | Generic bounded deterministic minimizer driven by a failure predicate | model |
-| `tokenscope-core` | `Engine` (run, replay, minimize, campaign) and the on-disk corpus | adapter, invariants, shrinker |
-| `tokenscope-report` | Versioned JSON, text, Markdown, and SARIF 2.1.0 reports; artifact files | model |
-| `tokenscope-cli` | `tokenscope` binary; exit codes; no dependency on the TUI for its own commands | all of the above, `tokenscope-tui` for `tui` |
-| `tokenscope-tui` | Ratatui interface: pure `App` state, worker-thread `runner`, `ui` rendering, terminal `driver` | core, report, invariants |
-| `tokenscope-fuzz-harness` | Bodies of the libFuzzer targets (`fuzz/`), also run on stable by tests | all of the above (core behind the `engine` feature) |
-| `programs/demo-escrow` | On-chain demo (pinocchio), separate lockfile, built by `scripts/build-programs.sh` | pinocchio 0.11.2 |
-| `programs/demo-forwarder` | CPI forwarder fixture (invoke_with_slice), same build script | pinocchio 0.11.2 |
-| `programs/demo-hook` | Transfer-hook fixture (counter, reject flag), same build script | pinocchio 0.11.2 |
+| Crate | Responsibility |
+| --- | --- |
+| [`tokenscope-model`](../crates/tokenscope-model) | Validated scenarios, traces, findings, campaigns, corpus cases, and content-derived IDs. |
+| [`tokenscope-executor`](../crates/tokenscope-executor) | Mollusk harness, pinned program loading, Token-2022 setup, execution, and decoded state. |
+| [`tokenscope-adapter`](../crates/tokenscope-adapter) | Target registration interface, escrow and generic provisioning, and before/after observations. |
+| [`tokenscope-invariants`](../crates/tokenscope-invariants) | Applicability, verdicts, and findings through the invariant registry. |
+| [`tokenscope-scenarios`](../crates/tokenscope-scenarios) | Built-in suites, seeded generation, stateful sequences, and input-space dimensions. |
+| [`tokenscope-shrinker`](../crates/tokenscope-shrinker) | Bounded deterministic minimization using a caller-supplied failure predicate. |
+| [`tokenscope-core`](../crates/tokenscope-core) | Engine, campaign workers, replay, and the on-disk corpus. |
+| [`tokenscope-report`](../crates/tokenscope-report) | JSON, text, Markdown, JUnit and SARIF projections, plus reproduction artifacts. |
+| [`tokenscope-scan`](../crates/tokenscope-scan) | RPC and IDL handling, program profiling, and AutoScan comparisons. |
+| [`tokenscope-cli`](../crates/tokenscope-cli) | CLI, exit codes, HTTP routes, web scanner, and TUI entry point. |
+| [`tokenscope-tui`](../crates/tokenscope-tui) | Ratatui application state, campaign worker, rendering, and terminal driver. |
+| [`tokenscope-fuzz-harness`](../crates/tokenscope-fuzz-harness) | Host fuzz target bodies shared by libFuzzer and stable Rust tests. |
 
-Design rules:
-
-* Execution logic never lives in rendering code; the TUI's `App` is pure and tested without a terminal.
-* Reports, CLI output and the TUI are views of the same `Campaign` value (no timestamps in persisted
-  data), which is why they cannot disagree.
-* Ground truth is executed account state. The fee formula appears only in tests, as an independent
-  cross-check.
+The escrow, hook, forwarder, and synthetic share-ledger programs compile
+separately with platform-tools and their own lockfiles.
+[Fixture build and distribution](toolchain.md)
 
 ## Decisions
 
-* **Mollusk over LiteSVM for real Token-2022 execution**: TokenScope executes on-chain programs via Mollusk SVM, supporting both single instructions (`process_instruction`) and multi-instruction transactions (`process_transaction_instructions`, populating the `Instructions` sysvar). This eliminates validator transaction fee, signature, and blockhash plumbing, provides deterministic instruction- and transaction-level failure atomicity, inspects raw program return codes explicitly, and uses the verified mainnet Token-2022 ELF bundled by `mollusk-svm-programs-token-2022`.
-* **Native escrow with pinocchio**, no Anchor: smallest dependency surface.
-* **Program kept out of the host workspace**: different toolchain (platform-tools Rust), own lockfile.
-* **Scenario/finding IDs are content hashes** so artifacts are self-verifying and dedupe naturally.
-* **Shrinker is generic** over a predicate: it is unit/property-tested without the SVM and driven by
-  real execution in `tokenscope-core`.
-* **Guided generation is input-space guided**: it tracks coverage of scenario dimensions (fee class, amount class,
-  action kind, extension, pairs), never of program code; fuzz targets use real libFuzzer coverage feedback.
-* **Suites are split** (`core` fee accounting, `extensions`, `profiles`, plus `all` = `core`+`extensions` and
-  `full` = `core`+`extensions`+`profiles`) so the original demonstration stays unchanged and the
-  permanent-delegate finding on both flavors is explicit.
-* **Failure atomicity model**: Mollusk's context persists state only when execution succeeds — per instruction for single-instruction steps (`Harness::execute` / `execute_logged`) and across the entire instruction slice for multi-instruction transactions (`Harness::execute_transaction` / `execute_transaction_logged`, used for `MemoTransfer` and multi-instruction `GenericSbfSession` steps), rolling back earlier instructions atomically if a later instruction fails.
+- Mollusk executes the loaded target and bundled Token-2022 ELF. It
+  commits state per successful instruction or transaction and rolls back
+  failed multi-instruction transactions. The reference model supplies an
+  independent comparison in differential tests.
+- Campaigns and serialized artifacts carry deterministic IDs. Observations
+  include the loaded ELF hashes and runtime lockfile fingerprint where recorded.
+- Guided selection uses scenario inputs. The optional executor feature
+  records observed instruction locations and caps retention after the runtime
+  allocates its transient register trace. [SBF instruction locations](roadmap.md#optional-sbf-instruction-locations)
+
+## Trust boundaries
+
+The harness supplies signer flags, accounts, and the simulation environment.
+The in-process model covers execution within that environment. Live validator
+signature verification, consensus, transaction fees, and network behavior
+are outside its scope. RPC metadata and IDL provide inputs to AutoScan. The
+quality of the provisioning, observed fields, and declared property determines
+what any result supports.
+
+A generic spec can refer to local ELF paths. Use specs and corpus files from
+trusted sources and supply the matching target configuration when replaying.
+A run with no applicable verdicts records execution evidence. For the tested
+extension matrix and remaining assumptions, see the
+[supported extensions](supported-extensions.md) and [threat model](threat-model.md).
 
 ## Extension points
 
-A new target can register either a custom `TargetAdapter` (`Engine::register_target`) or a declarative
-`GenericBatchSpec` (`Engine::register_sbf_target`). Generic targets execute via `Action::Generic` slots
-and emit `ObservationModel::Generic` traces carrying `RawSnapshot` and `StepObservation` (`value_flows`,
-`state_deltas`, `privilege_changes`) rather than escrow `Snapshot` fields. `Invariant::is_applicable`
-ensures escrow-only invariants return `NotApplicable` on generic traces while global/objective invariants
-(`INV-ATOM-001`, `INV-AUTH-001`, and vault/liability-applicable `INV-ACCT-001`/`INV-SOLV-001`/`INV-DILUT-001`/
-`INV-ZERO-001`) and registered custom invariants evaluate real decoded state.
+- Register a custom `TargetAdapter` with `Engine::register_target` or a
+  `GenericBatchSpec` with `Engine::register_sbf_target`. Generic actions refer
+  to call slots. The adapter supplies raw snapshots and objective observations
+  such as value flows, state deltas, and privilege changes.
+- Register a property with `Engine::register_invariant`. Use
+  `Invariant::is_applicable` to declare the traces it can assess. The core
+  registry has six invariants, with 13 in the extended registry.
+  `INV-PRIV-001` is registered separately. [Invariant catalog](invariants.md)
+- Use the [roadmap](roadmap.md) for future compatibility and execution work.
