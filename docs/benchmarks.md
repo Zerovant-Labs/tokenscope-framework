@@ -1,10 +1,13 @@
 # Benchmarks
 
-All numbers below are copied verbatim from the output of the benchmark program; nothing is
-estimated. They come from one shared 1-vCPU VM, so treat them as order-of-magnitude, and no
-comparison with other tools has been made.
+This page records two experiments. The historical benchmark harness measured
+single-worker costs on a shared Linux VM. The later T12 experiment measured
+one and four workers on the macOS arm64 CLI. Each section describes its own
+workload, build profile, and sample method.
 
-## How to reproduce
+## Historical single-worker benchmarks
+
+### How to reproduce
 
 ```sh
 ./scripts/build-programs.sh                                         # once
@@ -12,12 +15,13 @@ cargo run --release -p tokenscope-core --example bench              # optimized
 cargo run           -p tokenscope-core --example bench              # dev profile (unoptimized)
 ```
 
-`crates/tokenscope-core/examples/bench.rs` is dependency-free. Each benchmark does one untimed
-warm-up call and then `n` timed iterations on a single thread (wall clock); it prints
-min / median / mean / p95 / max and items per second at the median. The program also prints the
-hardware, OS, compiler and profile it ran under (included in each section below).
+The [benchmark harness](../crates/tokenscope-core/examples/bench.rs) runs one
+untimed warm-up followed by `n` timed iterations on one thread. It reports wall
+time as minimum, median, mean, p95, and maximum, with throughput derived from
+the median. These historical samples record timing and throughput. Peak RSS
+was collected for the later CLI experiment.
 
-## Startup, compilation and steady state are separate
+### Startup, compilation and steady state are separate
 
 * **Compilation** is not in any timing. Measured on this VM: the optimized build of the CLI and
   the bench (`cargo build --release -p tokenscope-core --example bench -p tokenscope-cli`, all
@@ -29,9 +33,9 @@ hardware, OS, compiler and profile it ran under (included in each section below)
   (`TransferChecked with fee`).
 * Every `run_scenario`/campaign number includes the full per-scenario startup and setup.
 
-## Results: optimized (release profile, debug assertions off)
+### Results: optimized (release profile, debug assertions off)
 
-## Environment
+#### Environment
 
 - date (UTC): 2026-10-30T10:02:34Z
 - cpu: Intel(R) Xeon(R) Processor @ 2.10GHz x 1 logical cpu(s), avx2 (as reported by /proc/cpuinfo)
@@ -41,7 +45,7 @@ hardware, OS, compiler and profile it ran under (included in each section below)
 - profile: release (optimized, debug assertions off)
 - method: 1 untimed warm-up call, then n timed iterations; single thread; wall-clock
 
-### SVM startup and steady-state execution (executor level)
+#### SVM startup and steady-state execution (executor level)
 
 | benchmark                                      |    n |     min us |  median us |    mean us |     p95 us |     max us | items/s @med |
 |------------------------------------------------|------|------------|------------|------------|------------|------------|--------------|
@@ -50,7 +54,7 @@ hardware, OS, compiler and profile it ran under (included in each section below)
 | fresh harness + fee mint + 2 token accounts + mint_to |   30 |   2969.126 |   3225.493 |   3986.487 |   5207.439 |   7093.353 |        310.0 |
 | TransferChecked with fee (steady state, 1 ix)  | 2000 |     43.416 |     57.813 |     70.463 |    162.564 |    344.564 |      17297.1 |
 
-### Scenario generation (pure CPU, no SVM)
+#### Scenario generation (pure CPU, no SVM)
 
 | benchmark                                      |    n |     min us |  median us |    mean us |     p95 us |     max us | items/s @med |
 |------------------------------------------------|------|------------|------------|------------|------------|------------|--------------|
@@ -58,14 +62,14 @@ hardware, OS, compiler and profile it ran under (included in each section below)
 | generate_extended(1000 extension scenarios)    |   50 |    360.186 |    408.042 |    410.357 |    453.890 |    485.906 |    2450728.1 |
 | generate_guided(50 of ~300 candidates)         |   20 |  33744.895 |  34781.378 |  34657.602 |  35334.938 |  35389.696 |       1437.6 |
 
-### Invariant evaluation (pure CPU)
+#### Invariant evaluation (pure CPU)
 
 | benchmark                                      |    n |     min us |  median us |    mean us |     p95 us |     max us | items/s @med |
 |------------------------------------------------|------|------------|------------|------------|------------|------------|--------------|
 | evaluate(trace of 5 steps) x 6 invariants      | 5000 |      0.861 |      1.259 |      1.325 |      1.370 |     77.346 |     794281.2 |
 | findings(scenario, trace, evaluations)         | 5000 |      6.295 |      8.071 |      8.924 |     12.909 |    126.977 |     123900.4 |
 
-### Scenario execution, replay, shrinking and campaigns (real SVM)
+#### Scenario execution, replay, shrinking and campaigns (real SVM)
 
 | benchmark                                      |    n |     min ms |  median ms |    mean ms |     p95 ms |     max ms | items/s @med |
 |------------------------------------------------|------|------------|------------|------------|------------|------------|--------------|
@@ -81,27 +85,27 @@ hardware, OS, compiler and profile it ran under (included in each section below)
 | render_json(campaign report)                   |  200 |      0.050 |      0.051 |      0.056 |      0.077 |      0.128 |      19497.4 |
 | end to end: generate 20 + run + render JSON    |    3 |     80.255 |     82.342 |     81.746 |     82.641 |     82.641 |        242.9 |
 
-### Reading the optimized results
+#### Reading the optimized results
 
-* A complete scenario costs about 6-8 ms, of which about 3.7 ms is SVM startup
-  (`Harness::new()`); a steady-state `TransferChecked` is about 58 us. Startup dominates, so
-  per-scenario cost is nearly independent of the number of steps.
+* The sampled scenarios took about 6–8 ms. SVM startup (`Harness::new()`)
+  contributed about 3.7 ms. The steady-state `TransferChecked` measurement was
+  about 58 µs with a prebuilt harness.
 * Pure-CPU components are cheap: evaluating all six invariants over a 5-step trace takes about
   1.3 us, building findings about 8 us, generating 1,000 scenarios about 0.27-0.41 ms.
   `generate_guided` is the heavy generator (about 35 ms for 50 scenarios) because it scores
   candidates greedily.
 * Replay (`replay_finding`) costs one scenario run (about 5.8 ms). Minimizing the noisy finding
   took 21 real executions in about 113 ms.
-* Differences of a millisecond between rows with the same work (for example the 5-action `noisy`
-  scenario running faster than `control-no-fee`) are noise or warm-up effects, not meaningful.
+* Interpret the medians alongside the measured ranges for each workload on
+  the shared VM.
 
-## Results: dev profile (unoptimized, debug assertions on) - baseline verification
+### Results: dev profile (unoptimized, debug assertions on) - baseline verification
 
-Last round reported about 64 ms per scenario for this profile (medians 63.6 / 66.4 / 69.8 ms for
-the three single-scenario runs). Re-measured below: medians of about 59-64 ms, i.e. the reported
-baseline holds within the noise of a shared VM. The optimized build is roughly 8-10x faster.
+An earlier dev-profile run reported medians of 63.6, 66.4, and 69.8 ms for
+the three single-scenario workloads. The remeasurement below reports the
+sample ranges for the same profile on the shared VM.
 
-## Environment
+#### Environment
 
 - date (UTC): 2026-10-30T09:55:36Z
 - cpu: Intel(R) Xeon(R) Processor @ 2.10GHz x 1 logical cpu(s), avx2 (as reported by /proc/cpuinfo)
@@ -111,7 +115,7 @@ baseline holds within the noise of a shared VM. The optimized build is roughly 8
 - profile: dev (unoptimized, debug assertions on)
 - method: 1 untimed warm-up call, then n timed iterations; single thread; wall-clock
 
-### SVM startup and steady-state execution (executor level)
+#### SVM startup and steady-state execution (executor level)
 
 | benchmark                                      |    n |     min us |  median us |    mean us |     p95 us |     max us | items/s @med |
 |------------------------------------------------|------|------------|------------|------------|------------|------------|--------------|
@@ -120,7 +124,7 @@ baseline holds within the noise of a shared VM. The optimized build is roughly 8
 | fresh harness + fee mint + 2 token accounts + mint_to |   30 |  42142.982 |  44357.550 |  46950.663 |  65281.739 |  80416.288 |         22.5 |
 | TransferChecked with fee (steady state, 1 ix)  | 2000 |   1192.989 |   1343.169 |   1430.461 |   1992.998 |   7526.057 |        744.5 |
 
-### Scenario generation (pure CPU, no SVM)
+#### Scenario generation (pure CPU, no SVM)
 
 | benchmark                                      |    n |     min us |  median us |    mean us |     p95 us |     max us | items/s @med |
 |------------------------------------------------|------|------------|------------|------------|------------|------------|--------------|
@@ -128,14 +132,14 @@ baseline holds within the noise of a shared VM. The optimized build is roughly 8
 | generate_extended(1000 extension scenarios)    |   50 |    512.510 |    554.240 |    573.639 |    704.520 |    918.811 |    1804272.5 |
 | generate_guided(50 of ~300 candidates)         |   20 |  87517.327 |  97129.661 | 113945.716 | 155128.066 | 169416.433 |        514.8 |
 
-### Invariant evaluation (pure CPU)
+#### Invariant evaluation (pure CPU)
 
 | benchmark                                      |    n |     min us |  median us |    mean us |     p95 us |     max us | items/s @med |
 |------------------------------------------------|------|------------|------------|------------|------------|------------|--------------|
 | evaluate(trace of 5 steps) x 6 invariants      | 5000 |      1.805 |      1.884 |      2.482 |      2.853 |    952.771 |     530785.6 |
 | findings(scenario, trace, evaluations)         | 5000 |     53.885 |     55.354 |     63.221 |     89.956 |    833.007 |      18065.5 |
 
-### Scenario execution, replay, shrinking and campaigns (real SVM)
+#### Scenario execution, replay, shrinking and campaigns (real SVM)
 
 | benchmark                                      |    n |     min ms |  median ms |    mean ms |     p95 ms |     max ms | items/s @med |
 |------------------------------------------------|------|------------|------------|------------|------------|------------|--------------|
@@ -151,39 +155,50 @@ baseline holds within the noise of a shared VM. The optimized build is roughly 8
 | render_json(campaign report)                   |  200 |      1.028 |      1.234 |      1.367 |      2.039 |      3.531 |        810.6 |
 | end to end: generate 20 + run + render JSON    |    3 |   1217.842 |   1295.437 |   1302.352 |   1393.778 |   1393.778 |         15.4 |
 
-## Limitations
+### Limitations
 
-* One VM, one CPU, a handful of iterations for the slower rows (n is shown); no confidence
-  intervals are computed.
-* Campaigns are single-threaded. Scenario runs are independent, so parallelism is possible
-  future work; it has not been built or measured.
-* Link-time optimization and `codegen-units=1` were not tried; the default release profile was used.
+- The historical runs used one shared VM with one logical CPU and the default
+  release or dev build profile. Sample counts are shown with the timing rows.
+- Slow workloads had few samples. The medians describe this host and this
+  workload, with variability visible in the reported ranges.
 
 
 ## Local worker comparison
 
-T12 compared the dev CLI on macOS 27.3 arm64 with Rust 1.99.0. Each sample
-started a new process and ran 50 corrected-escrow generated scenarios with seed
-7. The first trial for each worker count was excluded. Timing includes scenario
-generation, execution, and artifact writes. Peak RSS is the maximum of the
-three measured child-process peaks.
+T12 used the dev-profile CLI on macOS 27.3 arm64 with Rust 1.99.0. Each trial
+started a fresh process to run 50 generated scenarios on the corrected escrow
+with seed 7 and the built-in suite disabled. The first trial for each worker
+count was excluded, leaving three timed samples per configuration.
+
+Wall time includes generation, execution, and artifact writes. The recorded
+measurement used per-child Python timing and `getrusage`. Throughput is 50
+scenarios divided by the median wall time. Peak RSS is the maximum of the three
+measured child-process peaks for each worker count.
 
 | Workers | Wall-time samples (s) | Median (s) | Scenarios per second | Peak RSS (bytes) |
 |---|---|---:|---:|---:|
 | 1 | 3.233, 3.238, 3.245 | 3.238 | 15.4 | 18,366,464 |
 | 4 | 0.912, 0.914, 0.911 | 0.912 | 54.8 | 36,847,616 |
 
-Build the dev CLI with `cargo build -p tokenscope-cli --locked`. For each
-sample, run the following command with a new output directory and set
-`<jobs>` to 1 or 4.
+Build the SBF fixtures and dev CLI with the [pinned tools](toolchain.md), using
+`cargo build -p tokenscope-cli --locked` for the binary. Set `jobs` to 1 or 4
+and create a fresh output directory for each measured process.
 
 ```sh
+jobs=4
+sample_dir=$(mktemp -d)
 target/debug/tokenscope run --target demo-escrow-corrected --no-suite \
-  --count 50 --seed 7 --jobs <jobs> --out <sample-dir>
+  --count 50 --seed 7 --jobs "$jobs" --out "$sample_dir"
 ```
 
-Measure wall time and peak RSS for each child process. All measured campaign
-artifacts matched byte for byte. The acceptance test checks equality with
-serial execution and guards against changes to campaign order and IDs. The
-parallel run emitted intermittent Mollusk debug lines to stderr in this sample.
-T13c corrected the CLI's default logging behavior after these measurements.
+The measured campaign JSON matched byte for byte. The recorded debug
+output on stderr predates the T13c CLI logging fix. Worker count remains an
+opt-in CLI setting with a default of one. Three samples per configuration on
+one host describe local throughput and peak memory for this workload.
+[T12 evidence](development-status.md#checkpoint-23--t12-bounded-local-parallel-campaigns) · [T13c logging evidence](development-status.md#checkpoint-26--t13c-parallel-cli-diagnostics)
+
+## Verification records
+
+The [CI workflow](../.github/workflows/ci.yml) records test and packaging gates.
+The [release handoff](release-candidate.md) records archive, dependency, and
+hosted candidate status.
