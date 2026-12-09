@@ -24,6 +24,12 @@ regression inputs found by fuzzing (`regression-*.json`).
   `scripts/fuzz.sh <target> [seconds]`. It builds with the same SanitizerCoverage flags
   `cargo fuzz` uses, **without AddressSanitizer** (nightly only), and runs libFuzzer.
 
+For `replay_scenario`, use the stable runner below. For nightly builds with
+the `engine` feature, select Dalek's serial backend with the Rust compiler flag
+`--cfg curve25519_dalek_backend="serial"`. RustSec identifies the nightly
+AVX-512 backend in the pinned Dalek 4.1.3 graph as affected.
+[Dependency review](../docs/dependency-review.md#dependency-audit)
+
 ## Is this coverage-guided?
 
 Yes for the parser, shrinker and invariant targets: libFuzzer reads SanitizerCoverage edge counters
