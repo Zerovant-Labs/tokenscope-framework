@@ -12,7 +12,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokenscope_model::{
-    Campaign, ExecutionProvenance, Finding, ModelError, OutcomeClass, SCHEMA_VERSION, Totals,
+    Campaign, ExecutionProvenance, Finding, ModelError, OutcomeClass, RunRecord, SCHEMA_VERSION,
+    StepStatus, Totals,
 };
 
 /// Version of the tool that produced a report.
@@ -34,6 +35,12 @@ pub struct RunSummary {
     /// Execution fingerprints carried by the trace, when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<ExecutionProvenance>,
+    /// Whether any invariant verdict applied. Absent when applicability was unrecorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_applicable_verdicts: Option<bool>,
+    /// Number of observed instruction rejections expected by the scenario, if a trace exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_rejections: Option<usize>,
 }
 
 /// The versioned JSON report (see `FORMAT.md`).
@@ -104,6 +111,8 @@ pub fn build_report(c: &Campaign) -> Report {
                 setup_error: r.setup_error.clone(),
                 finding_ids: r.findings.iter().map(|f| f.id.clone()).collect(),
                 provenance: r.trace.as_ref().and_then(|trace| trace.provenance.clone()),
+                has_applicable_verdicts: applicable_verdicts(r),
+                expected_rejections: expected_rejections(r),
             })
             .collect(),
         findings: c.findings().cloned().collect(),
@@ -158,7 +167,10 @@ pub fn render_junit(c: &Campaign) -> String {
         ));
         writeln!(xml, "    <testcase classname=\"{target}\" name=\"{name}\">").unwrap();
         match run.outcome {
-            OutcomeClass::Pass => {}
+            OutcomeClass::Pass => {
+                let detail = xml_text(&run_detail(run));
+                writeln!(xml, "      <system-out>{detail}</system-out>").unwrap();
+            }
             OutcomeClass::SetupError => {
                 let detail = xml_text(run.setup_error.as_deref().unwrap_or("setup failed"));
                 writeln!(xml, "      <error type=\"setup-error\">{detail}</error>").unwrap();
@@ -187,6 +199,44 @@ pub fn render_junit(c: &Campaign) -> String {
     }
     xml.push_str("  </testsuite>\n</testsuites>\n");
     xml
+}
+
+fn applicable_verdicts(run: &RunRecord) -> Option<bool> {
+    run.trace.as_ref()?.has_applicable_verdicts
+}
+
+fn expected_rejections(run: &RunRecord) -> Option<usize> {
+    Some(
+        run.trace
+            .as_ref()?
+            .steps
+            .iter()
+            .filter(|step| {
+                step.action.expects_rejection() && matches!(step.status, StepStatus::Failed { .. })
+            })
+            .count(),
+    )
+}
+
+fn run_detail(run: &RunRecord) -> String {
+    let mut detail = match (run.outcome, applicable_verdicts(run)) {
+        (OutcomeClass::SetupError, _) => {
+            return run
+                .setup_error
+                .clone()
+                .unwrap_or_else(|| "setup failed".into());
+        }
+        (OutcomeClass::InvariantViolation, _) => "invariant violation recorded",
+        (OutcomeClass::SuspectedVulnerability, _) => "see findings",
+        (_, Some(true)) => "applicable invariant checks held",
+        (_, Some(false)) => "no applicable invariant checks",
+        (_, None) => "invariant applicability unavailable",
+    }
+    .to_string();
+    if let Some(count) = expected_rejections(run).filter(|&count| count > 0) {
+        write!(detail, "; expected rejections: {count}").unwrap();
+    }
+    detail
 }
 
 fn outcome_label(o: OutcomeClass) -> &'static str {
@@ -262,16 +312,13 @@ pub fn render_text(c: &Campaign) -> String {
             }
         });
         s.push_str(&format!(
-            "  {:<22} {:<32} {}{}",
+            "  {:<22} {:<32} {}{}  ({})\n",
             outcome_label(r.outcome),
             r.scenario.name,
             r.scenario_id,
-            cu_str
+            cu_str,
+            run_detail(r)
         ));
-        if let Some(e) = &r.setup_error {
-            s.push_str(&format!("  ({e})"));
-        }
-        s.push('\n');
     }
     if t.findings > 0 {
         s.push_str("\nFindings:\n");
@@ -331,7 +378,7 @@ pub fn render_markdown(c: &Campaign) -> String {
     );
 
     for r in &c.runs {
-        let detail = r.setup_error.as_deref().unwrap_or("-");
+        let detail = run_detail(r);
         let cu_val = r.trace.as_ref().map_or("-".to_string(), |tr| {
             let cu: u64 = tr.steps.iter().map(|s| s.compute_units).sum();
             if cu > 0 {

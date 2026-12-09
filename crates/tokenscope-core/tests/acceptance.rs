@@ -225,6 +225,7 @@ impl tokenscope_core::TargetAdapter for MockVaultAdapter {
             raw_initial: None,
             observation_model: tokenscope_model::ObservationModel::Escrow,
             provenance: None,
+            has_applicable_verdicts: None,
         })
     }
 }
@@ -242,6 +243,55 @@ fn second_target_adapter_can_be_executed_and_generates_valid_campaign() {
     assert_eq!(c.runs.len(), 1);
     assert_eq!(c.totals().passed, 1);
     assert_eq!(c.totals().invariant_violations, 0);
+}
+
+#[test]
+fn campaign_report_distinguishes_unchecked_success_from_held_and_missing_evidence() {
+    use tokenscope_core::{InvariantRegistry, TargetAdapter};
+    use tokenscope_model::Campaign;
+    use tokenscope_report::{Report, render_json, render_junit, render_markdown, render_text};
+
+    let adapter = MockVaultAdapter;
+    let scenario = builtin_suite(VULN).remove(0);
+    let unchecked = Engine::with_invariants(InvariantRegistry::empty())
+        .run_scenario_with_adapter(&scenario, &adapter);
+    let held = Engine::new().run_scenario_with_adapter(&scenario, &adapter);
+    let mut archived = held.clone();
+    archived.trace = Some(adapter.run(&scenario).unwrap());
+    let campaign = Campaign::new(
+        adapter.target_id().into(),
+        0,
+        vec![unchecked, held, archived],
+    );
+    assert_eq!(campaign.totals().passed, 3);
+
+    let saved = Campaign::from_json(&campaign.to_json()).unwrap();
+    let report = Report::from_json(&render_json(&saved)).unwrap();
+    assert_eq!(report.schema_version, 1);
+    assert_eq!(report.runs[0].has_applicable_verdicts, Some(false));
+    assert_eq!(report.runs[1].has_applicable_verdicts, Some(true));
+    assert_eq!(report.runs[2].has_applicable_verdicts, None);
+    assert_eq!(report.totals.passed, 3);
+
+    for report in [
+        render_text(&saved),
+        render_markdown(&saved),
+        render_junit(&saved),
+    ] {
+        assert!(
+            report.contains("no applicable invariant checks"),
+            "{report}"
+        );
+        assert!(
+            report.contains("applicable invariant checks held"),
+            "{report}"
+        );
+        assert!(
+            report.contains("invariant applicability unavailable"),
+            "{report}"
+        );
+    }
+    assert!(render_junit(&saved).contains(r#"failures="0" errors="0" skipped="0""#));
 }
 
 #[test]
@@ -729,6 +779,13 @@ fn generic_non_escrow_sbf_target_enforces_applicability_and_custom_invariants() 
 
     let evals = engine.registry().evaluate(trace);
     assert!(tokenscope_core::has_applicable_verdicts(&evals));
+
+    let campaign =
+        tokenscope_model::Campaign::new(scenario.target.clone(), scenario.seed, vec![run]);
+    let report = tokenscope_report::build_report(&campaign);
+    assert_eq!(report.runs[0].has_applicable_verdicts, Some(true));
+    assert_eq!(report.runs[0].expected_rejections, Some(1));
+    assert!(tokenscope_report::render_text(&campaign).contains("expected rejections: 1"));
 
     let bad_slot = Scenario {
         actions: vec![Action::generic(42)],

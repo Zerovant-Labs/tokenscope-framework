@@ -227,14 +227,17 @@ impl Engine {
         };
         match adapter.run(scenario) {
             Err(e) => setup_error(e.to_string()),
-            Ok(trace) => {
+            Ok(mut trace) => {
                 let evaluations = self.registry.evaluate(&trace);
+                let outcome = classify(&trace, &evaluations);
+                let findings = self.registry.findings(scenario, &trace, &evaluations);
+                trace.has_applicable_verdicts = Some(has_applicable_verdicts(&evaluations));
                 RunRecord {
                     scenario: scenario.clone(),
                     scenario_id,
-                    outcome: classify(&trace, &evaluations),
+                    outcome,
                     setup_error: None,
-                    findings: self.registry.findings(scenario, &trace, &evaluations),
+                    findings,
                     trace: Some(trace),
                 }
             }

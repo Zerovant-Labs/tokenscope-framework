@@ -262,6 +262,10 @@ pub struct ExecutionTrace {
     /// Execution fingerprints supplied by the adapter, absent from older traces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<ExecutionProvenance>,
+    /// Whether the campaign engine recorded at least one held or violated invariant verdict.
+    /// Absent when the engine did not record applicability, including in older traces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_applicable_verdicts: Option<bool>,
 }
 
 impl ExecutionTrace {
@@ -282,6 +286,7 @@ impl ExecutionTrace {
             raw_initial: None,
             observation_model: ObservationModel::Escrow,
             provenance: None,
+            has_applicable_verdicts: None,
         }
     }
 
@@ -302,6 +307,7 @@ impl ExecutionTrace {
             raw_initial: Some(raw_initial),
             observation_model: ObservationModel::Generic,
             provenance: None,
+            has_applicable_verdicts: None,
         }
     }
 
