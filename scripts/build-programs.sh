@@ -3,6 +3,7 @@
 #   demo_escrow_vulnerable.so, demo_escrow_corrected.so (programs/demo-escrow, two feature flavors)
 #   demo_hook.so (programs/demo-hook, a Token-2022 transfer-hook fixture)
 #   demo_forwarder.so (programs/demo-forwarder, a Token-2022 CPI forwarder fixture)
+#   demo_share_ledger_faulty.so, demo_share_ledger_corrected.so (test-only share ledger)
 # Requires: cargo-build-sbf (anza-xyz/cargo-build-sbf 4.5.0) and the Solana platform-tools v1.58
 # extracted at $TOKENSCOPE_PLATFORM_TOOLS (default: ~/.cache/solana/v1.58/platform-tools).
 set -eu
@@ -44,3 +45,16 @@ tmp=$(mktemp -d)
 cp "$tmp/demo_forwarder.so" "$OUT/demo_forwarder.so"
 rm -rf "$tmp"
 echo "built $OUT/demo_forwarder.so"
+
+for flavor in faulty corrected; do
+  set --
+  [ "$flavor" != faulty ] || set -- --features faulty
+  tmp=$(mktemp -d)
+  (cd "$ROOT/programs/demo-share-ledger" && \
+    PATH="$PT/rust/bin:$PATH" RUSTC="$PT/rust/bin/rustc" \
+    cargo-build-sbf --no-rustup-override --skip-tools-install --tools-version v1.58 \
+      --sbf-out-dir "$tmp" "$@" -- --locked >&2)
+  cp "$tmp/demo_share_ledger.so" "$OUT/demo_share_ledger_$flavor.so"
+  rm -rf "$tmp"
+  echo "built $OUT/demo_share_ledger_$flavor.so"
+done

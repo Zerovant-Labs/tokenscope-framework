@@ -1,0 +1,30 @@
+[package]
+name = "demo-share-ledger"
+description = "Synthetic share accounting fixture for TokenScope SBF tests"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pinocchio = "=0.11.2"
+
+[features]
+faulty = []
+
+[lints.rust]
+unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
+
+[profile.release]
+overflow-checks = true
+opt-level = "s"
+lto = true
+panic = "abort"
+codegen-units = 1
