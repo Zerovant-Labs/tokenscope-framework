@@ -1,0 +1,67 @@
+{
+  "config": {
+    "target_id": "share-ledger-corrected",
+    "elf_path": "target/sbf-programs/demo_share_ledger_corrected.so",
+    "accounts": [
+      {
+        "label": "issued_shares",
+        "role": "protocol",
+        "kind": "program_owned",
+        "owner_label": "target",
+        "space": 8,
+        "u64_fields": [{ "name": "issued_shares", "offset": 0, "kind": "shares", "asset": "fixture_shares" }]
+      },
+      {
+        "label": "reported_shares",
+        "role": "protocol",
+        "kind": "program_owned",
+        "owner_label": "target",
+        "space": 8,
+        "u64_fields": [{ "name": "reported_shares", "offset": 0, "kind": "shares", "asset": "fixture_shares" }]
+      }
+    ]
+  },
+  "scenario": {
+    "schema_version": 1,
+    "name": "share-ledger-recording",
+    "seed": 29,
+    "target": "share-ledger-corrected",
+    "mint": { "decimals": 0, "transfer_fee": null },
+    "initial_balance": 0,
+    "extensions": [],
+    "actions": [
+      { "kind": "generic", "slot": 0 },
+      { "kind": "generic", "slot": 1 }
+    ]
+  },
+  "calls": [
+    {
+      "fn_name": "record_plain",
+      "data_hex": "0007",
+      "accounts": [
+        { "label": "issued_shares", "is_writable": true },
+        { "label": "reported_shares", "is_writable": true }
+      ]
+    },
+    {
+      "fn_name": "record_adjusted",
+      "data_hex": "0107",
+      "accounts": [
+        { "label": "issued_shares", "is_writable": true },
+        { "label": "reported_shares", "is_writable": true }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "id": "SHARE-REPORT-001",
+      "title": "Reported share delta equals issued share delta",
+      "severity": "error",
+      "step": "record_adjusted",
+      "must_succeed": true,
+      "left": { "account": "reported_shares", "kind": "shares", "measure": "delta" },
+      "right": { "account": "issued_shares", "kind": "shares", "measure": "delta" },
+      "op": "eq"
+    }
+  ]
+}
