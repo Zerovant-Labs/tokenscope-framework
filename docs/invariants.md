@@ -1,18 +1,30 @@
 # Invariants
 
-Each invariant is a pure function over one step of an `ExecutionTrace`
-(`crates/tokenscope-invariants`). A verdict is **held**, **violated** or **not applicable**
-(preconditions unmet; never evidence of a bug). Setup errors never reach this stage.
+The campaign engine evaluates registered invariants against an `ExecutionTrace`.
+The observation model determines which checks apply to the trace, and each
+step receives a **held**, **violated**, or **not applicable** verdict for each
+registered invariant. Setup errors stop before evaluation.
 
-Severity attached to findings is advisory and always carries a rationale; no finding is promoted
-to `suspected_vulnerability` automatically.
+The default registry has the six core checks below. The extended registry
+adds seven, for 13 total. A run can have a legacy `pass` outcome without an
+applicable verdict. `has_applicable_verdicts` is `true` when at least one
+check held or was violated, `false` when none applied, and can be absent in
+older saved traces. Reports record expected rejections separately. Finding
+severity is advisory and carries a rationale. [Persisted formats](../FORMAT.md#report-reportjson-schema_version-1)
+
+These registries are for campaigns on escrow or registered generic targets.
+Standalone `sbf-run` batches evaluate their declared checks. AutoScan reports
+fee comparisons for the layouts and paths it supports. [Execution modes](architecture.md#execution-modes)
+
+The per-check descriptions below use the escrow observation model unless
+otherwise indicated. [Generic observation requirements](#generic-campaign-observations)
 
 ## INV-ACCT-001: deposit credit equals amount received
 
 * **Precondition:** the step is a deposit, it succeeded, and the vault is a Token-2022 account read
   from real account data.
 * **Expected:** `delta(escrow_recorded) == delta(vault_amount)`.
-* **Legitimate exceptions:** none in P0 (the demo escrow charges no fee of its own).
+* The demo escrow charges no fee of its own.
 * **Detects:** crediting the nominal amount when a transfer fee reduces what arrives.
 * **Does not prove:** how the over-credit can be exploited.
 
@@ -29,9 +41,9 @@ to `suspected_vulnerability` automatically.
 * **Precondition:** the step failed.
 * **Expected:** every observed quantity equals its value before the step.
 * **Exceptions:** lamport fees and compute use are not observed.
-* **Note:** Mollusk does not persist failed instructions, so this holds structurally for the demo
-  escrow; the invariant exists to catch regressions and future multi-instruction targets, and is
-  unit-tested against synthetic partial-state traces.
+* Mollusk rollback preserves the observed state in the demo. Synthetic
+  partial-state traces exercise violation detection. Multi-instruction execution can
+  also produce a single step, whose observations span the transaction.
 
 ## INV-CONS-001: deposit conserves tokens under transfer-fee semantics
 
@@ -67,7 +79,10 @@ to `suspected_vulnerability` automatically.
 
 ## Extended invariants (`--extended`)
 
-Enabling `--extended` on `inspect`, `run`, `replay`, or `minimize` (or `Engine::with_extended_invariants()` in Rust) evaluates seven additional invariants alongside the six core checks (13 total):
+`inspect --extended` lists the extended catalog. Select the same catalog at
+execution with `--extended` on `run`, `replay`, `minimize`, `tui`, `corpus add`,
+or `corpus replay`, or use `Engine::with_extended_invariants()` in Rust.
+Use the original catalog when replaying a scenario or minimizing a finding.
 
 ### INV-ZERO-001: non-zero operation does not truncate to zero value
 
@@ -95,7 +110,10 @@ Enabling `--extended` on `inspect`, `run`, `replay`, or `minimize` (or `Engine::
 
 ### INV-FREEZE-001: frozen account cannot transfer or receive tokens
 
-* **Precondition:** `depositor_source` is frozen (`Deposit`/`DelegateTransfer`) or `vault` is frozen (`Deposit`/`Withdraw`/`PermanentDelegateDrain`).
+* **Precondition:** a non-zero `Deposit` uses a frozen source or vault, a non-zero
+  `DelegateTransfer` uses a frozen source, or a non-zero `PermanentDelegateDrain`
+  uses a frozen vault. `Withdraw` qualifies when the vault is frozen and either
+  the recorded balance is positive or the vault decreases.
 * **Expected:** the step fails atomically (`before == after`).
 * **Exceptions:** withdrawals to a separate thawed `withdraw_destination` succeed when only `depositor_source` is frozen and `vault` is thawed.
 
@@ -108,7 +126,41 @@ Enabling `--extended` on `inspect`, `run`, `replay`, or `minimize` (or `Engine::
 ### INV-HOOK-001: TransferHook mint invokes hook on transfer and reverts on failure
 
 * **Precondition:** `hook_invocations` is `Some(_)` on both `before` and `after` (a `TransferHook` mint).
-* **Expected:** successful non-zero token transfers increment `hook_invocations`; failed or non-transfer instructions leave `hook_invocations` unchanged.
+* **Expected:** successful non-zero token transfers increment `hook_invocations`.
+  Failed steps must leave it unchanged. A successful non-transfer with an
+  unchanged counter is inapplicable. Changing the counter on that path is a violation.
+
+## Generic campaign observations
+
+Registered targets supply raw account snapshots and any configured value
+flows. The registry uses the generic predicates below. A check remains
+inapplicable on steps that lack its required observations or preconditions.
+
+| Check | Evidence evaluated on a generic step |
+| --- | --- |
+| `INV-ACCT-001` | On success, compares positive liability changes with changes in a matching asset's `vault` balance. |
+| `INV-SOLV-001` | On success, compares liability and `vault` balance pairs for the same asset. |
+| `INV-ATOM-001` | On failure, compares raw snapshots. When a step observation exists, it also checks that value flows, state, and privileges show no changes or privilege violations. |
+| `INV-AUTH-001` | Requires failure for an action marked `expects_rejection`. Checks equality of the recorded raw snapshots and any observed attacker credit. |
+| `INV-ZERO-001` (extended) | On success with a positive input amount, requires a non-zero change in at least one observed `balance`, `liability`, or `shares` flow. |
+| `INV-DILUT-001` (extended) | On success, compares a same-asset `vault` balance with a liability or shares flow that had a positive prior value. The current claim and both vault amounts must be nonnegative. |
+
+The remaining seven checks in the extended catalog use escrow observations. Target-specific
+properties can be registered separately, as the synthetic share-ledger
+acceptance test does for `INV-SHARE-REPORT-001`.
+[Generic target guide](guides/generic-targets.md) · [Fixture contract](roadmap.md#non-escrow-fixture-contract)
+
+## Optional privilege invariant
+
+Register `privilege_invariant()` on an `InvariantRegistry` to add
+`INV-PRIV-001`. It is outside both default catalogs and applies to steps with
+observations on generic traces. An observed `privilege_violations` entry
+violates the check. Unless the action expects rejection, a successful step
+also violates the check when it records an authority change by an actor with
+role `attacker` on an account whose label differs from `attacker`.
+`INV-AUTH-001` enforces the expected-rejection declaration.
+This evidence comes from the local instruction and CPI model.
+[Runtime trust boundaries](architecture.md#trust-boundaries)
 
 ## Invariant classification levels
 
@@ -121,7 +173,9 @@ Invariants are tiered by scope via `InvariantLevel`:
 
 ## Adding an invariant
 
-State id, `InvariantLevel`, preconditions, expected behavior and exceptions in `InvariantDef`; implement a
-`fn(&StepRecord) -> Verdict` (or the `Invariant` trait) and register it in `InvariantRegistry` (using
-`with_extended_invariants()` / `extended_catalog()` or `catalog()`, plus `severity_for` if non-default
-severity is needed); add held/violated/not-applicable unit tests with synthetic traces; document it here.
+Define a stable ID, `InvariantLevel`, preconditions, expected behavior, and
+exceptions in `InvariantDef`. Implement `Invariant` or wrap a step predicate
+in `FnInvariant`. Register it with `InvariantRegistry::register`, then supply
+the registry through `Engine::with_invariants`. Cover held, violated, and
+inapplicable steps with synthetic traces. Keep custom checks outside the
+default catalogs unless changing the shared contract is intentional.

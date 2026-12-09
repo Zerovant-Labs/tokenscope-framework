@@ -1,27 +1,32 @@
 # Supported Token-2022 behavior
 
-"Supported" means exercised by an executable test against the real Token-2022 program: the
-mainnet-snapshot ELF bundled by `mollusk-svm-programs-token-2022` 0.16.2 (sha256 `b2a7ce1e...612da4`;
-`tokenscope doctor` prints the full hash). Expected values in tests were **observed** on that
-runtime, then compared with the Solana documentation; where they differ the runtime is asserted
-and the difference is listed here. Error codes are Token-2022 `TokenError` values unless noted.
+This reference covers behavior exercised by checked-in tests against the
+Token-2022 ELF bundled by `mollusk-svm-programs-token-2022` 0.16.2
+(SHA-256 `b2a7ce1e...612da4`). `tokenscope doctor` prints the full hash.
+The tests assert behavior observed on that pinned runtime. Error codes are
+Token-2022 `TokenError` values unless noted.
 
-| Extension | Status | Where it is tested |
+Executor tests exercise the token program directly or through local fixtures.
+Adapter and core tests exercise specific escrow and campaign paths. Campaign
+checks require applicable observations, while AutoScan only compares fees on
+the layouts and reachable paths it supports. [Invariant catalog](invariants.md) · [Execution modes](architecture.md#execution-modes)
+
+| Extension | Behavior exercised | Where it is tested |
 |---|---|---|
-| TransferFeeConfig | supported (operations & epoch delay) | `executor/tests/transfer_fee.rs`, `adapter/tests/escrow.rs`, `core/tests/acceptance.rs` |
-| Freeze / thaw of token accounts | supported (limited) | `executor/tests/transfer_fee.rs`, `adapter/tests/escrow.rs` |
-| DefaultAccountState | supported (limited) | `executor/tests/ext_default_state.rs`, `adapter/tests/extensions.rs` |
-| Pausable | supported (limited) | `executor/tests/ext_pausable.rs`, `adapter/tests/extensions.rs` |
-| TransferHook | supported (limited, fixture hook) | `executor/tests/ext_transfer_hook.rs`, `adapter/tests/extensions.rs` |
-| CPI Guard | supported (direct & CPI forwarder) | `executor/tests/ext_cpi_guard.rs`, `executor/tests/ext_cpi_forwarder.rs`, `adapter/tests/extensions.rs` |
-| Delegates (approve / revoke) | supported | `executor/tests/ext_delegates.rs`, `adapter/tests/extensions.rs` |
-| PermanentDelegate | supported | `executor/tests/ext_delegates.rs`, `adapter/tests/extensions.rs`, `core/tests/extension_suite.rs` |
-| Multisig authorities | supported | `executor/tests/ext_multisig.rs` |
-| MemoTransfer (required transfer memos) | supported | `executor/tests/ext_memo_transfer.rs` |
-| Pointer extensions (Metadata, Group, Member) | supported | `executor/tests/ext_pointers.rs` |
-| Extension compatibility / init order | supported (limited) | `executor/tests/ext_compat.rs` |
+| TransferFeeConfig | Fee arithmetic, authority, withholding and epoch delay | [Executor](../crates/tokenscope-executor/tests/transfer_fee.rs), [escrow](../crates/tokenscope-adapter/tests/escrow.rs), [campaign](../crates/tokenscope-core/tests/acceptance.rs) |
+| Freeze and thaw | Account state and transfer rejection | [Executor](../crates/tokenscope-executor/tests/transfer_fee.rs), [escrow](../crates/tokenscope-adapter/tests/escrow.rs) |
+| DefaultAccountState | Frozen defaults, update, thaw and escrow vault setup | [Executor](../crates/tokenscope-executor/tests/ext_default_state.rs), [adapter](../crates/tokenscope-adapter/tests/extensions.rs) |
+| Pausable | Transfer, mint and burn policy | [Executor](../crates/tokenscope-executor/tests/ext_pausable.rs), [adapter](../crates/tokenscope-adapter/tests/extensions.rs) |
+| TransferHook | Fixture invocation, rollback and validation-account resolution | [Executor](../crates/tokenscope-executor/tests/ext_transfer_hook.rs), [adapter](../crates/tokenscope-adapter/tests/extensions.rs) |
+| CPI Guard | Direct, escrow CPI and fixture forwarder paths | [Executor](../crates/tokenscope-executor/tests/ext_cpi_guard.rs), [forwarder](../crates/tokenscope-executor/tests/ext_cpi_forwarder.rs), [adapter](../crates/tokenscope-adapter/tests/extensions.rs) |
+| Delegates | Approval, allowance, spending and revocation | [Executor](../crates/tokenscope-executor/tests/ext_delegates.rs), [adapter](../crates/tokenscope-adapter/tests/extensions.rs) |
+| PermanentDelegate | Transfers, burns and escrow custody assumptions | [Executor](../crates/tokenscope-executor/tests/ext_delegates.rs), [adapter](../crates/tokenscope-adapter/tests/extensions.rs), [campaign](../crates/tokenscope-core/tests/extension_suite.rs) |
+| Multisig authorities | Thresholds, initialization and transfer-fee governance | [Executor](../crates/tokenscope-executor/tests/ext_multisig.rs) |
+| MemoTransfer | Ordering, rejection, rollback and memo program versions | [Executor](../crates/tokenscope-executor/tests/ext_memo_transfer.rs), [composition](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| Metadata, Group and Member pointers | Initialization, updates, authority rotation and coexistence | [Executor](../crates/tokenscope-executor/tests/ext_pointers.rs) |
+| Extension compatibility | Selected combinations, account sizing and initialization order | [Executor](../crates/tokenscope-executor/tests/ext_compat.rs) |
 
-Everything else is **not supported**: no claim is made (see the end).
+See the individual sections for tested interactions and [coverage limits](#not-supported-no-claim-is-made).
 
 ## TransferFeeConfig
 
@@ -82,7 +87,8 @@ nothing; it succeeds after the thaw.
 Tested with a fixture hook (`programs/demo-hook`) that implements the `spl-transfer-hook-interface`
 `Execute` layout with a counter, a reject flag and a `transferring`-flag check. Its validation
 account (`ExtraAccountMetaList`) is initialized in the documented TLV layout with one writable counter.
-The docs state that a hook is not optional at the account level; observed on the runtime:
+The fixture tests cover successful account resolution and atomic rejection
+when required accounts are missing.
 
 * A transfer carrying the hook program, the validation PDA and the extra account invokes the hook
   (counter and last amount updated); repeated transfers accumulate.
@@ -146,9 +152,8 @@ The docs state that a hook is not optional at the account level; observed on the
   * Client instruction builder (`initialize_multisig2`) rejects $m=0$ and $m > n$ client-side.
   * Direct on-chain instructions: the runtime rejects $m=0$ (`InvalidNumberOfRequiredSigners`, 8) and
     $n=0$ or $n=12$ (`InvalidNumberOfProvidedSigners`, 7).
-  * **Critical finding:** the runtime on-chain accepts $m > n$ (e.g. $m=3, n=2$), creating an
-    unspendable multisig that permanently locks all tokens controlled by it, because the required
-    signer threshold cannot be met by the member keys.
+  * The pinned runtime accepted an initialization with $m > n$ in the test.
+    The resulting threshold cannot be met by the configured members.
 * **Extension governance:** a $2$-of-$3$ multisig rotated via `SetAuthority` governs both
   `TransferFeeConfig` (`SetTransferFee`) and `WithheldWithdraw` (`WithdrawWithheldTokensFromMint`);
   insufficient ($1$-of-$3$) and duplicate signers fail while $2$ distinct signers succeed.
@@ -159,12 +164,12 @@ The docs state that a hook is not optional at the account level; observed on the
   with custom error `0x24` (36 decimal), logged "No memo in previous instruction required for recipient to receive a transfer".
 * Real multi-instruction atomic transactions executed via `Harness::execute_transaction_logged`:
   `[memo_ix, transfer_ix]` succeeds.
-* **Finding:** an empty memo (`""` or 0 bytes) completely satisfies the memo requirement.
-* **Instruction ordering & stack height are strict:** placing the memo after the transfer or separating
-  it by another instruction fails with `0x24` (`NoMemo`, 36). Observed on the runtime: `MemoTransfer`
-  checks sibling instructions at the *same* call-stack height (`sol_get_processed_sibling_instruction`),
-  so a top-level memo (height 1) does not satisfy a CPI transfer (height 2) into a memo-required account
-  unless the calling program invokes SPL Memo via CPI.
+* An empty memo satisfies the requirement on the tested top-level transfer.
+* A memo after the transfer or separated by another instruction fails with
+  `NoMemo` (36). In the composition test, a preceding top-level memo satisfies
+  a direct transfer. The same arrangement with a forwarded CPI transfer
+  returns `NoMemo` and rolls back. A memo CPI at the transfer's stack height
+  remains outside this test's coverage.
 * **Atomic transaction rollback:** when a multi-instruction transaction fails on a later instruction,
   earlier state changes (such as the successful transfer or account reallocation) roll back completely.
 * Disabling `MemoTransfer` restores plain transfers without memos; SPL Memo v1 and v2 are both verified
@@ -213,10 +218,8 @@ The docs state that a hook is not optional at the account level; observed on the
   (`demo-forwarder`).
 * `ScaledUiAmount` + `InterestBearingConfig` is rejected by the runtime (`InvalidExtensionCombination`, 51);
   the failed `InitializeMint2` leaves the mint uninitialized. Each alone is accepted.
-* **Docs discrepancy:** the Solana docs use `NonTransferable` + `TransferFeeConfig` as an example of
-  incompatible extensions. The interface crate's check (`extension/mod.rs`) only rejects confidential-transfer
-  combinations and ScaledUiAmount+InterestBearing, and the runtime **accepts** this pair at creation;
-  transfers are still blocked (`NonTransferable`, 37). Tests assert the runtime behavior.
+* The pinned runtime accepts mint creation with `NonTransferable` and
+  `TransferFeeConfig`. Transfers on that mint fail with `NonTransferable` (37).
 * Initialization order: initializing the mint before an extension whose space was reserved fails
   (`InvalidAccountData`); the correct order succeeds. Re-running an extension initializer before
   `InitializeMint` is accepted (observed). An undersized mint account cannot hold an extension
@@ -240,5 +243,6 @@ close semantics beyond what is listed, and any extension interaction not named a
 
 ## Version caveat
 
-Behavior is that of the bundled ELF. Mainnet or other builds may differ; re-run the suites on any
-other build before drawing conclusions.
+These results apply to the bundled ELF under the pinned harness. Re-run the
+relevant tests against another build before using these observations for it.
+[Toolchain and runtime verification](toolchain.md)
