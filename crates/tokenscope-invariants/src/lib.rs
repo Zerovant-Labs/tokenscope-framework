@@ -7,11 +7,11 @@
 //! A verdict of [`Verdict::NotApplicable`] means the preconditions were not met, which is never
 //! evidence of a bug. Setup problems never reach this crate: the adapter reports them separately.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use tokenscope_model::{
-    Action, ExecutionTrace, Finding, ObservationModel, OutcomeClass, Reproduction, SCHEMA_VERSION,
-    Scenario, Severity, StateDelta, StepObservation, StepRecord, StepStatus,
+    Action, ExecutionTrace, Finding, ModelError, ObservationModel, OutcomeClass, Reproduction,
+    SCHEMA_VERSION, Scenario, Severity, StateDelta, StepObservation, StepRecord, StepStatus,
 };
 
 /// Documentation of one invariant.
@@ -1010,6 +1010,20 @@ fn dilut_001_generic(step: &StepRecord) -> Verdict {
 pub trait Invariant: Send + Sync {
     /// Invariant definition metadata.
     fn def(&self) -> InvariantDef;
+    /// Immutable definition version qualified by the issuing catalog and revision.
+    /// Legacy or custom implementations with no binding leave the version unknown.
+    fn definition_version(&self, _model: ObservationModel) -> Option<&'static str> {
+        None
+    }
+    /// Producer-supported exclusion reason for an actual inapplicable verdict.
+    /// Implementations can leave the reason unknown when they lack diagnostic evidence.
+    fn inapplicability_reason(
+        &self,
+        _trace: &ExecutionTrace,
+        _step: &StepRecord,
+    ) -> Option<&'static str> {
+        None
+    }
     /// Evaluate the invariant against a single step.
     fn evaluate(&self, step: &StepRecord) -> Verdict;
     /// Whether this invariant is applicable to `trace`.
@@ -1078,6 +1092,13 @@ impl Invariant for BuiltinInvariant {
         self.def
     }
 
+    fn definition_version(&self, model: ObservationModel) -> Option<&'static str> {
+        Some(match model {
+            ObservationModel::Escrow => "tokenscope-framework/escrow/v1",
+            ObservationModel::Generic => "tokenscope-framework/generic/v1",
+        })
+    }
+
     fn evaluate(&self, step: &StepRecord) -> Verdict {
         (self.escrow_check)(step)
     }
@@ -1099,6 +1120,84 @@ impl Invariant for BuiltinInvariant {
                 (self.generic_check)(step)
             }
         }
+    }
+}
+
+/// One campaign registry requirement at explicit zero-based trace positions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequiredProperty {
+    /// Exact invariant ID in the campaign registry namespace.
+    pub property_id: String,
+    /// Required definition version qualified by the issuing catalog and revision.
+    pub definition_version: String,
+    /// Required positions in each matching run's `trace.steps`.
+    pub step_positions: Vec<usize>,
+    /// Whether an inapplicable verdict with a supported reason accounts for the position.
+    pub allow_inapplicable: bool,
+}
+
+/// An explicit versioned declaration for runs matching a target and observation model.
+#[derive(Debug, Clone)]
+pub struct PropertyRequirements {
+    profile_id: String,
+    profile_version: String,
+    target: String,
+    model: ObservationModel,
+    properties: Vec<RequiredProperty>,
+}
+
+impl PropertyRequirements {
+    /// Declare required properties for each run matching the target and observation model.
+    /// Empty declarations and duplicate identity/position pairs are rejected.
+    pub fn new(
+        profile_id: impl Into<String>,
+        profile_version: impl Into<String>,
+        target: impl Into<String>,
+        model: ObservationModel,
+        properties: Vec<RequiredProperty>,
+    ) -> Result<Self, ModelError> {
+        let profile_id = profile_id.into();
+        let profile_version = profile_version.into();
+        let target = target.into();
+        if [&profile_id, &profile_version, &target]
+            .iter()
+            .any(|field| field.trim().is_empty())
+            || properties.is_empty()
+        {
+            return Err(ModelError::Malformed(
+                "property requirements need a profile, version, target and properties".into(),
+            ));
+        }
+        let mut identities = BTreeSet::new();
+        for property in &properties {
+            if property.property_id.trim().is_empty()
+                || property.definition_version.trim().is_empty()
+                || property.step_positions.is_empty()
+            {
+                return Err(ModelError::Malformed(
+                    "a required property needs an ID, definition version and positions".into(),
+                ));
+            }
+            if !identities.insert((&property.property_id, &property.definition_version))
+                || property
+                    .step_positions
+                    .iter()
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    != property.step_positions.len()
+            {
+                return Err(ModelError::Malformed(
+                    "duplicate required property or position".into(),
+                ));
+            }
+        }
+        Ok(Self {
+            profile_id,
+            profile_version,
+            target,
+            model,
+            properties,
+        })
     }
 }
 
@@ -1252,6 +1351,91 @@ impl InvariantRegistry {
             }
         }
         out
+    }
+
+    /// Evaluate once and persist required evidence for a matching declaration, when supplied.
+    pub fn evaluate_with_requirements(
+        &self,
+        trace: &mut ExecutionTrace,
+        requirements: Option<&PropertyRequirements>,
+    ) -> Vec<Evaluation> {
+        trace.required_property_evidence = None;
+        let evaluations = self.evaluate(trace);
+        let Some(requirements) =
+            requirements.filter(|r| r.target == trace.target && r.model == trace.observation_model)
+        else {
+            return evaluations;
+        };
+        let mut evidence = trace.new_required_property_evidence(
+            &requirements.profile_id,
+            &requirements.profile_version,
+        );
+        for requirement in &requirements.properties {
+            let record = evidence.require(
+                &requirement.property_id,
+                &requirement.definition_version,
+                &requirement.step_positions,
+                requirement.allow_inapplicable,
+            );
+            let definition = self.resolve_requirement(requirement, trace.observation_model);
+            if let Ok((_, invariant)) = definition {
+                let def = invariant.def();
+                record.expected = Some(def.expected.into());
+                record.preconditions = def
+                    .preconditions
+                    .iter()
+                    .map(|value| (*value).into())
+                    .collect();
+            }
+            for position in &mut record.positions {
+                let Some(step) = trace.steps.get(position.step_index) else {
+                    continue;
+                };
+                match definition {
+                    Ok((index, invariant)) => {
+                        let evaluation = &evaluations[position.step_index * self.len() + index];
+                        match &evaluation.verdict {
+                            Verdict::Held => position.record_held(),
+                            Verdict::Violated { observed } => position.record_violation(observed),
+                            Verdict::NotApplicable => position
+                                .record_inapplicable(invariant.inapplicability_reason(trace, step)),
+                        }
+                    }
+                    Err(Some(reason)) => position.record_unknown(reason),
+                    Err(None) => {}
+                }
+            }
+        }
+        trace.required_property_evidence = Some(evidence);
+        evaluations
+    }
+
+    fn resolve_requirement(
+        &self,
+        requirement: &RequiredProperty,
+        model: ObservationModel,
+    ) -> Result<(usize, &dyn Invariant), Option<&'static str>> {
+        let mut candidates = self
+            .invariants
+            .iter()
+            .enumerate()
+            .filter_map(|(index, invariant)| {
+                if invariant.def().id != requirement.property_id {
+                    return None;
+                }
+                match invariant.definition_version(model) {
+                    Some(version) if version == requirement.definition_version => {
+                        Some(Ok((index, invariant.as_ref())))
+                    }
+                    None => Some(Err(Some("definition_version_unknown"))),
+                    Some(_) => None,
+                }
+            });
+        match (candidates.next(), candidates.next()) {
+            (Some(_), Some(_)) => Err(Some("definition_ambiguous")),
+            (Some(candidate), None) => candidate,
+            (None, _) => Err(None),
+        }
     }
 
     /// Build findings from evaluations using this registry's registered invariant definitions.

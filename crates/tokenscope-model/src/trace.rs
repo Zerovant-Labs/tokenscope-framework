@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{Action, RawSnapshot, SCHEMA_VERSION};
 
@@ -238,6 +239,229 @@ pub struct ExecutionProvenance {
     pub runtime_dependency_lock_sha256: String,
 }
 
+/// PROPERTY-1 v1 evidence for a declared requirement set, scoped to the enclosing trace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequiredPropertyEvidence {
+    /// PROPERTY-1 producer namespace for these records.
+    pub producer_namespace: CampaignPropertyNamespace,
+    /// Versioned requirement declaration.
+    pub profile_id: String,
+    /// Immutable revision of the declaration.
+    pub profile_version: String,
+    /// SHA-256 of the enclosing trace's observation payload.
+    pub observation_sha256: String,
+    /// Required campaign registry properties.
+    pub properties: Vec<RequiredPropertyRecord>,
+}
+
+/// Namespace of the required properties recorded by the campaign engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CampaignPropertyNamespace {
+    /// Properties defined by an invariant registry.
+    CampaignRegistry,
+}
+
+impl RequiredPropertyEvidence {
+    /// Whether all required positions have a verdict or an authorized, evidenced exclusion.
+    pub fn is_complete(&self) -> bool {
+        !self.properties.is_empty()
+            && self
+                .properties
+                .iter()
+                .all(RequiredPropertyRecord::is_complete)
+    }
+
+    /// Whether the required properties held. None indicates unresolved or zero applicable evidence.
+    pub fn is_satisfied(&self) -> Option<bool> {
+        if self
+            .properties
+            .iter()
+            .any(|property| property.is_satisfied() == Some(false))
+        {
+            return Some(false);
+        }
+        (self.is_complete() && self.applicable_positions() > 0).then_some(true)
+    }
+
+    /// Number of required positions with an applicable verdict.
+    pub fn applicable_positions(&self) -> usize {
+        self.properties
+            .iter()
+            .map(RequiredPropertyRecord::applicable_positions)
+            .sum()
+    }
+
+    /// Add a required property, with an initially missing record for each declared position.
+    pub fn require(
+        &mut self,
+        property_id: &str,
+        definition_version: &str,
+        step_positions: &[usize],
+        allow_inapplicable: bool,
+    ) -> &mut RequiredPropertyRecord {
+        self.properties.push(RequiredPropertyRecord {
+            property_id: property_id.into(),
+            definition_version: definition_version.into(),
+            preconditions: Vec::new(),
+            expected: None,
+            allow_inapplicable,
+            positions: step_positions
+                .iter()
+                .map(|&step_index| RequiredPropertyPosition {
+                    step_index,
+                    outcome: RequiredPropertyOutcome::Missing,
+                })
+                .collect(),
+        });
+        self.properties
+            .last_mut()
+            .expect("just appended a property")
+    }
+}
+
+/// A requirement for one versioned property in the campaign registry namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequiredPropertyRecord {
+    /// Exact campaign registry ID.
+    pub property_id: String,
+    /// Definition version required by the declaration.
+    pub definition_version: String,
+    /// Preconditions from the uniquely resolved definition.
+    pub preconditions: Vec<String>,
+    /// Expected behavior, when the definition resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
+    /// Whether the declaration allows exclusions with an evidenced reason.
+    pub allow_inapplicable: bool,
+    /// Evidence indexed by position in the enclosing trace's steps.
+    pub positions: Vec<RequiredPropertyPosition>,
+}
+
+impl RequiredPropertyRecord {
+    /// Whether this property's required positions are accounted for.
+    pub fn is_complete(&self) -> bool {
+        self.expected.is_some()
+            && !self.positions.is_empty()
+            && self
+                .positions
+                .iter()
+                .all(|position| match &position.outcome {
+                    RequiredPropertyOutcome::Held | RequiredPropertyOutcome::Violated { .. } => {
+                        true
+                    }
+                    RequiredPropertyOutcome::Inapplicable { reason } => {
+                        self.allow_inapplicable
+                            && reason
+                                .as_ref()
+                                .is_some_and(|reason| !reason.trim().is_empty())
+                    }
+                    RequiredPropertyOutcome::Missing | RequiredPropertyOutcome::Unknown { .. } => {
+                        false
+                    }
+                })
+    }
+
+    /// Whether this property's expectation held. None indicates unresolved or zero applicable evidence.
+    pub fn is_satisfied(&self) -> Option<bool> {
+        if self.expected.is_some()
+            && self.positions.iter().any(|position| {
+                matches!(position.outcome, RequiredPropertyOutcome::Violated { .. })
+            })
+        {
+            return Some(false);
+        }
+        (self.is_complete() && self.applicable_positions() > 0).then_some(true)
+    }
+
+    /// Number of this property's required positions with held or violated verdicts.
+    pub fn applicable_positions(&self) -> usize {
+        self.positions
+            .iter()
+            .filter(|position| {
+                matches!(
+                    position.outcome,
+                    RequiredPropertyOutcome::Held | RequiredPropertyOutcome::Violated { .. }
+                )
+            })
+            .count()
+    }
+}
+
+/// Evidence for one required zero-based position in `trace.steps`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequiredPropertyPosition {
+    /// Position in the vector, independent of the step's self-reported index.
+    pub step_index: usize,
+    /// Outcome for the required property definition.
+    pub outcome: RequiredPropertyOutcome,
+}
+
+impl RequiredPropertyPosition {
+    /// PROPERTY-1 wire name of the recorded outcome.
+    pub fn status(&self) -> &'static str {
+        match self.outcome {
+            RequiredPropertyOutcome::Held => "held",
+            RequiredPropertyOutcome::Violated { .. } => "violated",
+            RequiredPropertyOutcome::Inapplicable { .. } => "inapplicable",
+            RequiredPropertyOutcome::Missing => "missing",
+            RequiredPropertyOutcome::Unknown { .. } => "unknown",
+        }
+    }
+
+    /// Record an affirmative held verdict.
+    pub fn record_held(&mut self) {
+        self.outcome = RequiredPropertyOutcome::Held;
+    }
+
+    /// Record a violation and its observation.
+    pub fn record_violation(&mut self, observed: &str) {
+        self.outcome = RequiredPropertyOutcome::Violated {
+            observed: observed.into(),
+        };
+    }
+
+    /// Record inapplicability. An absent reason cannot justify exclusion.
+    pub fn record_inapplicable(&mut self, reason: Option<&str>) {
+        self.outcome = RequiredPropertyOutcome::Inapplicable {
+            reason: reason.map(str::to_owned),
+        };
+    }
+
+    /// Record an evaluation that could not be tied to the required definition.
+    pub fn record_unknown(&mut self, reason: &str) {
+        self.outcome = RequiredPropertyOutcome::Unknown {
+            reason: reason.into(),
+        };
+    }
+}
+
+/// Outcome and diagnostic for a required position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum RequiredPropertyOutcome {
+    /// A supported applicable verdict held.
+    Held,
+    /// A supported applicable verdict failed.
+    Violated {
+        /// Diagnostic recorded by the evaluator.
+        observed: String,
+    },
+    /// The evaluator returned an inapplicable verdict.
+    Inapplicable {
+        /// Producer-supported reason, when available.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// An expected observation or evaluation is absent.
+    Missing,
+    /// The required verdict could not be established.
+    Unknown {
+        /// Why the required verdict could not be established.
+        reason: String,
+    },
+}
+
 /// Complete observation of one scenario run (setup succeeded).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionTrace {
@@ -266,6 +490,9 @@ pub struct ExecutionTrace {
     /// Absent when the engine did not record applicability, including in older traces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_applicable_verdicts: Option<bool>,
+    /// Required-property evidence. Absent when no scoped declaration was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_property_evidence: Option<RequiredPropertyEvidence>,
 }
 
 impl ExecutionTrace {
@@ -287,6 +514,7 @@ impl ExecutionTrace {
             observation_model: ObservationModel::Escrow,
             provenance: None,
             has_applicable_verdicts: None,
+            required_property_evidence: None,
         }
     }
 
@@ -308,6 +536,39 @@ impl ExecutionTrace {
             observation_model: ObservationModel::Generic,
             provenance: None,
             has_applicable_verdicts: None,
+            required_property_evidence: None,
+        }
+    }
+
+    /// Digest of the saved observations, independent of the attached property results.
+    pub fn observation_sha256(&self) -> String {
+        let payload = serde_json::to_vec(&(
+            self.schema_version,
+            &self.target,
+            &self.scenario_id,
+            self.observation_model,
+            &self.initial,
+            &self.accounts,
+            &self.steps,
+            &self.raw_initial,
+            &self.provenance,
+        ))
+        .expect("trace observations are serializable");
+        format!("{:x}", Sha256::digest(payload))
+    }
+
+    /// Start an evidence record for a versioned, scoped declaration against this trace.
+    pub fn new_required_property_evidence(
+        &self,
+        profile_id: &str,
+        profile_version: &str,
+    ) -> RequiredPropertyEvidence {
+        RequiredPropertyEvidence {
+            producer_namespace: CampaignPropertyNamespace::CampaignRegistry,
+            profile_id: profile_id.into(),
+            profile_version: profile_version.into(),
+            observation_sha256: self.observation_sha256(),
+            properties: Vec::new(),
         }
     }
 

@@ -1,8 +1,9 @@
 //! P0 acceptance tests: the same valid scenarios expose the vulnerable escrow's accounting bug
 //! and pass against the corrected escrow, using real SVM execution and real Token-2022 state.
 
-use tokenscope_core::Engine;
-use tokenscope_model::{Action, OutcomeClass, Scenario};
+use tokenscope_core::{Engine, PropertyRequirements, RequiredProperty};
+use tokenscope_invariants::{ACCT_001, Invariant, InvariantDef, InvariantRegistry, Verdict};
+use tokenscope_model::{Action, ObservationModel, OutcomeClass, Scenario};
 use tokenscope_scenarios::{builtin_suite, generate};
 
 const VULN: &str = "demo-escrow-vulnerable";
@@ -200,7 +201,7 @@ impl tokenscope_core::TargetAdapter for MockVaultAdapter {
             ..tokenscope_model::Snapshot::default()
         };
         let step = tokenscope_model::StepRecord {
-            index: 0,
+            index: 42,
             action: scenario
                 .actions
                 .first()
@@ -215,19 +216,199 @@ impl tokenscope_core::TargetAdapter for MockVaultAdapter {
             raw_after: None,
             observation: None,
         };
-        Ok(tokenscope_model::ExecutionTrace {
-            schema_version: 1,
-            scenario_id: scenario.id(),
-            target: "custom-vault-target".into(),
-            initial: snap_before,
-            steps: vec![step],
-            accounts: vec![],
-            raw_initial: None,
-            observation_model: tokenscope_model::ObservationModel::Escrow,
-            provenance: None,
-            has_applicable_verdicts: None,
-        })
+        let mut trace = tokenscope_model::ExecutionTrace::new(
+            scenario.id(),
+            self.target_id().into(),
+            snap_before,
+            vec![],
+        );
+        trace.steps.push(step);
+        Ok(trace)
     }
+}
+
+const ESCROW_DEFINITION: &str = "tokenscope-framework/escrow/v1";
+
+fn required_acct(positions: Vec<usize>) -> RequiredProperty {
+    RequiredProperty {
+        property_id: ACCT_001.id.into(),
+        definition_version: ESCROW_DEFINITION.into(),
+        step_positions: positions,
+        allow_inapplicable: false,
+    }
+}
+
+fn requirements(target: &str, properties: Vec<RequiredProperty>) -> PropertyRequirements {
+    PropertyRequirements::new(
+        "synthetic-requirements",
+        "1",
+        target,
+        ObservationModel::Escrow,
+        properties,
+    )
+    .unwrap()
+}
+
+#[test]
+fn required_evidence_preserves_pass_with_partial_coverage_and_archived_unknown() {
+    let adapter = MockVaultAdapter;
+    let scenario = builtin_suite(FIXED).remove(0);
+    let campaign = Engine::new()
+        .with_property_requirements(requirements(
+            "custom-vault-target",
+            vec![required_acct(vec![0, 1])],
+        ))
+        .run_campaign_with_adapter("custom-vault-target", 0, &[scenario], &adapter);
+    let bytes = campaign.to_json();
+    let saved = tokenscope_model::Campaign::from_json(&bytes).unwrap();
+    assert_eq!(campaign, saved);
+    let run = &saved.runs[0];
+    assert_eq!(run.outcome, OutcomeClass::Pass);
+    let trace = run.trace.as_ref().unwrap();
+    assert_eq!(trace.has_applicable_verdicts, Some(true));
+    let evidence = trace.required_property_evidence.as_ref().unwrap();
+    assert_eq!(evidence.observation_sha256, trace.observation_sha256());
+    assert_eq!(evidence.profile_id, "synthetic-requirements");
+    assert!(bytes.contains(r#""producer_namespace": "campaign_registry""#));
+    assert!(!evidence.is_complete());
+    assert_eq!(evidence.is_satisfied(), None);
+    assert_eq!(evidence.applicable_positions(), 1);
+    let property = &evidence.properties[0];
+    assert_eq!(property.expected.as_deref(), Some(ACCT_001.expected));
+    assert_eq!(property.positions[0].step_index, 0);
+    assert_eq!(trace.steps[0].index, 42);
+    assert_eq!(property.positions[0].status(), "held");
+    assert_eq!(property.positions[1].status(), "missing");
+
+    let archive = include_str!("../../../fuzz/corpus/parse_campaign/cp_4f9c4e631b104655.json");
+    let archive = tokenscope_model::Campaign::from_json(archive).unwrap();
+    let legacy_trace = archive.runs[0].trace.as_ref().unwrap();
+    assert!(legacy_trace.required_property_evidence.is_none());
+    assert_eq!(legacy_trace.has_applicable_verdicts, None);
+}
+
+#[test]
+fn required_evidence_distinguishes_complete_held_and_complete_violated() {
+    for (target, satisfied, outcome) in [
+        (FIXED, true, OutcomeClass::Pass),
+        (VULN, false, OutcomeClass::InvariantViolation),
+    ] {
+        let run = Engine::new()
+            .with_property_requirements(requirements(target, vec![required_acct(vec![0])]))
+            .run_scenario(&builtin_suite(target)[1]);
+        assert_eq!(run.outcome, outcome);
+        let trace = run.trace.unwrap();
+        assert_eq!(trace.has_applicable_verdicts, Some(true));
+        let evidence = trace.required_property_evidence.unwrap();
+        assert!(evidence.is_complete());
+        assert_eq!(evidence.is_satisfied(), Some(satisfied));
+        assert_eq!(evidence.properties[0].is_satisfied(), Some(satisfied));
+    }
+}
+
+struct ExcludedProperty;
+
+impl Invariant for ExcludedProperty {
+    fn def(&self) -> InvariantDef {
+        ACCT_001
+    }
+
+    fn definition_version(&self, _: ObservationModel) -> Option<&'static str> {
+        Some(ESCROW_DEFINITION)
+    }
+
+    fn evaluate(&self, _: &tokenscope_model::StepRecord) -> Verdict {
+        Verdict::NotApplicable
+    }
+
+    fn inapplicability_reason(
+        &self,
+        _: &tokenscope_model::ExecutionTrace,
+        _: &tokenscope_model::StepRecord,
+    ) -> Option<&'static str> {
+        Some("synthetic control disables this check")
+    }
+}
+
+#[test]
+fn required_evidence_accounts_for_only_authorized_exclusions() {
+    let scenario = builtin_suite(FIXED).remove(0);
+    for allow_inapplicable in [false, true] {
+        let mut registry = InvariantRegistry::empty();
+        registry.register(ExcludedProperty);
+        let mut property = required_acct(vec![0]);
+        property.allow_inapplicable = allow_inapplicable;
+        let engine = Engine::with_invariants(registry)
+            .with_property_requirements(requirements("custom-vault-target", vec![property]));
+        let trace = engine
+            .run_scenario_with_adapter(&scenario, &MockVaultAdapter)
+            .trace
+            .unwrap();
+        assert_eq!(trace.has_applicable_verdicts, Some(false));
+        let evidence = trace.required_property_evidence.unwrap();
+        assert_eq!(evidence.is_complete(), allow_inapplicable);
+        assert_eq!(evidence.is_satisfied(), None);
+        assert_eq!(evidence.applicable_positions(), 0);
+        assert_eq!(evidence.properties[0].positions[0].status(), "inapplicable");
+    }
+    let mut property = required_acct(vec![0]);
+    property.allow_inapplicable = true;
+    let run = Engine::new()
+        .with_property_requirements(requirements(FIXED, vec![property]))
+        .run_scenario(
+            &builtin_suite(FIXED)
+                .into_iter()
+                .find(|scenario| scenario.name == "withdraw-with-nothing-recorded")
+                .unwrap(),
+        );
+    let evidence = run.trace.unwrap().required_property_evidence.unwrap();
+    assert_eq!(evidence.properties[0].positions[0].status(), "inapplicable");
+    assert!(!evidence.is_complete());
+}
+
+#[test]
+fn required_evidence_does_not_resolve_legacy_or_ambiguous_definitions() {
+    let mut registry = InvariantRegistry::empty();
+    registry.register(tokenscope_core::FnInvariant::new(ACCT_001, |_| {
+        Verdict::Held
+    }));
+    let scenario = builtin_suite(FIXED).remove(0);
+    let declaration = requirements("custom-vault-target", vec![required_acct(vec![0])]);
+    for reason in ["definition_version_unknown", "definition_ambiguous"] {
+        let trace = Engine::with_invariants(registry.clone())
+            .with_property_requirements(declaration.clone())
+            .run_scenario_with_adapter(&scenario, &MockVaultAdapter)
+            .trace
+            .unwrap();
+        assert_eq!(trace.has_applicable_verdicts, Some(true));
+        assert!(trace.to_json().contains(reason));
+        let evidence = trace.required_property_evidence.unwrap();
+        assert!(!evidence.is_complete());
+        assert_eq!(evidence.is_satisfied(), None);
+        assert_eq!(evidence.properties[0].positions[0].status(), "unknown");
+        registry.register(ExcludedProperty);
+    }
+
+    let unmatched = Engine::new()
+        .with_property_requirements(requirements(FIXED, vec![required_acct(vec![0])]))
+        .run_scenario_with_adapter(&scenario, &MockVaultAdapter);
+    assert!(
+        unmatched
+            .trace
+            .unwrap()
+            .required_property_evidence
+            .is_none()
+    );
+    assert!(
+        PropertyRequirements::new(
+            "synthetic",
+            "1",
+            FIXED,
+            ObservationModel::Escrow,
+            vec![required_acct(vec![0, 0])],
+        )
+        .is_err()
+    );
 }
 
 #[test]
