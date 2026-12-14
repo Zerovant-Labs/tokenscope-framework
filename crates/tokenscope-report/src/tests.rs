@@ -153,6 +153,223 @@ fn artifacts_are_written_and_reloadable() {
     );
 }
 
+fn private_campaign() -> Campaign {
+    use tokenscope_model::{
+        AccountRef, ExecutionTrace, ObservedStateDelta, RawSnapshot, Snapshot, StepObservation,
+        StepRecord,
+    };
+
+    let mut c = campaign();
+    c.target = "private-customer-target".into();
+    let run = &mut c.runs[0];
+    run.scenario.name = "private-scenario-name".into();
+    run.scenario_id = run.scenario.id();
+    let mut trace = ExecutionTrace::new_generic(
+        run.scenario_id.clone(),
+        c.target.clone(),
+        RawSnapshot::default(),
+        vec![AccountRef {
+            label: "private-account-label".into(),
+            address: "private-address".into(),
+        }],
+    );
+    trace.steps.push(StepRecord {
+        index: 42,
+        action: Action::generic_with_amount(0, 9_007_199_254_740_993),
+        before: Snapshot::default(),
+        after: Snapshot::default(),
+        status: StepStatus::Failed {
+            error: "private-runtime-error".into(),
+        },
+        logs: vec!["private-runtime-log".into()],
+        compute_units: 100,
+        raw_before: None,
+        raw_after: None,
+        observation: Some(StepObservation {
+            state_deltas: vec![ObservedStateDelta {
+                var_name: "private-name".into(),
+                contract: "private-contract".into(),
+                before: serde_json::json!(null),
+                after: serde_json::json!({"private-key": "private-nested-value"}),
+            }],
+            ..StepObservation::default()
+        }),
+    });
+    trace.has_applicable_verdicts = Some(true);
+    let mut evidence = trace.new_required_property_evidence("private-profile", "private-rev");
+    let record = evidence.require("private-property-id", "private-version", &[0, 1], false);
+    record.expected = Some("private-predicate".into());
+    record.positions[0].record_violation("private-evaluation-diagnostic");
+    trace.required_property_evidence = Some(evidence);
+    run.trace = Some(trace);
+    let finding = &mut run.findings[0];
+    finding.scenario_id = run.scenario_id.clone();
+    finding.id = Finding::compute_id(&finding.target, &finding.scenario_id, &finding.invariant_id);
+    finding.expected = "private-finding-expected".into();
+    finding.observed = "private-finding-observed".into();
+    finding.reproduction.command = "tokenscope replay /internal/customer/scenario.json".into();
+    finding.reproduction.scenario.name = "private-repro-scenario".into();
+    finding.minimized = Some(finding.reproduction.scenario.clone());
+    finding.logs.push("private-copied-log".into());
+
+    let mut setup = c.runs[1].clone();
+    setup.outcome = OutcomeClass::SetupError;
+    setup.setup_error = Some("missing /internal/customer/build/target.so".into());
+    c.runs.push(setup);
+    Campaign::new(c.target, c.seed, c.runs)
+}
+
+#[test]
+fn redacted_report_keeps_scoped_results_and_withholds_sensitive_payloads() {
+    use EvidenceAvailability::{Absent, Redacted, Unavailable};
+
+    let c = private_campaign();
+    let original = c.to_json();
+    let json = render_redacted_json(&c).unwrap();
+    assert_eq!(json, render_redacted_json(&c).unwrap());
+    assert!(!json.contains("private-"));
+    assert!(!json.contains("/internal/customer"));
+    assert!(!json.contains("9007199254740993"));
+    assert_eq!(c.to_json(), original);
+    assert!(render_json(&c).contains("/internal/customer"));
+
+    let report = RedactedReport::from_json(&json).unwrap();
+    assert!(report.matches_source(&c));
+    assert_eq!(report.source_campaign_id.as_deref(), Some(c.id.as_str()));
+    assert_eq!(report.totals, c.totals());
+    let run = &report.runs[0];
+    assert_eq!(
+        run.scenario_id.as_deref(),
+        Some(c.runs[0].scenario_id.as_str())
+    );
+    assert_eq!(
+        run.findings[0].id.as_deref(),
+        Some(c.runs[0].findings[0].id.as_str())
+    );
+    assert_eq!(run.outcome, OutcomeClass::InvariantViolation);
+    assert_eq!(run.has_applicable_verdicts, Some(true));
+    assert_eq!(run.trace, Redacted);
+    assert_eq!(run.observation_model, Some(ObservationModel::Generic));
+    assert_eq!(run.steps[0].logs, Redacted);
+    assert_eq!(run.steps[0].error, Redacted);
+    assert!(!run.steps[0].succeeded);
+    assert_eq!(run.findings[0].logs, Redacted);
+    assert_eq!(run.findings[0].details, Redacted);
+    assert_eq!(run.required_property_details, Redacted);
+    assert_eq!(
+        run.required_positions,
+        [
+            RedactedPropertyPosition {
+                property_index: 0,
+                step_index: 0,
+                status: RedactedPropertyStatus::Violated,
+                observation: Redacted
+            },
+            RedactedPropertyPosition {
+                property_index: 0,
+                step_index: 1,
+                status: RedactedPropertyStatus::Missing,
+                observation: Absent
+            },
+        ]
+    );
+    assert_eq!(report.runs[1].trace, Unavailable);
+    assert_eq!(report.runs[1].has_applicable_verdicts, None);
+    assert_eq!(report.runs[2].trace, Absent);
+    assert_eq!(report.runs[2].setup_error, Redacted);
+}
+
+#[test]
+fn redacted_report_preserves_unknown_and_false_applicability() {
+    let archived = include_str!("../../../fuzz/corpus/parse_campaign/cp_4f9c4e631b104655.json");
+    let mut c = Campaign::from_json(archived).unwrap();
+    let report = build_redacted_report(&c).unwrap();
+    assert_eq!(report.runs[0].trace, EvidenceAvailability::Redacted);
+    assert_eq!(report.runs[0].has_applicable_verdicts, None);
+    assert_eq!(
+        report.runs[0].required_property_details,
+        EvidenceAvailability::Unavailable
+    );
+    c.runs[0].trace.as_mut().unwrap().has_applicable_verdicts = Some(false);
+    assert_eq!(
+        build_redacted_report(&c).unwrap().runs[0].has_applicable_verdicts,
+        Some(false)
+    );
+}
+
+#[test]
+fn redacted_report_checks_source_binding_and_version() {
+    let mut c = private_campaign();
+    let json = render_redacted_json(&c).unwrap();
+    let report = RedactedReport::from_json(&json).unwrap();
+    assert!(Report::from_json(&json).is_err());
+    assert!(Campaign::from_json(&json).is_err());
+    assert!(RedactedReport::from_json(&render_json(&c)).is_err());
+    assert!(matches!(
+        RedactedReport::from_json(&json.replace("\"schema_version\": 1", "\"schema_version\": 2")),
+        Err(ModelError::UnsupportedSchema {
+            found: 2,
+            supported: 1
+        }),
+    ));
+
+    c.runs[0].trace.as_mut().unwrap().steps[0].logs.clear();
+    assert!(!report.matches_source(&c));
+    let refreshed = build_redacted_report(&c).unwrap();
+    assert_ne!(
+        refreshed.source_campaign_sha256,
+        report.source_campaign_sha256
+    );
+    assert_eq!(
+        refreshed.runs[0].required_property_details,
+        EvidenceAvailability::Unavailable
+    );
+    assert!(refreshed.runs[0].required_positions.is_empty());
+    assert_eq!(
+        refreshed.runs[0].steps[0].logs,
+        EvidenceAvailability::Absent
+    );
+    let mut changed_projection = refreshed.clone();
+    changed_projection.runs[0].outcome = OutcomeClass::Pass;
+    assert!(!changed_projection.matches_source(&c));
+    changed_projection.source_campaign_sha256 = "private-digest-field".into();
+    assert!(
+        RedactedReport::from_json(&serde_json::to_string(&changed_projection).unwrap()).is_err()
+    );
+
+    let mut invalid_ids = c;
+    invalid_ids.id = "cp_0000111122223333".into();
+    invalid_ids.runs[0].scenario_id = "sc_0000111122223333".into();
+    invalid_ids.runs[0].findings[0].id = "fd_0000111122223333".into();
+    assert!(
+        !render_redacted_json(&invalid_ids)
+            .unwrap()
+            .contains("0000111122223333")
+    );
+}
+
+#[test]
+fn redacted_writer_emits_one_artifact_and_refuses_to_replace_a_file() {
+    let c = private_campaign();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("redacted-report.json");
+    write_redacted_report(&c, &path).unwrap();
+    let contents = fs::read_to_string(&path).unwrap();
+    assert!(
+        RedactedReport::from_json(&contents)
+            .unwrap()
+            .matches_source(&c)
+    );
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    assert_eq!(
+        write_redacted_report(&campaign(), &path)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), contents);
+}
+
 #[test]
 fn report_json_rejects_unknown_schema_versions() {
     let report = render_json(&campaign());

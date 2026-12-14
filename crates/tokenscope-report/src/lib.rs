@@ -5,15 +5,16 @@
 
 use std::{
     fmt::Write as _,
-    fs, io,
+    fs,
+    io::{self, Write as _},
     path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokenscope_model::{
-    Campaign, ExecutionProvenance, Finding, ModelError, OutcomeClass, RunRecord, SCHEMA_VERSION,
-    StepStatus, Totals,
+    Campaign, ExecutionProvenance, Finding, ModelError, ObservationModel, OutcomeClass, RunRecord,
+    SCHEMA_VERSION, Severity, StepStatus, Totals,
 };
 
 /// Version of the tool that produced a report.
@@ -77,6 +78,316 @@ impl Report {
         }
         Ok(report)
     }
+}
+
+const REDACTED_REPORT_VERSION: u32 = 1;
+
+/// Availability of evidence in a shareable report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceAvailability {
+    /// Recorded evidence is included.
+    Observed,
+    /// The source establishes that the detail is absent.
+    Absent,
+    /// Detail was present in the source and deliberately withheld.
+    Redacted,
+    /// The source does not establish whether the detail was recorded.
+    Unavailable,
+}
+
+impl EvidenceAvailability {
+    fn withheld(present: bool) -> Self {
+        if present {
+            Self::Redacted
+        } else {
+            Self::Absent
+        }
+    }
+}
+
+/// Artifact kind of a shareable redacted report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RedactedReportKind {
+    /// An allowlisted report projected from a saved campaign.
+    RedactedCampaignReport,
+}
+
+/// A shareable report linked to a canonical source campaign.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RedactedReport {
+    /// Identifies the redacted report format.
+    pub kind: RedactedReportKind,
+    /// Redacted report version.
+    pub schema_version: u32,
+    /// Original content-derived campaign ID, when in standard form.
+    pub source_campaign_id: Option<String>,
+    /// SHA-256 of the canonical source campaign serialization.
+    pub source_campaign_sha256: String,
+    /// Original campaign totals.
+    pub totals: Totals,
+    /// Summaries in source run order.
+    pub runs: Vec<RedactedRun>,
+}
+
+impl RedactedReport {
+    /// Read the versioned redacted format.
+    pub fn from_json(input: &str) -> Result<Self, ModelError> {
+        let report: Self = serde_json::from_str(input)
+            .map_err(|error| ModelError::Malformed(error.to_string()))?;
+        require_schema(report.schema_version, REDACTED_REPORT_VERSION)?;
+        if !is_lower_hex(&report.source_campaign_sha256, 64)
+            || !valid_optional_id(report.source_campaign_id.as_deref(), "cp_")
+            || report.runs.iter().any(|run| {
+                !valid_optional_id(run.scenario_id.as_deref(), "sc_")
+                    || run
+                        .findings
+                        .iter()
+                        .any(|finding| !valid_optional_id(finding.id.as_deref(), "fd_"))
+            })
+        {
+            return Err(ModelError::Malformed(
+                "invalid redacted report source reference".into(),
+            ));
+        }
+        Ok(report)
+    }
+
+    /// Verify the source reference and the entire projection against a trusted source campaign.
+    pub fn matches_source(&self, source: &Campaign) -> bool {
+        build_redacted_report(source).is_ok_and(|expected| *self == expected)
+    }
+}
+
+/// Shareable run metadata. Its array position locates the original run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RedactedRun {
+    /// Original content-derived scenario ID, when in standard form.
+    pub scenario_id: Option<String>,
+    /// Original run classification.
+    pub outcome: OutcomeClass,
+    /// Availability of setup diagnostics.
+    pub setup_error: EvidenceAvailability,
+    /// Availability of the raw execution trace.
+    pub trace: EvidenceAvailability,
+    /// Observation contract of the source trace, when available.
+    pub observation_model: Option<ObservationModel>,
+    /// Original any-applicable flag. Null means unknown.
+    pub has_applicable_verdicts: Option<bool>,
+    /// Log and error availability by zero-based position in the source trace.
+    pub steps: Vec<RedactedStep>,
+    /// Availability of required-property identity, requirement and diagnostic detail.
+    pub required_property_details: EvidenceAvailability,
+    /// Recorded required position results, located by position in the source evidence.
+    pub required_positions: Vec<RedactedPropertyPosition>,
+    /// Shareable finding metadata in source finding order for this run.
+    pub findings: Vec<RedactedFinding>,
+}
+
+/// Availability of sensitive details attached to one step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RedactedStep {
+    /// Whether the recorded execution status was successful.
+    pub succeeded: bool,
+    /// Availability of the step log payload.
+    pub logs: EvidenceAvailability,
+    /// Availability of the runtime error payload.
+    pub error: EvidenceAvailability,
+}
+
+/// A recorded PROPERTY-1 position. Identity and diagnostic text remain in the source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RedactedPropertyPosition {
+    /// Index of the property record in the source declaration.
+    pub property_index: usize,
+    /// Required zero-based step position.
+    pub step_index: usize,
+    /// Recorded PROPERTY-1 outcome.
+    pub status: RedactedPropertyStatus,
+    /// Availability of the source step observation.
+    pub observation: EvidenceAvailability,
+}
+
+/// Outcome retained in the redacted report without evaluator diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RedactedPropertyStatus {
+    /// The producer recorded affirmative evidence.
+    Held,
+    /// The producer recorded a violation.
+    Violated,
+    /// The producer recorded inapplicability.
+    Inapplicable,
+    /// A required observation or evaluation is missing.
+    Missing,
+    /// The required verdict could not be established.
+    Unknown,
+}
+
+/// Shareable metadata from a finding. Its array position locates the source finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RedactedFinding {
+    /// Original content-derived finding ID, when in standard form.
+    pub id: Option<String>,
+    /// Recorded finding classification.
+    pub class: OutcomeClass,
+    /// Recorded advisory severity.
+    pub severity: Severity,
+    /// Availability of finding text, state and reproduction details.
+    pub details: EvidenceAvailability,
+    /// Availability of the finding's copied log payload.
+    pub logs: EvidenceAvailability,
+}
+
+fn require_schema(found: u32, supported: u32) -> Result<(), ModelError> {
+    if found != supported {
+        return Err(ModelError::UnsupportedSchema { found, supported });
+    }
+    Ok(())
+}
+
+fn is_lower_hex(value: &str, size: usize) -> bool {
+    value.len() == size
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn valid_optional_id(value: Option<&str>, prefix: &str) -> bool {
+    value.is_none_or(|id| {
+        id.strip_prefix(prefix)
+            .is_some_and(|suffix| is_lower_hex(suffix, 16))
+    })
+}
+
+/// Project safe metadata from a campaign using the shareable redaction policy.
+pub fn build_redacted_report(campaign: &Campaign) -> Result<RedactedReport, ModelError> {
+    require_schema(campaign.schema_version, SCHEMA_VERSION)?;
+    Ok(RedactedReport {
+        kind: RedactedReportKind::RedactedCampaignReport,
+        schema_version: REDACTED_REPORT_VERSION,
+        source_campaign_id: campaign.redaction_source_id().map(str::to_owned),
+        source_campaign_sha256: campaign.redaction_source_sha256(),
+        totals: campaign.totals(),
+        runs: campaign.runs.iter().map(redact_run).collect(),
+    })
+}
+
+fn redact_run(run: &RunRecord) -> RedactedRun {
+    use EvidenceAvailability::{Absent, Redacted, Unavailable};
+
+    let trace = run.trace.as_ref().filter(|trace| {
+        trace.schema_version == SCHEMA_VERSION && trace.scenario_id == run.scenario_id
+    });
+    let trace_availability = match (trace, run.outcome, &run.trace) {
+        (Some(_), _, _) => Redacted,
+        (None, OutcomeClass::SetupError, None) => Absent,
+        _ => Unavailable,
+    };
+    let evidence = trace.and_then(|trace| {
+        trace
+            .required_property_evidence
+            .as_ref()
+            .filter(|evidence| evidence.observation_sha256 == trace.observation_sha256())
+    });
+    let required_positions = match (trace, evidence) {
+        (Some(trace), Some(evidence)) => evidence
+            .properties
+            .iter()
+            .enumerate()
+            .flat_map(|(property_index, property)| {
+                property.positions.iter().map(move |position| {
+                    let in_trace = position.step_index < trace.steps.len();
+                    RedactedPropertyPosition {
+                        property_index,
+                        step_index: position.step_index,
+                        status: match (in_trace, position.status()) {
+                            (false, _) | (_, "missing") => RedactedPropertyStatus::Missing,
+                            _ if property.expected.is_none() => RedactedPropertyStatus::Unknown,
+                            (_, "held") => RedactedPropertyStatus::Held,
+                            (_, "violated") => RedactedPropertyStatus::Violated,
+                            (_, "inapplicable") => RedactedPropertyStatus::Inapplicable,
+                            _ => RedactedPropertyStatus::Unknown,
+                        },
+                        observation: EvidenceAvailability::withheld(in_trace),
+                    }
+                })
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    RedactedRun {
+        scenario_id: (run.scenario_id == run.scenario.id()).then(|| run.scenario_id.clone()),
+        outcome: run.outcome,
+        setup_error: match (&run.setup_error, run.outcome) {
+            (Some(_), _) => Redacted,
+            (None, OutcomeClass::SetupError) => Unavailable,
+            _ => Absent,
+        },
+        trace: trace_availability,
+        observation_model: trace.map(|trace| trace.observation_model),
+        has_applicable_verdicts: trace.and_then(|trace| trace.has_applicable_verdicts),
+        steps: trace
+            .iter()
+            .flat_map(|trace| &trace.steps)
+            .map(|step| RedactedStep {
+                succeeded: matches!(step.status, StepStatus::Ok),
+                logs: EvidenceAvailability::withheld(!step.logs.is_empty()),
+                error: EvidenceAvailability::withheld(matches!(
+                    step.status,
+                    StepStatus::Failed { .. }
+                )),
+            })
+            .collect(),
+        required_property_details: if evidence.is_some() {
+            Redacted
+        } else {
+            Unavailable
+        },
+        required_positions,
+        findings: run
+            .findings
+            .iter()
+            .map(|finding| RedactedFinding {
+                id: (finding.id
+                    == Finding::compute_id(
+                        &finding.target,
+                        &finding.scenario_id,
+                        &finding.invariant_id,
+                    ))
+                .then(|| finding.id.clone()),
+                class: finding.class,
+                severity: finding.severity,
+                details: Redacted,
+                logs: EvidenceAvailability::withheld(!finding.logs.is_empty()),
+            })
+            .collect(),
+    }
+}
+
+/// Render one shareable JSON artifact with no reproduction sidecars.
+pub fn render_redacted_json(campaign: &Campaign) -> Result<String, ModelError> {
+    Ok(
+        serde_json::to_string_pretty(&build_redacted_report(campaign)?)
+            .expect("redacted report serialization is infallible")
+            + "\n",
+    )
+}
+
+/// Write only the shareable redacted JSON. The destination must be a new file.
+pub fn write_redacted_report(campaign: &Campaign, path: &Path) -> io::Result<()> {
+    let report = render_redacted_json(campaign).map_err(io::Error::other)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?
+        .write_all(report.as_bytes())
 }
 
 /// Report/artifact errors.

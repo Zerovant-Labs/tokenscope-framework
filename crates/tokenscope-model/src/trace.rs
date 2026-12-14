@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{Action, RawSnapshot, SCHEMA_VERSION};
+use crate::{Action, Campaign, RawSnapshot, SCHEMA_VERSION};
 
 /// Which observation contract populates an [`ExecutionTrace`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -460,6 +460,30 @@ pub enum RequiredPropertyOutcome {
         /// Why the required verdict could not be established.
         reason: String,
     },
+}
+
+impl Campaign {
+    /// Return the source ID only if it matches the content ID defined by [`Campaign::new`].
+    pub fn redaction_source_id(&self) -> Option<&str> {
+        let mut hash = Sha256::new();
+        hash.update(format!("{}|{}", self.target, self.seed));
+        for run in &self.runs {
+            hash.update(b"|");
+            hash.update(run.scenario_id.as_bytes());
+        }
+        let digest = hash.finalize();
+        let id = format!(
+            "cp_{:016x}",
+            u64::from_be_bytes(digest[..8].try_into().unwrap())
+        );
+        (self.id == id).then_some(self.id.as_str())
+    }
+
+    /// SHA-256 of the UTF-8 bytes produced by [`Campaign::to_json`], without a trailing newline.
+    /// Identifies the canonical source of a redacted export independently of its file formatting.
+    pub fn redaction_source_sha256(&self) -> String {
+        format!("{:x}", Sha256::digest(self.to_json().as_bytes()))
+    }
 }
 
 /// Complete observation of one scenario run (setup succeeded).
