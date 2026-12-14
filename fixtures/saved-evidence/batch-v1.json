@@ -1,0 +1,86 @@
+{
+  "kind": "batch",
+  "schema_version": 1,
+  "batch_id": "synthetic-batch-v1",
+  "target_id": "synthetic-batch-target",
+  "call_names": [
+    "observed",
+    "rejected",
+    "unsupported",
+    "untested",
+    "failed",
+    "unpaired"
+  ],
+  "accounts": {},
+  "raw_initial": {
+    "accounts": [],
+    "total_lamports": 0
+  },
+  "steps": [
+    {
+      "status": "ok",
+      "revert_reason": "",
+      "compute_units": 12,
+      "logs": [],
+      "value_flows": [
+        {
+          "asset": "synthetic-token",
+          "account": "vault",
+          "role": "vault",
+          "owner": "synthetic-owner",
+          "before": 9007199254740993,
+          "after": 0,
+          "delta": -9007199254740993,
+          "kind": "balance"
+        }
+      ],
+      "state_deltas": [],
+      "privilege_changes": [],
+      "raw_before": {
+        "accounts": [],
+        "total_lamports": 0
+      },
+      "raw_after": {
+        "accounts": [],
+        "total_lamports": 0
+      }
+    },
+    {
+      "status": "reverted",
+      "revert_reason": "synthetic rejection",
+      "compute_units": 4,
+      "logs": [],
+      "value_flows": [],
+      "state_deltas": [],
+      "privilege_changes": [],
+      "raw_before": {
+        "accounts": [],
+        "total_lamports": 0
+      },
+      "raw_after": {
+        "accounts": [],
+        "total_lamports": 0
+      }
+    },
+    {
+      "status": "unsupported"
+    },
+    {
+      "status": "untested"
+    },
+    {
+      "status": "failed"
+    }
+  ],
+  "findings": [
+    {
+      "rule_id": "SYNTHETIC-CHECK-001",
+      "title": "Compare a recorded before quantity",
+      "severity": "warning",
+      "step_index": 1,
+      "step": "rejected",
+      "message": "step 1: cannot evaluate: before quantity unavailable",
+      "location": null
+    }
+  ]
+}
