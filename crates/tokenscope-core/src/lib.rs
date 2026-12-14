@@ -18,7 +18,8 @@ use tokenscope_adapter::{EscrowAdapter, EscrowFlavor};
 pub use tokenscope_adapter::{GenericBatchSpec, GenericSbfAdapter, TargetAdapter};
 use tokenscope_invariants::classify;
 pub use tokenscope_invariants::{
-    FnInvariant, Invariant, InvariantDef, InvariantRegistry, has_applicable_verdicts,
+    FnInvariant, Invariant, InvariantDef, InvariantRegistry, PropertyRequirements,
+    RequiredProperty, has_applicable_verdicts,
 };
 use tokenscope_model::{Campaign, Finding, OutcomeClass, RunRecord, Scenario};
 use tokenscope_shrinker::{ShrinkConfig, ShrinkError, ShrinkReport, shrink};
@@ -71,6 +72,7 @@ pub struct Replay {
 pub struct Engine {
     program_dir: Option<PathBuf>,
     registry: Arc<InvariantRegistry>,
+    property_requirements: Option<Arc<PropertyRequirements>>,
     adapters: BTreeMap<String, Arc<dyn TargetAdapter>>,
 }
 
@@ -79,6 +81,7 @@ impl Default for Engine {
         Self {
             program_dir: None,
             registry: Arc::new(InvariantRegistry::default()),
+            property_requirements: None,
             adapters: BTreeMap::new(),
         }
     }
@@ -108,6 +111,7 @@ impl Engine {
         Self {
             program_dir: None,
             registry: Arc::new(InvariantRegistry::with_extended_invariants()),
+            property_requirements: None,
             adapters: BTreeMap::new(),
         }
     }
@@ -117,6 +121,7 @@ impl Engine {
         Self {
             program_dir: None,
             registry: Arc::new(registry),
+            property_requirements: None,
             adapters: BTreeMap::new(),
         }
     }
@@ -126,6 +131,7 @@ impl Engine {
         Self {
             program_dir: Some(dir.into()),
             registry: Arc::new(InvariantRegistry::default()),
+            property_requirements: None,
             adapters: BTreeMap::new(),
         }
     }
@@ -138,8 +144,15 @@ impl Engine {
         Self {
             program_dir: Some(dir.into()),
             registry: Arc::new(registry),
+            property_requirements: None,
             adapters: BTreeMap::new(),
         }
+    }
+
+    /// Record evidence for a versioned required-property declaration on matching runs.
+    pub fn with_property_requirements(mut self, requirements: PropertyRequirements) -> Self {
+        self.property_requirements = Some(Arc::new(requirements));
+        self
     }
 
     /// Register a target adapter under every target identifier it supports.
@@ -228,7 +241,9 @@ impl Engine {
         match adapter.run(scenario) {
             Err(e) => setup_error(e.to_string()),
             Ok(mut trace) => {
-                let evaluations = self.registry.evaluate(&trace);
+                let evaluations = self
+                    .registry
+                    .evaluate_with_requirements(&mut trace, self.property_requirements.as_deref());
                 let outcome = classify(&trace, &evaluations);
                 let findings = self.registry.findings(scenario, &trace, &evaluations);
                 trace.has_applicable_verdicts = Some(has_applicable_verdicts(&evaluations));
