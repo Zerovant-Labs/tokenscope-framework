@@ -4,6 +4,7 @@
 //! defines serializable, validated data.
 
 mod campaign;
+pub mod compatibility_profile;
 mod corpus;
 mod error;
 pub mod evidence_view;
@@ -11,7 +12,7 @@ mod finding;
 mod raw_state;
 mod reference;
 mod scenario;
-mod trace;
+pub mod trace;
 
 pub use campaign::{Campaign, RunRecord, Totals};
 pub use corpus::{CorpusCase, Expectation};
