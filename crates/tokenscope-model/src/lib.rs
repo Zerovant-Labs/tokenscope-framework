@@ -6,6 +6,7 @@
 mod campaign;
 mod corpus;
 mod error;
+pub mod evidence_view;
 mod finding;
 mod raw_state;
 mod reference;
@@ -23,9 +24,10 @@ pub use scenario::{
     Mismatch, Scenario, TransferFeeParams,
 };
 pub use trace::{
-    AccountRef, ExecutionProvenance, ExecutionTrace, ObservationModel, ObservedPrivilegeChange,
-    ObservedProgramInvocation, ObservedStateDelta, ObservedValueFlow, Snapshot, StepObservation,
-    StepRecord, StepStatus,
+    AccountRef, CampaignPropertyNamespace, ExecutionProvenance, ExecutionTrace, ObservationModel,
+    ObservedPrivilegeChange, ObservedProgramInvocation, ObservedStateDelta, ObservedValueFlow,
+    RequiredPropertyEvidence, RequiredPropertyOutcome, RequiredPropertyPosition,
+    RequiredPropertyRecord, Snapshot, StepObservation, StepRecord, StepStatus,
 };
 
 /// Version of the persisted JSON formats produced by this crate (see `FORMAT.md`).

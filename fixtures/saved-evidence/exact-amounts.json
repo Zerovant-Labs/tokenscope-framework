@@ -1,0 +1,163 @@
+{
+  "schema_version": 1,
+  "id": "cp_5ed8c97d1eee2837",
+  "target": "synthetic-generic-v1",
+  "seed": 18446744073709551615,
+  "runs": [
+    {
+      "scenario": {
+        "schema_version": 1,
+        "name": "exact-amounts",
+        "seed": 18446744073709551615,
+        "target": "synthetic-generic-v1",
+        "mint": {
+          "decimals": 0,
+          "transfer_fee": null
+        },
+        "initial_balance": 0,
+        "actions": [
+          {
+            "kind": "generic",
+            "slot": 0,
+            "amount": 9007199254740993
+          }
+        ]
+      },
+      "scenario_id": "sc_019bba89b8fd5271",
+      "outcome": "pass",
+      "setup_error": null,
+      "trace": {
+        "schema_version": 1,
+        "scenario_id": "sc_019bba89b8fd5271",
+        "target": "synthetic-generic-v1",
+        "initial": {
+          "vault_amount": 0,
+          "vault_withheld": null,
+          "escrow_recorded": 0,
+          "depositor_balance": 0,
+          "destination_balance": 0,
+          "depositor_frozen": false,
+          "attacker_balance": 0,
+          "vault_frozen": false,
+          "mint_paused": null,
+          "source_cpi_guard": false,
+          "delegate_allowance": 0,
+          "hook_invocations": null,
+          "issuer_balance": 0
+        },
+        "accounts": [],
+        "steps": [
+          {
+            "index": 0,
+            "action": {
+              "kind": "generic",
+              "slot": 0,
+              "amount": 9007199254740993
+            },
+            "before": {
+              "vault_amount": 0,
+              "vault_withheld": null,
+              "escrow_recorded": 0,
+              "depositor_balance": 0,
+              "destination_balance": 0,
+              "depositor_frozen": false,
+              "attacker_balance": 0,
+              "vault_frozen": false,
+              "mint_paused": null,
+              "source_cpi_guard": false,
+              "delegate_allowance": 0,
+              "hook_invocations": null,
+              "issuer_balance": 0
+            },
+            "after": {
+              "vault_amount": 0,
+              "vault_withheld": null,
+              "escrow_recorded": 0,
+              "depositor_balance": 0,
+              "destination_balance": 0,
+              "depositor_frozen": false,
+              "attacker_balance": 0,
+              "vault_frozen": false,
+              "mint_paused": null,
+              "source_cpi_guard": false,
+              "delegate_allowance": 0,
+              "hook_invocations": null,
+              "issuer_balance": 0
+            },
+            "status": {
+              "status": "ok"
+            },
+            "logs": [],
+            "compute_units": 240,
+            "raw_before": {
+              "accounts": [
+                {
+                  "address": "11111111111111111111111111111111",
+                  "owner": "11111111111111111111111111111111",
+                  "lamports": 18446744073709551615,
+                  "executable": false,
+                  "data_hex": "",
+                  "data_len": 0
+                }
+              ],
+              "total_lamports": 18446744073709551615
+            },
+            "raw_after": {
+              "accounts": [
+                {
+                  "address": "11111111111111111111111111111111",
+                  "owner": "11111111111111111111111111111111",
+                  "lamports": 18446744073709551615,
+                  "executable": false,
+                  "data_hex": "",
+                  "data_len": 0
+                }
+              ],
+              "total_lamports": 18446744073709551615
+            },
+            "observation": {
+              "value_flows": [
+                {
+                  "asset": "synthetic-share",
+                  "account": "pool",
+                  "role": "reserve",
+                  "owner": "synthetic-owner",
+                  "before": 170141183460469231731687303715884105727,
+                  "after": 0,
+                  "delta": -170141183460469231731687303715884105727,
+                  "kind": "shares"
+                },
+                {
+                  "asset": "synthetic-token",
+                  "account": "vault",
+                  "role": "vault",
+                  "owner": "synthetic-owner",
+                  "before": 9007199254740992,
+                  "after": 9007199254740993,
+                  "delta": 1,
+                  "kind": "balance"
+                }
+              ]
+            }
+          }
+        ],
+        "raw_initial": {
+          "accounts": [
+            {
+              "address": "11111111111111111111111111111111",
+              "owner": "11111111111111111111111111111111",
+              "lamports": 18446744073709551615,
+              "executable": false,
+              "data_hex": "",
+              "data_len": 0
+            }
+          ],
+          "total_lamports": 18446744073709551615
+        },
+        "observation_model": "generic",
+        "has_applicable_verdicts": false
+      },
+      "findings": []
+    }
+  ]
+}

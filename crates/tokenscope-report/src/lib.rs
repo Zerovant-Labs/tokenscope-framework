@@ -12,6 +12,12 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokenscope_model::evidence_view::{
+    Evidence, EvidenceKind, EvidenceView, ExecutionView, FindingView, ImportedEvidence,
+    PropertyNamespace, PropertyPositionView, PropertyStatus, Quantity, RunFacts, RunView,
+    SourceReference, StepView, ViewStatus, import_batch, import_campaign, import_trace,
+    totals_view, validate_source,
+};
 use tokenscope_model::{
     Campaign, ExecutionProvenance, Finding, ModelError, ObservationModel, OutcomeClass, RunRecord,
     SCHEMA_VERSION, Severity, StepStatus, Totals,
@@ -42,6 +48,13 @@ pub struct RunSummary {
     /// Number of observed instruction rejections expected by the scenario, if a trace exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_rejections: Option<usize>,
+}
+
+impl RunSummary {
+    /// VIEW-1 interpretation of the legacy report fields.
+    pub fn view_status(&self) -> ViewStatus {
+        ViewStatus::for_run(self.outcome, self.has_applicable_verdicts)
+    }
 }
 
 /// The versioned JSON report (see `FORMAT.md`).
@@ -80,6 +93,69 @@ impl Report {
     }
 }
 
+/// Read a saved artifact into the Framework VIEW-1 projection. The selected
+/// kind is validated independently of similarly shaped legacy JSON.
+pub fn import_evidence(kind: EvidenceKind, input: &str) -> Result<ImportedEvidence, ModelError> {
+    match kind {
+        EvidenceKind::Campaign => import_campaign(input),
+        EvidenceKind::Trace => import_trace(input),
+        EvidenceKind::Batch => import_batch(input),
+        EvidenceKind::Report => import_report(input),
+        EvidenceKind::RedactedReport => import_redacted_report(input),
+    }
+}
+
+fn import_report(input: &str) -> Result<ImportedEvidence, ModelError> {
+    let version = validate_source(EvidenceKind::Report, input)?;
+    let report = Report::from_json(input)?;
+    let mut view = EvidenceView::new(SourceReference::new(
+        EvidenceKind::Report,
+        version,
+        Evidence::Absent,
+        input,
+    ));
+    view.source.campaign_id = Evidence::observed(report.campaign_id);
+    view.target = Evidence::observed(report.target);
+    view.seed = Evidence::observed(Quantity::unsigned(report.seed.into(), None, None));
+    view.totals = Evidence::observed(totals_view(report.totals));
+    view.findings = Evidence::observed(report.findings.iter().map(FindingView::from).collect());
+    view.runs = Evidence::observed(
+        report
+            .runs
+            .into_iter()
+            .enumerate()
+            .map(|(position, run)| {
+                let mut view = RunView::new(
+                    position,
+                    RunFacts {
+                        outcome: run.outcome,
+                        has_applicable_verdicts: run.has_applicable_verdicts,
+                        expected_rejections: run.expected_rejections,
+                        compute_units: None,
+                    },
+                );
+                view.scenario_id = Evidence::observed(run.scenario_id);
+                view.name = Evidence::observed(run.name);
+                if let Some(error) = run.setup_error {
+                    view.setup_error = Evidence::observed(error);
+                }
+                view.provenance = Evidence::optional(run.provenance, Evidence::Unknown);
+                view.finding_ids = Evidence::observed(
+                    run.finding_ids
+                        .into_iter()
+                        .map(Evidence::observed)
+                        .collect(),
+                );
+                if run.outcome == OutcomeClass::SetupError {
+                    view.execution = Evidence::Absent;
+                }
+                view
+            })
+            .collect(),
+    );
+    Ok(ImportedEvidence::new(view, input))
+}
+
 const REDACTED_REPORT_VERSION: u32 = 1;
 
 /// Availability of evidence in a shareable report.
@@ -102,6 +178,22 @@ impl EvidenceAvailability {
             Self::Redacted
         } else {
             Self::Absent
+        }
+    }
+
+    fn details<T>(self) -> Evidence<T> {
+        match self {
+            Self::Absent => Evidence::Absent,
+            Self::Redacted => Evidence::Redacted,
+            Self::Observed | Self::Unavailable => Evidence::Unavailable,
+        }
+    }
+
+    fn reference(self) -> Evidence<()> {
+        if self == Self::Observed {
+            Evidence::observed(())
+        } else {
+            self.details()
         }
     }
 }
@@ -159,6 +251,159 @@ impl RedactedReport {
     pub fn matches_source(&self, source: &Campaign) -> bool {
         build_redacted_report(source).is_ok_and(|expected| *self == expected)
     }
+}
+
+fn import_redacted_report(input: &str) -> Result<ImportedEvidence, ModelError> {
+    let version = validate_source(EvidenceKind::RedactedReport, input)?;
+    let report = RedactedReport::from_json(input)?;
+    let mut view = EvidenceView::new(SourceReference::new(
+        EvidenceKind::RedactedReport,
+        version,
+        Evidence::Absent,
+        input,
+    ));
+    view.source.campaign_id = Evidence::optional(report.source_campaign_id, Evidence::Redacted);
+    view.source.source_campaign_sha256 = Evidence::observed(report.source_campaign_sha256);
+    view.target = Evidence::Redacted;
+    view.seed = Evidence::Redacted;
+    view.totals = Evidence::observed(totals_view(report.totals));
+    let mut findings = Vec::new();
+    view.runs = Evidence::observed(
+        report
+            .runs
+            .into_iter()
+            .enumerate()
+            .map(|(position, run)| {
+                let mut view = RunView::new(
+                    position,
+                    RunFacts {
+                        outcome: run.outcome,
+                        has_applicable_verdicts: run.has_applicable_verdicts,
+                        expected_rejections: None,
+                        compute_units: None,
+                    },
+                );
+                view.scenario_id = Evidence::optional(run.scenario_id, Evidence::Redacted);
+                view.name = Evidence::Redacted;
+                view.setup_error = run.setup_error.details();
+                view.trace = run.trace.reference();
+                view.finding_ids = Evidence::observed(
+                    run.findings
+                        .iter()
+                        .map(|finding| Evidence::optional(finding.id.clone(), Evidence::Redacted))
+                        .collect(),
+                );
+                findings.extend(run.findings.into_iter().map(|finding| FindingView {
+                    producer_namespace: PropertyNamespace::CampaignRegistry,
+                    run_position: Evidence::observed(position),
+                    id: Evidence::optional(finding.id, Evidence::Redacted),
+                    scenario_id: view.scenario_id.clone(),
+                    target: finding.details.details(),
+                    seed: finding.details.details(),
+                    invariant_id: finding.details.details(),
+                    class: finding.class,
+                    severity: finding.severity,
+                    expected: finding.details.details(),
+                    observed: finding.details.details(),
+                    deltas: finding.details.details(),
+                    logs: finding.logs.details(),
+                }));
+                view.execution = match run.trace {
+                    EvidenceAvailability::Absent => Evidence::Absent,
+                    EvidenceAvailability::Unavailable => Evidence::Unavailable,
+                    _ => {
+                        view.compute_units = Evidence::Redacted;
+                        view.provenance = Evidence::Unavailable;
+                        Evidence::observed(ExecutionView {
+                            model: Evidence::optional(run.observation_model, Evidence::Unknown),
+                            target: Evidence::Redacted,
+                            scenario_id: view.scenario_id.clone(),
+                            has_applicable_verdicts: view.has_applicable_verdicts.clone(),
+                            provenance: Evidence::Unavailable,
+                            accounts: Evidence::Redacted,
+                            raw_initial: Evidence::Unavailable,
+                            escrow_initial: Evidence::Unavailable,
+                            steps: run
+                                .steps
+                                .into_iter()
+                                .enumerate()
+                                .map(|(position, step)| {
+                                    let mut view = StepView::new(
+                                        position,
+                                        if step.succeeded {
+                                            ViewStatus::Succeeded
+                                        } else {
+                                            ViewStatus::Rejected
+                                        },
+                                    );
+                                    view.action = Evidence::Redacted;
+                                    view.recorded_index = Evidence::Redacted;
+                                    view.error = step.error.details();
+                                    view.logs = step.logs.details();
+                                    view.compute_units = Evidence::Redacted;
+                                    view
+                                })
+                                .collect(),
+                            required_properties: run.required_property_details.details(),
+                            required_positions: match run.required_property_details {
+                                EvidenceAvailability::Redacted | EvidenceAvailability::Observed => {
+                                    Evidence::observed(
+                                        run.required_positions
+                                            .into_iter()
+                                            .map(|position| PropertyPositionView {
+                                                property_index: position.property_index,
+                                                step_index: position.step_index,
+                                                status: match position.status {
+                                                    RedactedPropertyStatus::Held => {
+                                                        PropertyStatus::Held
+                                                    }
+                                                    RedactedPropertyStatus::Violated => {
+                                                        PropertyStatus::Violated
+                                                    }
+                                                    RedactedPropertyStatus::Inapplicable => {
+                                                        PropertyStatus::Inapplicable
+                                                    }
+                                                    RedactedPropertyStatus::Missing => {
+                                                        PropertyStatus::Missing
+                                                    }
+                                                    RedactedPropertyStatus::Unknown => {
+                                                        PropertyStatus::Unknown
+                                                    }
+                                                },
+                                                observation: if position.status
+                                                    == RedactedPropertyStatus::Missing
+                                                    && position.observation
+                                                        == EvidenceAvailability::Absent
+                                                {
+                                                    Evidence::Missing
+                                                } else {
+                                                    position.observation.reference()
+                                                },
+                                                diagnostic: match position.status {
+                                                    RedactedPropertyStatus::Held
+                                                    | RedactedPropertyStatus::Missing => {
+                                                        Evidence::Absent
+                                                    }
+                                                    RedactedPropertyStatus::Violated => {
+                                                        Evidence::Redacted
+                                                    }
+                                                    _ => Evidence::Unavailable,
+                                                },
+                                            })
+                                            .collect(),
+                                    )
+                                }
+                                state => state.details(),
+                            },
+                        })
+                    }
+                };
+                view
+            })
+            .collect(),
+    );
+    view.findings = Evidence::observed(findings);
+    Ok(ImportedEvidence::new(view, input))
 }
 
 /// Shareable run metadata. Its array position locates the original run.
@@ -403,27 +648,58 @@ pub enum ReportError {
     },
 }
 
-/// Build the structured report for a campaign.
+struct CampaignReport<'a> {
+    campaign: &'a Campaign,
+    totals: Totals,
+    facts: Vec<RunFacts>,
+}
+
+impl<'a> CampaignReport<'a> {
+    fn new(campaign: &'a Campaign) -> Self {
+        Self {
+            campaign,
+            totals: campaign.totals(),
+            facts: campaign.runs.iter().map(RunFacts::from_run).collect(),
+        }
+    }
+
+    fn runs(&self) -> impl Iterator<Item = (&'a RunRecord, RunFacts)> + '_ {
+        self.campaign.runs.iter().zip(self.facts.iter().copied())
+    }
+
+    fn compute_units(&self) -> u128 {
+        self.facts
+            .iter()
+            .filter_map(|facts| facts.compute_units)
+            .sum()
+    }
+}
+
+/// Build the structured schema-v1 report for a campaign.
 pub fn build_report(c: &Campaign) -> Report {
+    build_report_from(&CampaignReport::new(c))
+}
+
+fn build_report_from(report: &CampaignReport<'_>) -> Report {
+    let c = report.campaign;
     Report {
         schema_version: SCHEMA_VERSION,
         tokenscope_version: TOOL_VERSION.to_string(),
         campaign_id: c.id.clone(),
         target: c.target.clone(),
         seed: c.seed,
-        totals: c.totals(),
-        runs: c
-            .runs
-            .iter()
-            .map(|r| RunSummary {
+        totals: report.totals,
+        runs: report
+            .runs()
+            .map(|(r, facts)| RunSummary {
                 scenario_id: r.scenario_id.clone(),
                 name: r.scenario.name.clone(),
                 outcome: r.outcome,
                 setup_error: r.setup_error.clone(),
                 finding_ids: r.findings.iter().map(|f| f.id.clone()).collect(),
                 provenance: r.trace.as_ref().and_then(|trace| trace.provenance.clone()),
-                has_applicable_verdicts: applicable_verdicts(r),
-                expected_rejections: expected_rejections(r),
+                has_applicable_verdicts: facts.has_applicable_verdicts,
+                expected_rejections: facts.expected_rejections,
             })
             .collect(),
         findings: c.findings().cloned().collect(),
@@ -432,8 +708,39 @@ pub fn build_report(c: &Campaign) -> Report {
 
 /// Render the JSON report.
 pub fn render_json(c: &Campaign) -> String {
-    serde_json::to_string_pretty(&build_report(c)).expect("report serialization is infallible")
+    render_json_from(&CampaignReport::new(c))
+}
+
+fn render_json_from(report: &CampaignReport<'_>) -> String {
+    serde_json::to_string_pretty(&build_report_from(report))
+        .expect("report serialization is infallible")
         + "\n"
+}
+
+/// Render the canonical display JSON from a validated saved artifact.
+pub fn render_view_json(view: &EvidenceView) -> String {
+    serde_json::to_string_pretty(view).expect("view serialization is infallible") + "\n"
+}
+
+/// Render saved run and step states without requiring a replay or the original source.
+pub fn render_view_text(view: &EvidenceView) -> String {
+    fn execution_text(text: &mut String, execution: &Evidence<ExecutionView>) {
+        if let Some(execution) = execution.value() {
+            for step in &execution.steps {
+                writeln!(text, "  step {} {}", step.position, step.status.label()).unwrap();
+            }
+        }
+    }
+
+    let mut text = String::new();
+    if let Some(runs) = view.runs.value() {
+        for run in runs {
+            writeln!(text, "run {} {}", run.position, run.status.label()).unwrap();
+            execution_text(&mut text, &run.execution);
+        }
+    }
+    execution_text(&mut text, &view.execution);
+    text
 }
 
 fn xml_text(value: &str) -> String {
@@ -459,7 +766,12 @@ fn xml_text(value: &str) -> String {
 
 /// Render deterministic JUnit XML, with setup errors and invariant failures reported separately.
 pub fn render_junit(c: &Campaign) -> String {
-    let totals = c.totals();
+    render_junit_from(&CampaignReport::new(c))
+}
+
+fn render_junit_from(report: &CampaignReport<'_>) -> String {
+    let c = report.campaign;
+    let totals = report.totals;
     let target = xml_text(&c.target);
     let mut xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n  <testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" errors=\"{}\" skipped=\"{}\">\n",
@@ -469,7 +781,7 @@ pub fn render_junit(c: &Campaign) -> String {
         totals.setup_errors,
         totals.execution_failures,
     );
-    for (index, run) in c.runs.iter().enumerate() {
+    for (index, (run, facts)) in report.runs().enumerate() {
         let name = xml_text(&format!(
             "{} [{} #{}]",
             run.scenario.name,
@@ -477,23 +789,24 @@ pub fn render_junit(c: &Campaign) -> String {
             index + 1
         ));
         writeln!(xml, "    <testcase classname=\"{target}\" name=\"{name}\">").unwrap();
-        match run.outcome {
+        match facts.outcome {
             OutcomeClass::Pass => {
-                let detail = xml_text(&run_detail(run));
+                let detail = xml_text(&run_detail(run, facts));
                 writeln!(xml, "      <system-out>{detail}</system-out>").unwrap();
             }
             OutcomeClass::SetupError => {
-                let detail = xml_text(run.setup_error.as_deref().unwrap_or("setup failed"));
+                let detail = xml_text(&run_detail(run, facts));
                 writeln!(xml, "      <error type=\"setup-error\">{detail}</error>").unwrap();
             }
             OutcomeClass::ExecutionFailure => {
-                xml.push_str("      <skipped message=\"execution rejected without an invariant violation\"/>\n");
+                let detail = xml_text(&run_detail(run, facts));
+                writeln!(xml, "      <skipped message=\"{detail}\"/>").unwrap();
             }
             OutcomeClass::InvariantViolation | OutcomeClass::SuspectedVulnerability => {
                 writeln!(
                     xml,
                     "      <failure type=\"{}\">",
-                    outcome_label(run.outcome)
+                    outcome_label(facts.outcome)
                 )
                 .unwrap();
                 for finding in &run.findings {
@@ -512,39 +825,26 @@ pub fn render_junit(c: &Campaign) -> String {
     xml
 }
 
-fn applicable_verdicts(run: &RunRecord) -> Option<bool> {
-    run.trace.as_ref()?.has_applicable_verdicts
-}
-
-fn expected_rejections(run: &RunRecord) -> Option<usize> {
-    Some(
-        run.trace
-            .as_ref()?
-            .steps
-            .iter()
-            .filter(|step| {
-                step.action.expects_rejection() && matches!(step.status, StepStatus::Failed { .. })
-            })
-            .count(),
-    )
-}
-
-fn run_detail(run: &RunRecord) -> String {
-    let mut detail = match (run.outcome, applicable_verdicts(run)) {
-        (OutcomeClass::SetupError, _) => {
+fn run_detail(run: &RunRecord, facts: RunFacts) -> String {
+    let status = facts.status();
+    let detail = match facts.outcome {
+        OutcomeClass::SetupError => {
             return run
                 .setup_error
                 .clone()
                 .unwrap_or_else(|| "setup failed".into());
         }
-        (OutcomeClass::InvariantViolation, _) => "invariant violation recorded",
-        (OutcomeClass::SuspectedVulnerability, _) => "see findings",
-        (_, Some(true)) => "applicable invariant checks held",
-        (_, Some(false)) => "no applicable invariant checks",
-        (_, None) => "invariant applicability unavailable",
-    }
-    .to_string();
-    if let Some(count) = expected_rejections(run).filter(|&count| count > 0) {
+        OutcomeClass::InvariantViolation => "invariant violation recorded",
+        OutcomeClass::SuspectedVulnerability => "see findings",
+        OutcomeClass::ExecutionFailure => "execution rejected without an invariant violation",
+        OutcomeClass::Pass => match status {
+            ViewStatus::Held => "applicable invariant checks held",
+            ViewStatus::Untested => "no applicable invariant checks",
+            _ => "invariant applicability unavailable",
+        },
+    };
+    let mut detail = format!("{} ({detail})", status.label());
+    if let Some(count) = facts.expected_rejections.filter(|&count| count > 0) {
         write!(detail, "; expected rejections: {count}").unwrap();
     }
     detail
@@ -587,14 +887,13 @@ pub fn render_finding_text(f: &Finding) -> String {
 
 /// Render the human-readable campaign report.
 pub fn render_text(c: &Campaign) -> String {
-    let t = c.totals();
-    let total_cu: u64 = c
-        .runs
-        .iter()
-        .filter_map(|r| r.trace.as_ref())
-        .flat_map(|tr| &tr.steps)
-        .map(|s| s.compute_units)
-        .sum();
+    render_text_from(&CampaignReport::new(c))
+}
+
+fn render_text_from(report: &CampaignReport<'_>) -> String {
+    let c = report.campaign;
+    let t = report.totals;
+    let total_cu = report.compute_units();
     let cu_summary = if total_cu > 0 {
         format!(" | compute units {} CU", total_cu)
     } else {
@@ -613,22 +912,18 @@ pub fn render_text(c: &Campaign) -> String {
         t.findings,
         cu_summary
     );
-    for r in &c.runs {
-        let cu_str = r.trace.as_ref().map_or(String::new(), |tr| {
-            let cu: u64 = tr.steps.iter().map(|s| s.compute_units).sum();
-            if cu > 0 {
-                format!(" ({} CU)", cu)
-            } else {
-                String::new()
-            }
-        });
+    for (r, facts) in report.runs() {
+        let cu_str = facts.compute_units.map_or_else(
+            || " (compute units unavailable)".into(),
+            |cu| format!(" ({cu} CU)"),
+        );
         s.push_str(&format!(
             "  {:<22} {:<32} {}{}  ({})\n",
-            outcome_label(r.outcome),
+            outcome_label(facts.outcome),
             r.scenario.name,
             r.scenario_id,
             cu_str,
-            run_detail(r)
+            run_detail(r, facts)
         ));
     }
     if t.findings > 0 {
@@ -644,14 +939,13 @@ pub fn render_text(c: &Campaign) -> String {
 
 /// Render the Markdown campaign report.
 pub fn render_markdown(c: &Campaign) -> String {
-    let t = c.totals();
-    let total_cu: u64 = c
-        .runs
-        .iter()
-        .filter_map(|r| r.trace.as_ref())
-        .flat_map(|tr| &tr.steps)
-        .map(|s| s.compute_units)
-        .sum();
+    render_markdown_from(&CampaignReport::new(c))
+}
+
+fn render_markdown_from(report: &CampaignReport<'_>) -> String {
+    let c = report.campaign;
+    let t = report.totals;
+    let total_cu = report.compute_units();
     let cu_metric_row = if total_cu > 0 {
         format!("| **Total Compute Units** | `{} CU` |\n", total_cu)
     } else {
@@ -688,21 +982,16 @@ pub fn render_markdown(c: &Campaign) -> String {
         cu_metric_row
     );
 
-    for r in &c.runs {
-        let detail = run_detail(r);
-        let cu_val = r.trace.as_ref().map_or("-".to_string(), |tr| {
-            let cu: u64 = tr.steps.iter().map(|s| s.compute_units).sum();
-            if cu > 0 {
-                format!("`{} CU`", cu)
-            } else {
-                "-".to_string()
-            }
-        });
+    for (r, facts) in report.runs() {
+        let detail = run_detail(r, facts);
+        let cu_val = facts
+            .compute_units
+            .map_or_else(|| "unavailable".into(), |cu| format!("`{cu} CU`"));
         s.push_str(&format!(
             "| `{}` | {} | `{}` | {} | {} |\n",
             r.scenario_id,
             r.scenario.name.replace('|', "\\|"),
-            outcome_label(r.outcome),
+            outcome_label(facts.outcome),
             cu_val,
             detail.replace('|', "\\|")
         ));
@@ -762,8 +1051,21 @@ pub fn render_markdown(c: &Campaign) -> String {
 
 /// Render the SARIF 2.1.0 report for code-scanning and CI integration.
 pub fn render_sarif(c: &Campaign) -> String {
+    render_sarif_from(&CampaignReport::new(c))
+}
+
+fn sarif_level(severity: Severity) -> &'static str {
+    match severity {
+        Severity::High => "error",
+        Severity::Medium => "warning",
+        Severity::Low | Severity::Info => "note",
+    }
+}
+
+fn render_sarif_from(report: &CampaignReport<'_>) -> String {
     use std::collections::BTreeMap;
 
+    let c = report.campaign;
     let mut rules_map = BTreeMap::new();
     for f in c.findings() {
         rules_map.entry(&f.invariant_id).or_insert_with(|| {
@@ -774,11 +1076,7 @@ pub fn render_sarif(c: &Campaign) -> String {
                     "text": format!("Token-2022 invariant violation: {}", f.invariant_id)
                 },
                 "defaultConfiguration": {
-                    "level": match f.severity {
-                        tokenscope_model::Severity::High => "error",
-                        tokenscope_model::Severity::Medium => "warning",
-                        tokenscope_model::Severity::Low | tokenscope_model::Severity::Info => "note",
-                    }
+                    "level": sarif_level(f.severity)
                 }
             })
         });
@@ -786,14 +1084,9 @@ pub fn render_sarif(c: &Campaign) -> String {
     let rules: Vec<_> = rules_map.into_values().collect();
 
     let results: Vec<_> = c.findings().map(|f| {
-        let level = match f.severity {
-            tokenscope_model::Severity::High => "error",
-            tokenscope_model::Severity::Medium => "warning",
-            tokenscope_model::Severity::Low | tokenscope_model::Severity::Info => "note",
-        };
         serde_json::json!({
             "ruleId": f.invariant_id,
-            "level": level,
+            "level": sarif_level(f.severity),
             "message": {
                 "text": format!("Invariant {}: expected {}, observed {}", f.invariant_id, f.expected, f.observed)
             },
@@ -817,6 +1110,21 @@ pub fn render_sarif(c: &Campaign) -> String {
         })
     }).collect();
 
+    let run_evidence: Vec<_> = report
+        .runs()
+        .enumerate()
+        .map(|(position, (run, facts))| {
+            serde_json::json!({
+                "position": position,
+                "scenarioId": run.scenario_id,
+                "outcome": facts.outcome,
+                "status": facts.status(),
+                "hasApplicableVerdicts": facts.has_applicable_verdicts,
+            "expectedRejections": facts.expected_rejections.map(|count| count.to_string()),
+            "computeUnits": facts.compute_units.map(|count| count.to_string())
+            })
+        })
+        .collect();
     let sarif = serde_json::json!({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
@@ -830,7 +1138,8 @@ pub fn render_sarif(c: &Campaign) -> String {
                         "rules": rules
                     }
                 },
-                "results": results
+                "results": results,
+                "properties": { "runEvidence": run_evidence }
             }
         ]
     });
@@ -876,6 +1185,7 @@ pub struct Artifacts {
 
 /// Write `<dir>/<campaign-id>/{campaign.json,report.json,report.txt,report.md,report.sarif,report.junit.xml,findings/*,scenarios/*}`.
 pub fn write_artifacts(c: &Campaign, out_dir: &Path) -> Result<Artifacts, ReportError> {
+    let report = CampaignReport::new(c);
     let dir = out_dir.join(&c.id);
     let campaign = dir.join("campaign.json");
     let report_json = dir.join("report.json");
@@ -884,11 +1194,11 @@ pub fn write_artifacts(c: &Campaign, out_dir: &Path) -> Result<Artifacts, Report
     let report_sarif = dir.join("report.sarif");
     let report_junit = dir.join("report.junit.xml");
     write(&campaign, &(c.to_json() + "\n"))?;
-    write(&report_json, &render_json(c))?;
-    write(&report_text, &render_text(c))?;
-    write(&report_markdown, &render_markdown(c))?;
-    write(&report_sarif, &render_sarif(c))?;
-    write(&report_junit, &render_junit(c))?;
+    write(&report_json, &render_json_from(&report))?;
+    write(&report_text, &render_text_from(&report))?;
+    write(&report_markdown, &render_markdown_from(&report))?;
+    write(&report_sarif, &render_sarif_from(&report))?;
+    write(&report_junit, &render_junit_from(&report))?;
     let mut findings = Vec::new();
     let mut scenarios = Vec::new();
     for f in c.findings() {

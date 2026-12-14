@@ -407,3 +407,342 @@ fn junit_distinguishes_outcomes_and_escapes_evidence() {
     assert!(xml.contains("bad &lt;fixture&gt;\u{fffd}"));
     assert!(xml.contains("<skipped"));
 }
+
+#[test]
+fn view_import_preserves_exact_generic_quantities_and_required_scope() {
+    use tokenscope_model::evidence_view::PropertyStatus;
+    use tokenscope_model::{ObservedValueFlow, RawAccount, RawSnapshot};
+
+    let mut c = private_campaign();
+    c.seed = u64::MAX;
+    let trace = c.runs[0].trace.as_mut().unwrap();
+    trace.steps[0]
+        .observation
+        .as_mut()
+        .unwrap()
+        .value_flows
+        .push(ObservedValueFlow {
+            asset: "asset".into(),
+            account: "account".into(),
+            role: "vault".into(),
+            owner: String::new(),
+            before: i128::MAX,
+            after: 0,
+            delta: i128::MIN,
+            kind: "balance".into(),
+        });
+    trace.steps[0].raw_after = Some(RawSnapshot {
+        accounts: vec![RawAccount {
+            address: "synthetic".into(),
+            owner: "synthetic-owner".into(),
+            lamports: u64::MAX,
+            executable: false,
+            data_hex: String::new(),
+            data_len: 0,
+        }],
+        total_lamports: u64::MAX,
+    });
+    let digest = trace.observation_sha256();
+    trace
+        .required_property_evidence
+        .as_mut()
+        .unwrap()
+        .observation_sha256 = digest;
+    let input = format!(" \n{}\n", c.to_json());
+
+    let imported = import_evidence(EvidenceKind::Campaign, &input).unwrap();
+    assert_eq!(imported.source_json(), input);
+    assert_eq!(imported.view.source.kind, EvidenceKind::Campaign);
+    assert_eq!(
+        imported.view.seed.value().unwrap().decimal(),
+        u64::MAX.to_string()
+    );
+    let run = &imported.view.runs.value().unwrap()[0];
+    let execution = run.execution.value().unwrap();
+    assert_eq!(
+        execution.model,
+        Evidence::observed(ObservationModel::Generic)
+    );
+    assert_eq!(execution.escrow_initial, Evidence::Absent);
+    let step = &execution.steps[0];
+    assert_eq!(step.position, 0);
+    assert_eq!(step.recorded_index.value().unwrap().decimal(), "42");
+    assert_eq!(
+        step.action_amount.value().unwrap().decimal(),
+        "9007199254740993"
+    );
+    assert_eq!(step.escrow_before, Evidence::Absent);
+    assert_eq!(step.raw_before, Evidence::Unavailable);
+    let raw = step.raw_after.value().unwrap();
+    assert_eq!(raw.accounts[0].lamports.decimal(), "18446744073709551615");
+    assert_eq!(raw.accounts[0].lamports.scale(), Some(9));
+    let flow = &step.observation.value().unwrap().value_flows[0];
+    assert_eq!(flow.before.decimal(), i128::MAX.to_string());
+    assert_eq!(flow.after.decimal(), "0");
+    assert_eq!(flow.delta.decimal(), i128::MIN.to_string());
+    assert_eq!(flow.delta.unit(), Some("asset"));
+    assert_eq!(flow.delta.scale(), None);
+
+    let positions = execution.required_positions.value().unwrap();
+    assert_eq!(positions[0].status, PropertyStatus::Violated);
+    assert_eq!(positions[0].observation, Evidence::observed(()));
+    assert_eq!(positions[1].status, PropertyStatus::Missing);
+    assert_eq!(positions[1].observation, Evidence::Missing);
+    assert!(!execution.required_properties.value().unwrap().complete);
+    assert_eq!(
+        execution.required_properties.value().unwrap().satisfied,
+        Evidence::observed(false)
+    );
+    assert!(
+        serde_json::to_string(&imported.view)
+            .unwrap()
+            .contains("\"9007199254740993\"")
+    );
+}
+
+#[test]
+fn view_import_distinguishes_legacy_report_and_redacted_evidence() {
+    use tokenscope_model::evidence_view::DisplayValue;
+
+    let legacy = include_str!("../../../fuzz/corpus/parse_campaign/cp_4f9c4e631b104655.json");
+    let view = import_evidence(EvidenceKind::Campaign, legacy).unwrap();
+    assert_eq!(view.source_json(), legacy);
+    let run = &view.view.runs.value().unwrap()[0];
+    assert_eq!(run.has_applicable_verdicts, Evidence::Unknown);
+    let trace = run.execution.value().unwrap();
+    assert_eq!(trace.required_properties, Evidence::Unknown);
+    let escrow = trace.escrow_initial.value().unwrap();
+    assert!(
+        matches!(&escrow["issuer_balance"], DisplayValue::Integer(value) if value.decimal() == "0")
+    );
+    assert_eq!(escrow["vault_withheld"], DisplayValue::Absent);
+    let mut legacy_shape: serde_json::Value = serde_json::from_str(legacy).unwrap();
+    legacy_shape["runs"][0]["trace"]["initial"]
+        .as_object_mut()
+        .unwrap()
+        .remove("issuer_balance");
+    let older = import_evidence(EvidenceKind::Campaign, &legacy_shape.to_string()).unwrap();
+    let initial = older.view.runs.value().unwrap()[0]
+        .execution
+        .value()
+        .unwrap()
+        .escrow_initial
+        .value()
+        .unwrap();
+    assert_eq!(initial["issuer_balance"], DisplayValue::Unknown);
+
+    let c = private_campaign();
+    let report_json = render_json(&c);
+    let report = import_evidence(EvidenceKind::Report, &report_json).unwrap();
+    assert_eq!(
+        report.view.source.campaign_id,
+        Evidence::observed(c.id.clone())
+    );
+    let runs = report.view.runs.value().unwrap();
+    assert_eq!(runs[0].execution, Evidence::Unavailable);
+    assert_eq!(runs[0].has_applicable_verdicts, Evidence::observed(true));
+    assert_eq!(runs[2].execution, Evidence::Absent);
+    let redacted_json = render_redacted_json(&c).unwrap();
+    let redacted = import_evidence(EvidenceKind::RedactedReport, &redacted_json).unwrap();
+    let run = &redacted.view.runs.value().unwrap()[0];
+    assert_eq!(run.trace, Evidence::Redacted);
+    assert_eq!(
+        run.execution.value().unwrap().steps[0].logs,
+        Evidence::Redacted
+    );
+    assert_eq!(
+        run.execution.value().unwrap().required_properties,
+        Evidence::Redacted
+    );
+    assert_eq!(
+        run.execution
+            .value()
+            .unwrap()
+            .required_positions
+            .value()
+            .unwrap()[1]
+            .observation,
+        Evidence::Missing
+    );
+    assert_eq!(redacted.view.target, Evidence::Redacted);
+    assert!(
+        !serde_json::to_string(&redacted.view)
+            .unwrap()
+            .contains("private-")
+    );
+    assert!(import_evidence(EvidenceKind::Report, legacy).is_err());
+    assert!(import_evidence(EvidenceKind::Campaign, &report_json).is_err());
+    assert!(import_evidence(EvidenceKind::Batch, &report_json).is_err());
+    assert!(matches!(
+        import_evidence(
+            EvidenceKind::Campaign,
+            &legacy.replace("\"schema_version\": 1", "\"schema_version\": 99")
+        ),
+        Err(ModelError::UnsupportedSchema { found: 99, .. })
+    ));
+}
+
+#[test]
+fn view_import_keeps_batch_diagnostics_and_call_statuses_separate() {
+    use tokenscope_model::evidence_view::PropertyNamespace;
+
+    let step = |status| {
+        serde_json::json!({
+            "status": status, "revert_reason": "", "compute_units": u64::MAX, "logs": [],
+            "value_flows": [], "state_deltas": [], "privilege_changes": [],
+            "raw_before": {"accounts": [], "total_lamports": 0},
+            "raw_after": {"accounts": [], "total_lamports": 0}
+        })
+    };
+    let mut batch = serde_json::json!({
+        "kind": "batch", "schema_version": 1, "batch_id": "synthetic-batch",
+        "call_names": ["one", "two", "three", "four", "five", "unpaired"],
+        "target_id": "synthetic", "accounts": {},
+        "raw_initial": {"accounts": [], "total_lamports": 0},
+        "steps": [step("unsupported"), step("untested"), step("reverted"), step("failed"), step("ok")],
+        "findings": [{
+            "rule_id": "INV-ACCT-001", "title": "batch check", "severity": "warning",
+            "step_index": 0, "step": "one", "message": "cannot evaluate an operand"
+        }]
+    });
+    let import = import_evidence(EvidenceKind::Batch, &batch.to_string()).unwrap();
+    assert_eq!(
+        import.view.source.id,
+        Evidence::observed("synthetic-batch".into())
+    );
+    assert_eq!(import.view.runs, Evidence::Absent);
+    let steps = &import.view.execution.value().unwrap().steps;
+    assert_eq!(
+        steps.iter().map(|step| step.status).collect::<Vec<_>>(),
+        [
+            ViewStatus::Unsupported,
+            ViewStatus::Untested,
+            ViewStatus::Rejected,
+            ViewStatus::Failed,
+            ViewStatus::Succeeded,
+            ViewStatus::Unavailable,
+        ]
+    );
+    assert_eq!(steps[5].observation, Evidence::Missing);
+    let text = render_view_text(&import.view);
+    for (position, status) in [
+        "unsupported",
+        "untested",
+        "rejected",
+        "failed",
+        "succeeded",
+        "unavailable",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(text.contains(&format!("step {position} {status}")));
+    }
+    let checks = import.view.batch_checks.value().unwrap();
+    assert_eq!(checks[0].producer_namespace, PropertyNamespace::BatchCheck);
+    assert_eq!(checks[0].status, PropertyStatus::Unknown);
+    assert_eq!(import.view.findings, Evidence::Absent);
+    for key in ["schema_version", "kind", "batch_id", "call_names"] {
+        batch.as_object_mut().unwrap().remove(key);
+    }
+    let legacy = import_evidence(EvidenceKind::Batch, &batch.to_string()).unwrap();
+    assert_eq!(legacy.view.source.schema_version, Evidence::Unknown);
+    assert_eq!(legacy.view.source.id, Evidence::Unknown);
+}
+
+#[test]
+fn all_report_formats_use_shared_statuses_and_keep_exact_compute_counts() {
+    let source = private_campaign();
+    let mut held = source.runs[0].clone();
+    held.outcome = OutcomeClass::Pass;
+    held.findings.clear();
+    let trace = held.trace.as_mut().unwrap();
+    trace.required_property_evidence = None;
+    trace.steps[0].status = StepStatus::Ok;
+    trace.steps[0].compute_units = u64::MAX;
+    trace.steps.push(trace.steps[0].clone());
+
+    let mut untested = held.clone();
+    untested.trace.as_mut().unwrap().has_applicable_verdicts = Some(false);
+    untested.trace.as_mut().unwrap().steps.clear();
+    let mut rejected = source.runs[0].clone();
+    rejected.outcome = OutcomeClass::ExecutionFailure;
+    rejected.findings.clear();
+    rejected.trace.as_mut().unwrap().has_applicable_verdicts = Some(false);
+    rejected.trace.as_mut().unwrap().steps[0].compute_units = 0;
+    let c = Campaign::new(
+        "synthetic".into(),
+        0,
+        vec![
+            held,
+            untested,
+            source.runs[1].clone(),
+            rejected,
+            source.runs[2].clone(),
+        ],
+    );
+
+    let expected = [
+        ViewStatus::Held,
+        ViewStatus::Untested,
+        ViewStatus::Unavailable,
+        ViewStatus::Rejected,
+        ViewStatus::Failed,
+    ];
+    let json = render_json(&c);
+    let report = Report::from_json(&json).unwrap();
+    assert_eq!(
+        report
+            .runs
+            .iter()
+            .map(RunSummary::view_status)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let imported = import_evidence(EvidenceKind::Report, &json).unwrap();
+    assert_eq!(
+        imported
+            .view
+            .runs
+            .value()
+            .unwrap()
+            .iter()
+            .map(|run| run.status)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let view_json: serde_json::Value =
+        serde_json::from_str(&render_view_json(&imported.view)).unwrap();
+    assert_eq!(
+        view_json["runs"]["value"][1]["has_applicable_verdicts"]["value"],
+        false
+    );
+    assert_eq!(
+        view_json["runs"]["value"][2]["has_applicable_verdicts"]["state"],
+        "unknown"
+    );
+    let sarif: serde_json::Value = serde_json::from_str(&render_sarif(&c)).unwrap();
+    let sarif_runs = sarif["runs"][0]["properties"]["runEvidence"]
+        .as_array()
+        .unwrap();
+    for (entry, status) in sarif_runs.iter().zip(expected) {
+        assert_eq!(entry["status"], status.label());
+    }
+    assert_eq!(sarif_runs[1]["hasApplicableVerdicts"], false);
+    assert!(sarif_runs[2]["hasApplicableVerdicts"].is_null());
+
+    let text = render_text(&c);
+    let markdown = render_markdown(&c);
+    let junit = render_junit(&c);
+    for status in ["held (", "untested (", "unavailable (", "rejected ("] {
+        for output in [&text, &markdown, &junit] {
+            assert!(output.contains(status));
+        }
+    }
+    assert!(junit.contains(r#"failures="0" errors="1" skipped="1""#));
+    assert!(text.contains("36893488147419103230 CU"));
+    assert!(text.contains("(0 CU)"));
+    assert!(text.contains("(compute units unavailable)"));
+    assert!(markdown.contains("36893488147419103230 CU"));
+    assert!(markdown.contains("`0 CU`"));
+}

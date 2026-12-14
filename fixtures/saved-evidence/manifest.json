@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "contract": "VIEW-1",
+  "view_version": 1,
+  "samples": [
+    {
+      "path": "campaign-v1.json",
+      "kind": "campaign",
+      "schema_version": 1,
+      "sha256": "ef4ed57281d4d24c7e2f921e65025d173c1d2000f490b6ac6d4f953812f86851",
+      "description": "Owned corrected campaign with a held required PROPERTY-1 position."
+    },
+    {
+      "path": "report-v1.json",
+      "kind": "report",
+      "schema_version": 1,
+      "sha256": "27f10b72781bea8d1622da4fae104c5674b942cc5b9e41474b40024b3b51d363",
+      "description": "Report for the corrected campaign. The report carries run summaries and references the campaign."
+    },
+    {
+      "path": "batch-v1.json",
+      "kind": "batch",
+      "schema_version": 1,
+      "sha256": "e045f732f95fa0489f4173e9dd06b50ca0778482f887d8ebc9b63c003f4ea816",
+      "description": "Synthetic batch statuses, signed flow, missing call observation and unresolved batch check."
+    },
+    {
+      "path": "legacy.json",
+      "kind": "campaign",
+      "schema_version": 1,
+      "sha256": "b69b2291ab1d8f5ab885bf5af0ad120c90e49e87b5ecfcbe5d11e24b4f8e1824",
+      "description": "Owned archived schema-v1 campaign with unknown applicability and required history."
+    },
+    {
+      "path": "missing.json",
+      "kind": "redacted_campaign_report",
+      "schema_version": 1,
+      "sha256": "6f80a3307f15d258aa47f98a99fec6bf6afa675163a9f97ece00de7f224f45f2",
+      "description": "Synthetic redacted report with partial required coverage, explicit false applicability and an absent setup trace."
+    },
+    {
+      "path": "exact-amounts.json",
+      "kind": "campaign",
+      "schema_version": 1,
+      "sha256": "b2302e8d50ece0b40d706487c99926ffe2417be7284683ff0fcfd048dfd5f90f",
+      "description": "Synthetic generic observations with signed 128-bit flows, raw lamports and amounts above 2^53−1."
+    }
+  ]
+}

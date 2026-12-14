@@ -1,0 +1,77 @@
+{
+  "kind": "redacted_campaign_report",
+  "schema_version": 1,
+  "source_campaign_id": "cp_7be2f2131d0d7e80",
+  "source_campaign_sha256": "1624f9d7a4ec5b78ed0273c34c5714c97bd3d7480a6d2d59b226ad9c0f636fac",
+  "totals": {
+    "executed": 3,
+    "passed": 2,
+    "execution_failures": 0,
+    "invariant_violations": 0,
+    "setup_errors": 1,
+    "findings": 0
+  },
+  "runs": [
+    {
+      "scenario_id": "sc_887f80cfe420065b",
+      "outcome": "pass",
+      "setup_error": "absent",
+      "trace": "redacted",
+      "observation_model": "escrow",
+      "has_applicable_verdicts": true,
+      "steps": [
+        {
+          "succeeded": true,
+          "logs": "redacted",
+          "error": "absent"
+        }
+      ],
+      "required_property_details": "redacted",
+      "required_positions": [
+        {
+          "property_index": 0,
+          "step_index": 0,
+          "status": "held",
+          "observation": "redacted"
+        },
+        {
+          "property_index": 0,
+          "step_index": 1,
+          "status": "missing",
+          "observation": "absent"
+        }
+      ],
+      "findings": []
+    },
+    {
+      "scenario_id": "sc_887f80cfe420065b",
+      "outcome": "pass",
+      "setup_error": "absent",
+      "trace": "redacted",
+      "observation_model": "escrow",
+      "has_applicable_verdicts": false,
+      "steps": [
+        {
+          "succeeded": true,
+          "logs": "redacted",
+          "error": "absent"
+        }
+      ],
+      "required_property_details": "unavailable",
+      "required_positions": [],
+      "findings": []
+    },
+    {
+      "scenario_id": "sc_887f80cfe420065b",
+      "outcome": "setup_error",
+      "setup_error": "redacted",
+      "trace": "absent",
+      "observation_model": null,
+      "has_applicable_verdicts": null,
+      "steps": [],
+      "required_property_details": "unavailable",
+      "required_positions": [],
+      "findings": []
+    }
+  ]
+}
