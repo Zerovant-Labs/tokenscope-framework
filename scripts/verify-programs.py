@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 from pathlib import Path
+import platform
 
 
 PROGRAMS = (
@@ -35,7 +36,15 @@ def main():
             digest = hashlib.file_digest(program, "sha256").hexdigest()
         actual.append(f"{digest}  {name}\n")
 
-    expected = Path(__file__).resolve().parents[1] / "fixtures" / manifest
+    expected = Path(__file__).resolve().parents[1] / "fixtures"
+    if args.anchor_demo:
+        host = f"{platform.system().lower()}-{platform.machine().lower()}"
+        expected /= f"anchor-{host}.SHA256SUMS"
+        if not expected.is_file():
+            parser.exit(1, f"no pinned Anchor demo checksums for {host}\n")
+    else:
+        expected /= manifest
+
     if expected.read_text().splitlines(keepends=True) != actual:
         observed = "".join(actual)
         parser.exit(

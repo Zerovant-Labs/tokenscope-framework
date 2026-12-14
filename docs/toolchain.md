@@ -42,6 +42,11 @@ verification. Build outputs and generated keypairs stay out of Git.
 The [Anchor demonstration](../demo/README.md) has its own lockfile. Run
 `./scripts/build-anchor-demo.sh` to build the test-only ELF and copy the
 matching IDL to `target/demo`. Set `TOKENSCOPE_DEMO_DIR` to redirect the output.
-Both files are verified against the [Anchor manifest](../fixtures/ANCHOR_SHA256SUMS)
-before installation. The [TokenScope product toolchain guide](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/toolchain.md)
+Both files are verified using the pinned manifest for
+[macOS arm64](../fixtures/anchor-darwin-arm64.SHA256SUMS) or
+[Linux x86-64](../fixtures/anchor-linux-x86_64.SHA256SUMS).
+The build driver installs the selected manifest as `ANCHOR_SHA256SUMS`.
+The platform-tools standard library embeds a host-specific source path in
+this ELF. The IDL digest is shared by both hosts.
+The [TokenScope product toolchain guide](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/toolchain.md)
 covers installation and distribution checks.
