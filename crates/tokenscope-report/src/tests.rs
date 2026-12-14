@@ -624,6 +624,20 @@ fn view_import_keeps_batch_diagnostics_and_call_statuses_separate() {
         ]
     );
     assert_eq!(steps[5].observation, Evidence::Missing);
+    let text = render_view_text(&import.view);
+    for (position, status) in [
+        "unsupported",
+        "untested",
+        "rejected",
+        "failed",
+        "succeeded",
+        "unavailable",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(text.contains(&format!("step {position} {status}")));
+    }
     let checks = import.view.batch_checks.value().unwrap();
     assert_eq!(checks[0].producer_namespace, PropertyNamespace::BatchCheck);
     assert_eq!(checks[0].status, PropertyStatus::Unknown);
@@ -634,4 +648,101 @@ fn view_import_keeps_batch_diagnostics_and_call_statuses_separate() {
     let legacy = import_evidence(EvidenceKind::Batch, &batch.to_string()).unwrap();
     assert_eq!(legacy.view.source.schema_version, Evidence::Unknown);
     assert_eq!(legacy.view.source.id, Evidence::Unknown);
+}
+
+#[test]
+fn all_report_formats_use_shared_statuses_and_keep_exact_compute_counts() {
+    let source = private_campaign();
+    let mut held = source.runs[0].clone();
+    held.outcome = OutcomeClass::Pass;
+    held.findings.clear();
+    let trace = held.trace.as_mut().unwrap();
+    trace.required_property_evidence = None;
+    trace.steps[0].status = StepStatus::Ok;
+    trace.steps[0].compute_units = u64::MAX;
+    trace.steps.push(trace.steps[0].clone());
+
+    let mut untested = held.clone();
+    untested.trace.as_mut().unwrap().has_applicable_verdicts = Some(false);
+    untested.trace.as_mut().unwrap().steps.clear();
+    let mut rejected = source.runs[0].clone();
+    rejected.outcome = OutcomeClass::ExecutionFailure;
+    rejected.findings.clear();
+    rejected.trace.as_mut().unwrap().has_applicable_verdicts = Some(false);
+    rejected.trace.as_mut().unwrap().steps[0].compute_units = 0;
+    let c = Campaign::new(
+        "synthetic".into(),
+        0,
+        vec![
+            held,
+            untested,
+            source.runs[1].clone(),
+            rejected,
+            source.runs[2].clone(),
+        ],
+    );
+
+    let expected = [
+        ViewStatus::Held,
+        ViewStatus::Untested,
+        ViewStatus::Unavailable,
+        ViewStatus::Rejected,
+        ViewStatus::Failed,
+    ];
+    let json = render_json(&c);
+    let report = Report::from_json(&json).unwrap();
+    assert_eq!(
+        report
+            .runs
+            .iter()
+            .map(RunSummary::view_status)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let imported = import_evidence(EvidenceKind::Report, &json).unwrap();
+    assert_eq!(
+        imported
+            .view
+            .runs
+            .value()
+            .unwrap()
+            .iter()
+            .map(|run| run.status)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let view_json: serde_json::Value =
+        serde_json::from_str(&render_view_json(&imported.view)).unwrap();
+    assert_eq!(
+        view_json["runs"]["value"][1]["has_applicable_verdicts"]["value"],
+        false
+    );
+    assert_eq!(
+        view_json["runs"]["value"][2]["has_applicable_verdicts"]["state"],
+        "unknown"
+    );
+    let sarif: serde_json::Value = serde_json::from_str(&render_sarif(&c)).unwrap();
+    let sarif_runs = sarif["runs"][0]["properties"]["runEvidence"]
+        .as_array()
+        .unwrap();
+    for (entry, status) in sarif_runs.iter().zip(expected) {
+        assert_eq!(entry["status"], status.label());
+    }
+    assert_eq!(sarif_runs[1]["hasApplicableVerdicts"], false);
+    assert!(sarif_runs[2]["hasApplicableVerdicts"].is_null());
+
+    let text = render_text(&c);
+    let markdown = render_markdown(&c);
+    let junit = render_junit(&c);
+    for status in ["held (", "untested (", "unavailable (", "rejected ("] {
+        for output in [&text, &markdown, &junit] {
+            assert!(output.contains(status));
+        }
+    }
+    assert!(junit.contains(r#"failures="0" errors="1" skipped="1""#));
+    assert!(text.contains("36893488147419103230 CU"));
+    assert!(text.contains("(0 CU)"));
+    assert!(text.contains("(compute units unavailable)"));
+    assert!(markdown.contains("36893488147419103230 CU"));
+    assert!(markdown.contains("`0 CU`"));
 }
