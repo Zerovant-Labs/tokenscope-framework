@@ -39,6 +39,9 @@ The four existing release fixtures are the two escrow flavors, transfer hook
 and CPI forwarder. The two share-ledger builds belong to local test
 verification. Build outputs and generated keypairs stay out of Git.
 
-The external [Anchor demonstration](../demo/README.md) has a separate lockfile
-and test contract. The [TokenScope product toolchain guide](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/toolchain.md)
+The [Anchor demonstration](../demo/README.md) has its own lockfile. Run
+`./scripts/build-anchor-demo.sh` to build the test-only ELF and copy the
+matching IDL to `target/demo`. Set `TOKENSCOPE_DEMO_DIR` to redirect the output.
+Both files are verified against the [Anchor manifest](../fixtures/ANCHOR_SHA256SUMS)
+before installation. The [TokenScope product toolchain guide](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/toolchain.md)
 covers installation and distribution checks.

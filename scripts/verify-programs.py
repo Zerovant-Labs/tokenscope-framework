@@ -19,25 +19,28 @@ PROGRAMS = (
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("program_dir", type=Path)
+    parser.add_argument("--anchor-demo", action="store_true")
     parser.add_argument("--write-manifest", action="store_true")
     args = parser.parse_args()
 
+    names = ("escrow-idl.json", "escrow.so") if args.anchor_demo else PROGRAMS
+    manifest = "ANCHOR_SHA256SUMS" if args.anchor_demo else "SHA256SUMS"
     actual = []
-    for name in PROGRAMS:
+    for name in names:
         path = args.program_dir / name
         with path.open("rb") as program:
-            if program.read(4) != b"\x7fELF":
+            if name.endswith(".so") and program.read(4) != b"\x7fELF":
                 parser.exit(1, f"{path}: expected an ELF program\n")
             program.seek(0)
             digest = hashlib.file_digest(program, "sha256").hexdigest()
         actual.append(f"{digest}  {name}\n")
 
-    expected = Path(__file__).resolve().parents[1] / "fixtures/SHA256SUMS"
+    expected = Path(__file__).resolve().parents[1] / "fixtures" / manifest
     if expected.read_text().splitlines(keepends=True) != actual:
         parser.exit(1, f"{args.program_dir}: SBF fixture digest differs from {expected}\n")
 
     if args.write_manifest:
-        (args.program_dir / "SHA256SUMS").write_text("".join(actual))
+        (args.program_dir / manifest).write_text("".join(actual))
     print(f"Verified all {len(actual)} SBF fixtures in {args.program_dir}")
 
 

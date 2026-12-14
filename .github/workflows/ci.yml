@@ -32,7 +32,8 @@ jobs:
             ~/.cargo/bin/cargo-build-sbf
             ~/.cache/solana
             target
-          key: test-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock', 'programs/*/Cargo.lock', 'fixtures/SHA256SUMS') }}-pt1.58-bsbf4.5.0
+            demo/escrow-anchor/target
+          key: test-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock', 'programs/*/Cargo.lock', 'demo/escrow-anchor/Cargo.lock', 'fixtures/*SHA256SUMS') }}-pt1.58-bsbf4.5.0
       - name: Install cargo-build-sbf 4.5.0
         run: command -v cargo-build-sbf || cargo install cargo-build-sbf --version 4.5.0 --locked
       - name: Install Solana platform-tools v1.58 (checksum verified)
@@ -46,6 +47,8 @@ jobs:
           fi
       - name: Build and verify the six fixture ELFs
         run: ./scripts/build-programs.sh
+      - name: Build and verify the Anchor demo test input
+        run: ./scripts/build-anchor-demo.sh
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo build --locked --workspace
