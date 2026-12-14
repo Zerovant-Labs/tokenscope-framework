@@ -10,7 +10,7 @@ adds seven, for 13 total. A run can have a legacy `pass` outcome without an
 applicable verdict. `has_applicable_verdicts` is `true` when at least one
 check held or was violated, `false` when none applied, and can be absent in
 older saved traces. Reports record expected rejections separately. Finding
-severity is advisory and carries a rationale. [Persisted formats](../FORMAT.md#report-reportjson-schema_version-1)
+severity is advisory and carries a rationale. [Persisted formats](https://github.com/Zerovant-Labs/tokenscope/blob/main/FORMAT.md#report-reportjson-schema_version-1)
 
 These registries are for campaigns on escrow or registered generic targets.
 Standalone `sbf-run` batches evaluate their declared checks. AutoScan reports
@@ -148,7 +148,7 @@ inapplicable on steps that lack its required observations or preconditions.
 The remaining seven checks in the extended catalog use escrow observations. Target-specific
 properties can be registered separately, as the synthetic share-ledger
 acceptance test does for `INV-SHARE-REPORT-001`.
-[Generic target guide](guides/generic-targets.md) · [Fixture contract](roadmap.md#non-escrow-fixture-contract)
+[Generic target guide](guides/generic-targets.md) · [Fixture contract](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/roadmap.md#non-escrow-fixture-contract)
 
 ## Optional privilege invariant
 

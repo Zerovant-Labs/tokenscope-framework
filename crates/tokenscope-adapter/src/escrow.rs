@@ -1,10 +1,6 @@
 //! Adapter for the demo escrow (vulnerable and corrected flavors).
 
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::OnceLock,
-};
+use std::{collections::BTreeMap, path::PathBuf};
 
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
@@ -18,16 +14,12 @@ use tokenscope_model::{
     Snapshot, StepRecord, StepStatus,
 };
 
+use crate::runtime_dependency_lock_sha256;
+
 /// Escrow state account size; must match `demo_escrow::STATE_LEN`.
 const STATE_LEN: usize = 105;
 const OFF_RECORDED: usize = 97;
 const ESCROW_SEED: &[u8] = b"escrow";
-pub(crate) fn runtime_dependency_lock_sha256() -> String {
-    static RUNTIME_LOCK_SHA256: OnceLock<String> = OnceLock::new();
-    RUNTIME_LOCK_SHA256
-        .get_or_init(|| sha256_hex(include_bytes!("../../../Cargo.lock")))
-        .clone()
-}
 
 /// Accounts of a withdraw instruction (overridden one at a time by adversarial variants).
 #[derive(Clone, Copy)]
@@ -76,8 +68,8 @@ impl EscrowFlavor {
 }
 
 /// Locate the directory holding built programs: `$TOKENSCOPE_PROGRAM_DIR`, else
-/// `target/sbf-programs` in the current directory or one of its ancestors, else the workspace
-/// the crate was compiled from.
+/// `target/sbf-programs` in the current directory or one of its ancestors. If none exists,
+/// return the path relative to the current directory for a missing fixture diagnostic.
 pub fn default_program_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("TOKENSCOPE_PROGRAM_DIR") {
         return PathBuf::from(dir);
@@ -93,7 +85,7 @@ pub fn default_program_dir() -> PathBuf {
             }
         }
     }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/sbf-programs")
+    PathBuf::from("target/sbf-programs")
 }
 
 /// Runs scenarios against one flavor of the demo escrow.

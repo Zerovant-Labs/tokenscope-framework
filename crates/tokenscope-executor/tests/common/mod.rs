@@ -2,9 +2,26 @@
 //! observed against the real Token-2022 program in the Mollusk SVM, not assumed.
 #![allow(dead_code)] // each test binary uses a different subset
 
+use std::path::PathBuf;
+
 use solana_pubkey::Pubkey;
 use spl_token_2022_interface::error::TokenError;
 use tokenscope_executor::{ExecReport, Harness, MintPlan, derive_address};
+
+pub fn fixture_path(name: &str) -> PathBuf {
+    std::env::var_os("TOKENSCOPE_PROGRAM_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/sbf-programs")
+        })
+        .join(name)
+}
+
+pub fn fixture_bytes(name: &str) -> Vec<u8> {
+    let path = fixture_path(name);
+    std::fs::read(&path)
+        .unwrap_or_else(|e| panic!("{}: {e} (run scripts/build-programs.sh)", path.display()))
+}
 
 pub fn tok() -> Pubkey {
     spl_token_2022_interface::id()

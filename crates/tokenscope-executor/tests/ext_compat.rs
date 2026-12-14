@@ -283,11 +283,7 @@ fn mint_close_authority_can_close_only_an_empty_mint() {
 fn round3_extensions_compose_pointers_fees_memo_and_cpi_guard() {
     let mut h = Harness::new();
     h.load_memo_programs();
-    let dir = std::env::var("TOKENSCOPE_PROGRAM_DIR").unwrap_or_else(|_| {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sbf-programs").into()
-    });
-    let elf = std::fs::read(format!("{dir}/demo_forwarder.so"))
-        .expect("demo_forwarder.so must be built via scripts/build-programs.sh");
+    let elf = fixture_bytes("demo_forwarder.so");
     let fwd = h.install_demo_forwarder(&elf);
 
     let payer = h.payer();

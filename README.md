@@ -1,0 +1,37 @@
+# TokenScope Framework
+
+TokenScope Framework is the Rust workspace for deterministic local SVM
+execution, token behavior checks, campaign generation and replay, and report
+formats. It is part of [TokenScope](https://github.com/Zerovant-Labs/tokenscope)
+and also builds independently.
+
+## Build and verify
+
+Install the [pinned toolchain](docs/toolchain.md) for host and fixture builds.
+From the repository root, run:
+
+```sh
+./scripts/build-programs.sh
+export TOKENSCOPE_PROGRAM_DIR="$PWD/target/sbf-programs"
+python3 scripts/verify-programs.py "$TOKENSCOPE_PROGRAM_DIR"
+cargo build --locked --workspace
+cargo test --locked --workspace
+cargo test --locked -p tokenscope-executor --features sbf-coverage --test ext_memo_transfer
+./scripts/fuzz.sh parse_scenario 30
+```
+
+The Framework fixture script builds and verifies six SBF programs from
+detached, locked manifests. The faulty escrow and share-ledger variants
+are for controlled local tests. The product maintains its own installation
+and archive procedure.
+
+## References
+
+- [Architecture and workspace crates](docs/architecture.md)
+- [Invariant catalog](docs/invariants.md) and [Token-2022 extension coverage](docs/supported-extensions.md)
+- [Fixture and demonstration setup](docs/toolchain.md)
+- [Generic targets](docs/guides/generic-targets.md)
+- [Benchmarks](docs/benchmarks.md) and [fuzz harness](fuzz/README.md)
+- [Product formats and schema](https://github.com/Zerovant-Labs/tokenscope/blob/main/FORMAT.md)
+
+[Apache-2.0 license](LICENSE) · [Security policy](SECURITY.md)

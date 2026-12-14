@@ -2,11 +2,11 @@
 
 The [share-ledger spec](../../examples/generic-sbf/share-ledger-corrected.json)
 uses the corrected test fixture and two synthetic counters. Run these commands
-from the repository root with `target/debug/tokenscope` and
-`target/sbf-programs/demo_share_ledger_corrected.so` available. Build the CLI
-with `cargo build --locked -p tokenscope-cli` and the fixture with the pinned SBF
-build script if needed. Relative `elf_path` values resolve from the working
-directory. [Toolchain and fixture build instructions](../toolchain.md)
+from the Framework root. Set `TOKENSCOPE_CLI` to the absolute path of the
+installed [TokenScope CLI](https://github.com/Zerovant-Labs/tokenscope). Build the fixture with the
+[pinned SBF build script](../toolchain.md). Relative `elf_path` values resolve
+from the working directory. If the fixture was built outside the default
+`target/sbf-programs` directory, set an absolute `elf_path` in the copied spec.
 
 ## Declare and run a batch
 
@@ -16,7 +16,7 @@ the call to succeed and compares the observed `reported_shares` and
 `issued_shares` deltas for equality. Each counter increases by 7 in both calls.
 
 ```sh
-cli=target/debug/tokenscope
+cli=${TOKENSCOPE_CLI:?set TOKENSCOPE_CLI to the installed tokenscope binary}
 work=$(mktemp -d)
 spec="$work/share-ledger.json"
 cp examples/generic-sbf/share-ledger-corrected.json "$spec"
@@ -44,10 +44,10 @@ campaign_id=$(basename "$(dirname "$campaign_file")")
 
 Campaigns evaluate invariants registered in `Engine`. The CLI uses the built-in
 catalog. For this spec the two runs execute successfully and report
-`has_applicable_verdicts: false`. The [synthetic fixture acceptance tests](../../crates/tokenscope-cli/src/commands/share_ledger_acceptance.rs)
+`has_applicable_verdicts: false`. The [synthetic fixture acceptance tests](https://github.com/Zerovant-Labs/tokenscope/blob/main/crates/tokenscope-cli/src/commands/share_ledger_acceptance.rs)
 register the share-accounting invariant in their test engine. The schema v1
 campaign retains the traces and the report summarizes the outcomes and ELF
-provenance. [Format reference](../../FORMAT.md)
+provenance. [Format reference](https://github.com/Zerovant-Labs/tokenscope/blob/main/FORMAT.md)
 
 ## Replay after relocating a spec
 
