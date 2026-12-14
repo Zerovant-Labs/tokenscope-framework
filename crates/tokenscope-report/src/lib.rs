@@ -12,6 +12,12 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokenscope_model::evidence_view::{
+    Evidence, EvidenceKind, EvidenceView, ExecutionView, FindingView, ImportedEvidence,
+    PropertyNamespace, PropertyPositionView, PropertyStatus, Quantity, RunFacts, RunView,
+    SourceReference, StepView, ViewStatus, import_batch, import_campaign, import_trace,
+    totals_view, validate_source,
+};
 use tokenscope_model::{
     Campaign, ExecutionProvenance, Finding, ModelError, ObservationModel, OutcomeClass, RunRecord,
     SCHEMA_VERSION, Severity, StepStatus, Totals,
@@ -80,6 +86,69 @@ impl Report {
     }
 }
 
+/// Read a saved artifact into the Framework VIEW-1 projection. The selected
+/// kind is validated independently of similarly shaped legacy JSON.
+pub fn import_evidence(kind: EvidenceKind, input: &str) -> Result<ImportedEvidence, ModelError> {
+    match kind {
+        EvidenceKind::Campaign => import_campaign(input),
+        EvidenceKind::Trace => import_trace(input),
+        EvidenceKind::Batch => import_batch(input),
+        EvidenceKind::Report => import_report(input),
+        EvidenceKind::RedactedReport => import_redacted_report(input),
+    }
+}
+
+fn import_report(input: &str) -> Result<ImportedEvidence, ModelError> {
+    let version = validate_source(EvidenceKind::Report, input)?;
+    let report = Report::from_json(input)?;
+    let mut view = EvidenceView::new(SourceReference::new(
+        EvidenceKind::Report,
+        version,
+        Evidence::Absent,
+        input,
+    ));
+    view.source.campaign_id = Evidence::observed(report.campaign_id);
+    view.target = Evidence::observed(report.target);
+    view.seed = Evidence::observed(Quantity::unsigned(report.seed.into(), None, None));
+    view.totals = Evidence::observed(totals_view(report.totals));
+    view.findings = Evidence::observed(report.findings.iter().map(FindingView::from).collect());
+    view.runs = Evidence::observed(
+        report
+            .runs
+            .into_iter()
+            .enumerate()
+            .map(|(position, run)| {
+                let mut view = RunView::new(
+                    position,
+                    RunFacts {
+                        outcome: run.outcome,
+                        has_applicable_verdicts: run.has_applicable_verdicts,
+                        expected_rejections: run.expected_rejections,
+                        compute_units: None,
+                    },
+                );
+                view.scenario_id = Evidence::observed(run.scenario_id);
+                view.name = Evidence::observed(run.name);
+                if let Some(error) = run.setup_error {
+                    view.setup_error = Evidence::observed(error);
+                }
+                view.provenance = Evidence::optional(run.provenance, Evidence::Unknown);
+                view.finding_ids = Evidence::observed(
+                    run.finding_ids
+                        .into_iter()
+                        .map(Evidence::observed)
+                        .collect(),
+                );
+                if run.outcome == OutcomeClass::SetupError {
+                    view.execution = Evidence::Absent;
+                }
+                view
+            })
+            .collect(),
+    );
+    Ok(ImportedEvidence::new(view, input))
+}
+
 const REDACTED_REPORT_VERSION: u32 = 1;
 
 /// Availability of evidence in a shareable report.
@@ -102,6 +171,22 @@ impl EvidenceAvailability {
             Self::Redacted
         } else {
             Self::Absent
+        }
+    }
+
+    fn details<T>(self) -> Evidence<T> {
+        match self {
+            Self::Absent => Evidence::Absent,
+            Self::Redacted => Evidence::Redacted,
+            Self::Observed | Self::Unavailable => Evidence::Unavailable,
+        }
+    }
+
+    fn reference(self) -> Evidence<()> {
+        if self == Self::Observed {
+            Evidence::observed(())
+        } else {
+            self.details()
         }
     }
 }
@@ -159,6 +244,159 @@ impl RedactedReport {
     pub fn matches_source(&self, source: &Campaign) -> bool {
         build_redacted_report(source).is_ok_and(|expected| *self == expected)
     }
+}
+
+fn import_redacted_report(input: &str) -> Result<ImportedEvidence, ModelError> {
+    let version = validate_source(EvidenceKind::RedactedReport, input)?;
+    let report = RedactedReport::from_json(input)?;
+    let mut view = EvidenceView::new(SourceReference::new(
+        EvidenceKind::RedactedReport,
+        version,
+        Evidence::Absent,
+        input,
+    ));
+    view.source.campaign_id = Evidence::optional(report.source_campaign_id, Evidence::Redacted);
+    view.source.source_campaign_sha256 = Evidence::observed(report.source_campaign_sha256);
+    view.target = Evidence::Redacted;
+    view.seed = Evidence::Redacted;
+    view.totals = Evidence::observed(totals_view(report.totals));
+    let mut findings = Vec::new();
+    view.runs = Evidence::observed(
+        report
+            .runs
+            .into_iter()
+            .enumerate()
+            .map(|(position, run)| {
+                let mut view = RunView::new(
+                    position,
+                    RunFacts {
+                        outcome: run.outcome,
+                        has_applicable_verdicts: run.has_applicable_verdicts,
+                        expected_rejections: None,
+                        compute_units: None,
+                    },
+                );
+                view.scenario_id = Evidence::optional(run.scenario_id, Evidence::Redacted);
+                view.name = Evidence::Redacted;
+                view.setup_error = run.setup_error.details();
+                view.trace = run.trace.reference();
+                view.finding_ids = Evidence::observed(
+                    run.findings
+                        .iter()
+                        .map(|finding| Evidence::optional(finding.id.clone(), Evidence::Redacted))
+                        .collect(),
+                );
+                findings.extend(run.findings.into_iter().map(|finding| FindingView {
+                    producer_namespace: PropertyNamespace::CampaignRegistry,
+                    run_position: Evidence::observed(position),
+                    id: Evidence::optional(finding.id, Evidence::Redacted),
+                    scenario_id: view.scenario_id.clone(),
+                    target: finding.details.details(),
+                    seed: finding.details.details(),
+                    invariant_id: finding.details.details(),
+                    class: finding.class,
+                    severity: finding.severity,
+                    expected: finding.details.details(),
+                    observed: finding.details.details(),
+                    deltas: finding.details.details(),
+                    logs: finding.logs.details(),
+                }));
+                view.execution = match run.trace {
+                    EvidenceAvailability::Absent => Evidence::Absent,
+                    EvidenceAvailability::Unavailable => Evidence::Unavailable,
+                    _ => {
+                        view.compute_units = Evidence::Redacted;
+                        view.provenance = Evidence::Unavailable;
+                        Evidence::observed(ExecutionView {
+                            model: Evidence::optional(run.observation_model, Evidence::Unknown),
+                            target: Evidence::Redacted,
+                            scenario_id: view.scenario_id.clone(),
+                            has_applicable_verdicts: view.has_applicable_verdicts.clone(),
+                            provenance: Evidence::Unavailable,
+                            accounts: Evidence::Redacted,
+                            raw_initial: Evidence::Unavailable,
+                            escrow_initial: Evidence::Unavailable,
+                            steps: run
+                                .steps
+                                .into_iter()
+                                .enumerate()
+                                .map(|(position, step)| {
+                                    let mut view = StepView::new(
+                                        position,
+                                        if step.succeeded {
+                                            ViewStatus::Succeeded
+                                        } else {
+                                            ViewStatus::Rejected
+                                        },
+                                    );
+                                    view.action = Evidence::Redacted;
+                                    view.recorded_index = Evidence::Redacted;
+                                    view.error = step.error.details();
+                                    view.logs = step.logs.details();
+                                    view.compute_units = Evidence::Redacted;
+                                    view
+                                })
+                                .collect(),
+                            required_properties: run.required_property_details.details(),
+                            required_positions: match run.required_property_details {
+                                EvidenceAvailability::Redacted | EvidenceAvailability::Observed => {
+                                    Evidence::observed(
+                                        run.required_positions
+                                            .into_iter()
+                                            .map(|position| PropertyPositionView {
+                                                property_index: position.property_index,
+                                                step_index: position.step_index,
+                                                status: match position.status {
+                                                    RedactedPropertyStatus::Held => {
+                                                        PropertyStatus::Held
+                                                    }
+                                                    RedactedPropertyStatus::Violated => {
+                                                        PropertyStatus::Violated
+                                                    }
+                                                    RedactedPropertyStatus::Inapplicable => {
+                                                        PropertyStatus::Inapplicable
+                                                    }
+                                                    RedactedPropertyStatus::Missing => {
+                                                        PropertyStatus::Missing
+                                                    }
+                                                    RedactedPropertyStatus::Unknown => {
+                                                        PropertyStatus::Unknown
+                                                    }
+                                                },
+                                                observation: if position.status
+                                                    == RedactedPropertyStatus::Missing
+                                                    && position.observation
+                                                        == EvidenceAvailability::Absent
+                                                {
+                                                    Evidence::Missing
+                                                } else {
+                                                    position.observation.reference()
+                                                },
+                                                diagnostic: match position.status {
+                                                    RedactedPropertyStatus::Held
+                                                    | RedactedPropertyStatus::Missing => {
+                                                        Evidence::Absent
+                                                    }
+                                                    RedactedPropertyStatus::Violated => {
+                                                        Evidence::Redacted
+                                                    }
+                                                    _ => Evidence::Unavailable,
+                                                },
+                                            })
+                                            .collect(),
+                                    )
+                                }
+                                state => state.details(),
+                            },
+                        })
+                    }
+                };
+                view
+            })
+            .collect(),
+    );
+    view.findings = Evidence::observed(findings);
+    Ok(ImportedEvidence::new(view, input))
 }
 
 /// Shareable run metadata. Its array position locates the original run.
