@@ -1,11 +1,16 @@
 //! Observations captured while executing a scenario against a target.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{Action, Campaign, RawSnapshot, SCHEMA_VERSION};
+use crate::compatibility_profile::{
+    CompatibilityProfile, ObservedProfileContext, PROFILE_VERSION, ProfileAssessment,
+    ProfileEvidence, ProfileScope, PropertyIdentity, PropertyProducer, VersionedId,
+};
+use crate::evidence_view::Evidence;
+use crate::{Action, Campaign, ModelError, OutcomeClass, RawSnapshot, RunRecord, SCHEMA_VERSION};
 
 /// Which observation contract populates an [`ExecutionTrace`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -462,7 +467,587 @@ pub enum RequiredPropertyOutcome {
     },
 }
 
+/// Version of the standalone campaign property catalog.
+pub const PROPERTY_CATALOG_VERSION: u32 = 1;
+
+/// Identifies the PROPERTY-1 campaign catalog artifact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PropertyCatalogKind {
+    /// Derived evidence catalog of a saved campaign.
+    CampaignPropertyCatalog,
+}
+
+/// PROPERTY-1 required evidence indexed by original run and step positions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropertyEvidenceCatalog {
+    /// Catalog discriminator.
+    pub kind: PropertyCatalogKind,
+    /// Version of the catalog schema.
+    pub schema_version: u32,
+    /// Original campaign identifier.
+    pub campaign_id: String,
+    /// Original campaign target.
+    pub target: String,
+    /// SHA-256 of the canonical typed source JSON, without a trailing newline.
+    pub source_campaign_sha256: String,
+    /// Run catalogs in original order.
+    pub runs: Vec<PropertyCatalogRun>,
+}
+
+/// Evidence scope and coverage in one original campaign run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropertyCatalogRun {
+    /// Zero-based position in the source campaign.
+    pub run_position: usize,
+    /// Source scenario identifier.
+    pub scenario_id: String,
+    /// Original classification, independent of the per-property counts.
+    pub outcome: OutcomeClass,
+    /// Whether the enclosing trace was accessible.
+    pub trace: Evidence<()>,
+    /// Target reported by the trace.
+    pub target: Evidence<String>,
+    /// Observation contract of the trace.
+    pub observation_model: Evidence<ObservationModel>,
+    /// Trace fingerprints, when available.
+    pub provenance: Evidence<ExecutionProvenance>,
+    /// Whether the trace scenario fingerprint matches the saved scenario.
+    pub scenario_config_matches: Evidence<bool>,
+    /// Independent any-applicable flag.
+    pub has_applicable_verdicts: Evidence<bool>,
+    /// Source declaration identity for the bound required records.
+    pub profile: Evidence<VersionedId>,
+    /// Source observation digest for the bound records.
+    pub observation_sha256: Evidence<String>,
+    /// Per-property evidence. No declared history remains unknown.
+    pub properties: Evidence<Vec<PropertyCatalogEntry>>,
+    /// Why trace or required-property evidence is unavailable.
+    pub evidence_gap: Option<CatalogEvidenceGap>,
+    /// Original finding references. They do not establish required coverage.
+    pub findings: Vec<CatalogFindingRef>,
+}
+
+/// Diagnostic explaining unavailable or unrecorded run evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogEvidenceGap {
+    /// Setup stopped before an execution trace could be captured.
+    SetupTraceAbsent,
+    /// A run is missing its trace.
+    TraceMissing,
+    /// The trace has an unsupported artifact schema.
+    UnsupportedTraceSchema,
+    /// The trace references a different scenario.
+    TraceScenarioMismatch,
+    /// No declaration was saved by the producer.
+    RequirementsUnrecorded,
+    /// The ledger no longer binds to these observations.
+    ObservationDigestMismatch,
+    /// The declaration has an invalid or ambiguous identity or position.
+    InvalidDeclaration,
+}
+
+/// Reference to a saved finding, independently of required-property positions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogFindingRef {
+    /// Position in the original run's findings array.
+    pub finding_position: usize,
+    /// Original finding ID.
+    pub finding_id: String,
+    /// Original campaign registry ID.
+    pub property_id: String,
+    /// The legacy finding does not establish a definition version.
+    pub definition_version: Evidence<String>,
+    /// Original finding classification.
+    pub class: OutcomeClass,
+}
+
+/// Required evidence for a single exact PROPERTY-1 identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropertyCatalogEntry {
+    /// Campaign registry namespace, property ID and definition version.
+    pub property: PropertyIdentity,
+    /// Recorded definition preconditions and expected behavior are distinct.
+    pub preconditions: Vec<String>,
+    /// Expected behavior when the producer resolved the definition.
+    pub expected: Evidence<String>,
+    /// Whether the declaration permits evidenced inapplicability.
+    pub allow_inapplicable: bool,
+    /// Counts for this property's declared positions within the run.
+    pub counts: PropertyEvidenceCounts,
+    /// Recorded positions and outcomes in declaration order.
+    pub positions: Vec<CatalogPropertyPosition>,
+}
+
+/// Counts of required positions and the evidence recorded at those positions.
+/// Observed is independent of the outcome buckets. Excluded is a subset of
+/// inapplicable positions accounted for by the declaration.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropertyEvidenceCounts {
+    /// Number of distinct declared positions.
+    pub required: usize,
+    /// Number with a captured source step.
+    pub observed: usize,
+    /// Number with an affirmative held verdict.
+    pub held: usize,
+    /// Number with an affirmative violated verdict.
+    pub violated: usize,
+    /// Number with an inapplicable verdict.
+    pub inapplicable: usize,
+    /// Number with a missing observation or evaluation.
+    pub missing: usize,
+    /// Number with an unresolved outcome.
+    pub unknown: usize,
+    /// Number with a justified exclusion.
+    pub excluded: usize,
+}
+
+impl PropertyEvidenceCounts {
+    /// Whether every declared position has supported evidence or an exclusion.
+    pub fn is_complete(self) -> bool {
+        self.required > 0
+            && self
+                .held
+                .checked_add(self.violated)
+                .and_then(|applicable| applicable.checked_add(self.excluded))
+                == Some(self.required)
+    }
+}
+
+/// Applicability of a scoped property evaluation, independently of capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PropertyApplicability {
+    /// A held or violated verdict establishes applicability.
+    Applicable,
+    /// A recorded verdict established inapplicability.
+    Inapplicable,
+    /// The recorded evidence does not establish applicability.
+    Unknown,
+}
+
+/// One required position tied to the original trace step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogPropertyPosition {
+    /// Zero-based position in the original trace's steps.
+    pub step_index: usize,
+    /// Availability of a trace step, independently of a verdict.
+    pub observation: Evidence<()>,
+    /// Applicability supported by the trace and the saved evaluation.
+    pub applicability: PropertyApplicability,
+    /// Outcome with its producer diagnostic when present.
+    pub outcome: RequiredPropertyOutcome,
+    /// Additional reason used to distinguish missing steps from missing evaluations.
+    pub absence_reason: Option<CatalogPositionGap>,
+    /// Whether an evidenced inapplicability accounts for this position.
+    pub excluded: bool,
+}
+
+/// The kind of missing evidence at a declared position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogPositionGap {
+    /// No step exists at this required trace position.
+    ObservationMissing,
+    /// A trace step exists but the required evaluation is absent.
+    EvaluationMissing,
+}
+
+/// A PROFILE-1 result together with the PROPERTY-1 catalog it used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopedPropertyAssessment {
+    /// Assessment artifact discriminator.
+    pub kind: CampaignAssessmentKind,
+    /// PROFILE-1 version used by the assessment.
+    pub schema_version: u32,
+    /// Assessment tied to the supplied profile revision.
+    pub assessment: ProfileAssessment,
+    /// Catalog of the exact saved campaign used as source evidence.
+    pub catalog: PropertyEvidenceCatalog,
+}
+
+/// Identifies a campaign compatibility assessment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CampaignAssessmentKind {
+    /// A PROFILE-1 assessment with its saved PROPERTY-1 catalog.
+    CampaignCompatibilityAssessment,
+}
+
+impl PropertyCatalogRun {
+    fn from_run(run_position: usize, run: &RunRecord) -> Self {
+        let mut catalog = Self {
+            run_position,
+            scenario_id: run.scenario_id.clone(),
+            outcome: run.outcome,
+            trace: Evidence::Unavailable,
+            target: Evidence::Unavailable,
+            observation_model: Evidence::Unavailable,
+            provenance: Evidence::Unknown,
+            scenario_config_matches: Evidence::Unknown,
+            has_applicable_verdicts: Evidence::Unknown,
+            profile: Evidence::Unknown,
+            observation_sha256: Evidence::Unknown,
+            properties: Evidence::Unknown,
+            evidence_gap: None,
+            findings: run
+                .findings
+                .iter()
+                .enumerate()
+                .filter(|(_, finding)| finding.schema_version == SCHEMA_VERSION)
+                .map(|(finding_position, finding)| CatalogFindingRef {
+                    finding_position,
+                    finding_id: finding.id.clone(),
+                    property_id: finding.invariant_id.clone(),
+                    definition_version: Evidence::Unknown,
+                    class: finding.class,
+                })
+                .collect(),
+        };
+        match &run.trace {
+            None => {
+                let setup = run.outcome == OutcomeClass::SetupError;
+                catalog.trace = if setup {
+                    Evidence::Absent
+                } else {
+                    Evidence::Missing
+                };
+                catalog.evidence_gap = Some(if setup {
+                    CatalogEvidenceGap::SetupTraceAbsent
+                } else {
+                    CatalogEvidenceGap::TraceMissing
+                });
+            }
+            Some(trace) if trace.schema_version != SCHEMA_VERSION => {
+                catalog.evidence_gap = Some(CatalogEvidenceGap::UnsupportedTraceSchema);
+                catalog.properties = Evidence::Unavailable;
+            }
+            Some(trace) if trace.scenario_id != run.scenario_id => {
+                catalog.evidence_gap = Some(CatalogEvidenceGap::TraceScenarioMismatch);
+                catalog.properties = Evidence::Unavailable;
+            }
+            Some(trace) => {
+                catalog.attach_trace(trace);
+                if let Some(provenance) = &trace.provenance {
+                    let saved = format!("{:x}", Sha256::digest(run.scenario.to_json().as_bytes()));
+                    catalog.scenario_config_matches = Evidence::observed(
+                        run.scenario.id() == run.scenario_id
+                            && provenance.scenario_config_sha256 == saved,
+                    );
+                }
+            }
+        }
+        catalog
+    }
+
+    fn attach_trace(&mut self, trace: &ExecutionTrace) {
+        self.trace = Evidence::observed(());
+        self.target = Evidence::observed(trace.target.clone());
+        self.observation_model = Evidence::observed(trace.observation_model);
+        self.provenance = Evidence::optional(trace.provenance.clone(), Evidence::Unknown);
+        self.has_applicable_verdicts =
+            Evidence::optional(trace.has_applicable_verdicts, Evidence::Unknown);
+        let Some(ledger) = &trace.required_property_evidence else {
+            self.evidence_gap = Some(CatalogEvidenceGap::RequirementsUnrecorded);
+            return;
+        };
+        let mut identities = BTreeSet::new();
+        if ledger.profile_id.trim().is_empty()
+            || ledger.profile_version.trim().is_empty()
+            || ledger.properties.is_empty()
+            || ledger.properties.iter().any(|property| {
+                let positions: BTreeSet<_> = property
+                    .positions
+                    .iter()
+                    .map(|position| position.step_index)
+                    .collect();
+                property.property_id.trim().is_empty()
+                    || property.definition_version.trim().is_empty()
+                    || !identities.insert((&property.property_id, &property.definition_version))
+                    || positions.is_empty()
+                    || positions.len() != property.positions.len()
+            })
+        {
+            self.evidence_gap = Some(CatalogEvidenceGap::InvalidDeclaration);
+        } else if trace.observation_sha256() != ledger.observation_sha256 {
+            self.evidence_gap = Some(CatalogEvidenceGap::ObservationDigestMismatch);
+        } else {
+            self.profile = Evidence::observed(VersionedId {
+                id: ledger.profile_id.clone(),
+                version: ledger.profile_version.clone(),
+            });
+            self.observation_sha256 = Evidence::observed(ledger.observation_sha256.clone());
+            self.properties = Evidence::observed(
+                ledger
+                    .properties
+                    .iter()
+                    .map(|property| PropertyCatalogEntry::from_property(trace, property))
+                    .collect(),
+            );
+            return;
+        }
+        self.profile = Evidence::Unavailable;
+        self.properties = Evidence::Unavailable;
+        self.observation_sha256 = Evidence::Unavailable;
+    }
+
+    fn matching_properties<'a>(
+        &'a self,
+        profile: &CompatibilityProfile,
+        model: ObservationModel,
+    ) -> Option<&'a [PropertyCatalogEntry]> {
+        let provenance = self.provenance.value()?;
+        if self.scenario_config_matches.value() != Some(&true)
+            || self.target.value() != Some(&profile.target.target_id)
+            || self.observation_model.value() != Some(&model)
+            || self.profile.value() != Some(&profile.profile)
+            || provenance
+                .program_elf_sha256
+                .get(&profile.target.program_id)
+                != Some(&profile.target.elf_sha256)
+            || provenance.runtime_dependency_lock_sha256 != profile.runtime.dependency_lock_sha256
+        {
+            return None;
+        }
+        let properties = self.properties.value()?;
+        if properties.len() != profile.required_properties.len() {
+            return None;
+        }
+        let by_identity: BTreeMap<_, _> = properties
+            .iter()
+            .map(|entry| (&entry.property, entry))
+            .collect();
+        for required in &profile.required_properties {
+            let property = by_identity.get(&required.property)?;
+            let recorded: BTreeSet<_> = property
+                .positions
+                .iter()
+                .map(|position| position.step_index)
+                .collect();
+            let declared: BTreeSet<_> = required
+                .positions
+                .iter()
+                .map(|&position| position as usize)
+                .collect();
+            if property.allow_inapplicable != required.allow_inapplicable || recorded != declared {
+                return None;
+            }
+        }
+        Some(properties)
+    }
+}
+
+impl PropertyCatalogEntry {
+    fn from_property(trace: &ExecutionTrace, property: &RequiredPropertyRecord) -> Self {
+        use RequiredPropertyOutcome::{Held, Inapplicable, Missing, Unknown, Violated};
+
+        let mut counts = PropertyEvidenceCounts {
+            required: property.positions.len(),
+            ..PropertyEvidenceCounts::default()
+        };
+        let positions = property
+            .positions
+            .iter()
+            .map(|position| {
+                let observed = trace.steps.get(position.step_index).is_some();
+                counts.observed += usize::from(observed);
+                let outcome = if !observed {
+                    Missing
+                } else if property.expected.is_none()
+                    && matches!(
+                        position.outcome,
+                        Held | Violated { .. } | Inapplicable { .. }
+                    )
+                {
+                    Unknown {
+                        reason: "definition_unresolved".into(),
+                    }
+                } else {
+                    position.outcome.clone()
+                };
+                let mut excluded = false;
+                let applicability = match &outcome {
+                    Held => {
+                        counts.held += 1;
+                        PropertyApplicability::Applicable
+                    }
+                    Violated { .. } => {
+                        counts.violated += 1;
+                        PropertyApplicability::Applicable
+                    }
+                    Inapplicable { reason } => {
+                        counts.inapplicable += 1;
+                        excluded = property.allow_inapplicable
+                            && reason
+                                .as_deref()
+                                .is_some_and(|reason| !reason.trim().is_empty());
+                        counts.excluded += usize::from(excluded);
+                        PropertyApplicability::Inapplicable
+                    }
+                    Missing => {
+                        counts.missing += 1;
+                        PropertyApplicability::Unknown
+                    }
+                    Unknown { .. } => {
+                        counts.unknown += 1;
+                        PropertyApplicability::Unknown
+                    }
+                };
+                let absence_reason = matches!(outcome, Missing).then_some(if observed {
+                    CatalogPositionGap::EvaluationMissing
+                } else {
+                    CatalogPositionGap::ObservationMissing
+                });
+                CatalogPropertyPosition {
+                    step_index: position.step_index,
+                    observation: if observed {
+                        Evidence::observed(())
+                    } else {
+                        Evidence::Missing
+                    },
+                    applicability,
+                    outcome,
+                    absence_reason,
+                    excluded,
+                }
+            })
+            .collect();
+        Self {
+            property: PropertyIdentity {
+                producer_namespace: PropertyProducer::CampaignRegistry,
+                property_id: property.property_id.clone(),
+                definition_version: property.definition_version.clone(),
+            },
+            preconditions: property.preconditions.clone(),
+            expected: Evidence::optional(property.expected.clone(), Evidence::Unknown),
+            allow_inapplicable: property.allow_inapplicable,
+            counts,
+            positions,
+        }
+    }
+}
+
+impl PropertyEvidenceCatalog {
+    /// Decode a standalone catalog after checking its kind and schema version.
+    pub fn from_json(input: &str) -> Result<Self, ModelError> {
+        #[derive(Deserialize)]
+        struct Header {
+            kind: PropertyCatalogKind,
+            schema_version: u32,
+        }
+        let invalid = |error: serde_json::Error| ModelError::Malformed(error.to_string());
+        let header: Header = serde_json::from_str(input).map_err(invalid)?;
+        match header.kind {
+            PropertyCatalogKind::CampaignPropertyCatalog => {}
+        }
+        if header.schema_version != PROPERTY_CATALOG_VERSION {
+            return Err(ModelError::UnsupportedSchema {
+                found: header.schema_version,
+                supported: PROPERTY_CATALOG_VERSION,
+            });
+        }
+        serde_json::from_str(input).map_err(invalid)
+    }
+
+    fn evidence_for(&self, profile: &CompatibilityProfile) -> Evidence<ProfileEvidence> {
+        let ProfileScope::Campaign {
+            observation_model,
+            scenario_ids,
+        } = &profile.scope
+        else {
+            return Evidence::Unavailable;
+        };
+        if self.target != profile.target.target_id {
+            return Evidence::Unavailable;
+        }
+        let mut matching_runs = BTreeSet::new();
+        let mut complete = true;
+        let mut applicable = false;
+        let mut has_in_scope_runs = false;
+        let scenarios: BTreeSet<_> = scenario_ids.iter().collect();
+        for run in self
+            .runs
+            .iter()
+            .filter(|run| scenarios.contains(&run.scenario_id))
+        {
+            has_in_scope_runs = true;
+            let Some(properties) = run.matching_properties(profile, *observation_model) else {
+                complete = false;
+                continue;
+            };
+            matching_runs.insert(&run.scenario_id);
+            complete &= !matches!(
+                run.outcome,
+                OutcomeClass::SetupError | OutcomeClass::ExecutionFailure
+            );
+            for property in properties {
+                if property.counts.violated != 0 {
+                    return Evidence::observed(ProfileEvidence::Violated);
+                }
+                complete &= property.counts.is_complete();
+                applicable |= property.counts.held != 0;
+            }
+        }
+        if !has_in_scope_runs {
+            return Evidence::Missing;
+        }
+        if matching_runs.is_empty() {
+            return Evidence::Unavailable;
+        }
+        if !complete || matching_runs != scenarios {
+            Evidence::observed(ProfileEvidence::Incomplete)
+        } else if applicable {
+            Evidence::observed(ProfileEvidence::Satisfied)
+        } else {
+            Evidence::observed(ProfileEvidence::NoApplicableVerdicts)
+        }
+    }
+}
+
 impl Campaign {
+    /// Derive a PROPERTY-1 catalog from saved evidence without running the registry.
+    pub fn property_evidence_catalog(&self) -> Result<PropertyEvidenceCatalog, ModelError> {
+        if self.schema_version != SCHEMA_VERSION {
+            return Err(ModelError::UnsupportedSchema {
+                found: self.schema_version,
+                supported: SCHEMA_VERSION,
+            });
+        }
+        Ok(PropertyEvidenceCatalog {
+            kind: PropertyCatalogKind::CampaignPropertyCatalog,
+            schema_version: PROPERTY_CATALOG_VERSION,
+            campaign_id: self.id.clone(),
+            target: self.target.clone(),
+            source_campaign_sha256: self.redaction_source_sha256(),
+            runs: self
+                .runs
+                .iter()
+                .enumerate()
+                .map(|(position, run)| PropertyCatalogRun::from_run(position, run))
+                .collect(),
+        })
+    }
+
+    /// Assess a campaign profile using bound required evidence, binary and lock
+    /// fingerprints, and independently observed context. Does not replay a run.
+    pub fn assess_compatibility_profile(
+        &self,
+        profile: &CompatibilityProfile,
+        observed: &ObservedProfileContext,
+        assessed_at: u64,
+    ) -> Result<ScopedPropertyAssessment, ModelError> {
+        profile.validate()?;
+        let catalog = self.property_evidence_catalog()?;
+        let assessment = profile.assess(observed, catalog.evidence_for(profile), assessed_at)?;
+        Ok(ScopedPropertyAssessment {
+            kind: CampaignAssessmentKind::CampaignCompatibilityAssessment,
+            schema_version: PROFILE_VERSION,
+            assessment,
+            catalog,
+        })
+    }
+
     /// Return the source ID only if it matches the content ID defined by [`Campaign::new`].
     pub fn redaction_source_id(&self) -> Option<&str> {
         let mut hash = Sha256::new();

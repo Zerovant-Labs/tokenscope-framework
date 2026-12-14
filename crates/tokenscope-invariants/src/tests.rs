@@ -1291,3 +1291,423 @@ fn priv_001_enforces_readonly_and_attacker_authority_boundaries_on_generic_trace
         Verdict::Violated { .. }
     ));
 }
+
+mod property_catalog_tests {
+    use super::*;
+    use tokenscope_model::compatibility_profile::{
+        CompatibilityDisposition, IssuerPolicyRef, ObservedProfileContext, PROFILE_VERSION,
+        ProfileArtifactKind, ProfileEvidence, ProfileRequirement, ProfileRuntime, ProfileTarget,
+        ProfileValidity, PropertyIdentity, PropertyProducer, VersionedId,
+    };
+    use tokenscope_model::evidence_view::Evidence;
+    use tokenscope_model::trace::{CatalogEvidenceGap, CatalogPositionGap, PropertyApplicability};
+    use tokenscope_model::{Campaign, RequiredPropertyOutcome, RunRecord};
+
+    struct ScopedControl;
+
+    impl Invariant for ScopedControl {
+        fn def(&self) -> InvariantDef {
+            ACCT_001
+        }
+
+        fn definition_version(&self, _: ObservationModel) -> Option<&'static str> {
+            Some("synthetic/1")
+        }
+
+        fn evaluate(&self, step: &StepRecord) -> Verdict {
+            if step.action == Action::Withdraw {
+                Verdict::NotApplicable
+            } else if step.after.escrow_recorded > step.after.vault_amount {
+                Verdict::Violated {
+                    observed: "synthetic credit exceeds vault".into(),
+                }
+            } else {
+                Verdict::Held
+            }
+        }
+
+        fn inapplicability_reason(
+            &self,
+            _: &ExecutionTrace,
+            _: &StepRecord,
+        ) -> Option<&'static str> {
+            Some("withdrawal is outside this deposit check")
+        }
+    }
+
+    #[test]
+    fn catalog_counts_required_observations_and_verdicts_independently() {
+        let scenario = scenario();
+        let mut scope = trace(vec![
+            corrected_deposit(),
+            vulnerable_deposit(),
+            step(
+                72,
+                Action::Withdraw,
+                Snapshot::default(),
+                Snapshot::default(),
+                true,
+            ),
+            corrected_deposit(),
+        ]);
+        scope.scenario_id = scenario.id();
+        let mut registry = InvariantRegistry::empty();
+        registry.register(ScopedControl);
+        registry.register(FnInvariant::new(SOLV_001, |_| Verdict::Held));
+        let requirements = PropertyRequirements::new(
+            "synthetic",
+            "2",
+            &scope.target,
+            ObservationModel::Escrow,
+            vec![
+                RequiredProperty {
+                    property_id: ACCT_001.id.into(),
+                    definition_version: "synthetic/1".into(),
+                    step_positions: vec![0, 1, 2, 3, 4],
+                    allow_inapplicable: true,
+                },
+                RequiredProperty {
+                    property_id: SOLV_001.id.into(),
+                    definition_version: "synthetic/1".into(),
+                    step_positions: vec![0],
+                    allow_inapplicable: false,
+                },
+            ],
+        )
+        .unwrap();
+        let evaluations = registry.evaluate_with_requirements(&mut scope, Some(&requirements));
+        scope.has_applicable_verdicts = Some(has_applicable_verdicts(&evaluations));
+        scope
+            .required_property_evidence
+            .as_mut()
+            .unwrap()
+            .properties[0]
+            .positions[3]
+            .outcome = RequiredPropertyOutcome::Missing;
+        let run = RunRecord {
+            scenario_id: scenario.id(),
+            scenario,
+            outcome: classify(&scope, &evaluations),
+            setup_error: None,
+            findings: vec![],
+            trace: Some(scope),
+        };
+        let campaign = Campaign::new("demo-escrow-vulnerable".into(), 0, vec![run]);
+        let run = &campaign.property_evidence_catalog().unwrap().runs[0];
+        assert_eq!(run.run_position, 0);
+        assert_eq!(run.profile.value().unwrap().version, "2");
+        assert_eq!(run.has_applicable_verdicts, Evidence::observed(true));
+        let entries = run.properties.value().unwrap();
+        let entry = &entries[0];
+        assert_eq!(entry.property.property_id, ACCT_001.id);
+        assert_eq!(entry.counts.required, 5);
+        assert_eq!(entry.counts.observed, 4);
+        assert_eq!(entry.counts.held, 1);
+        assert_eq!(entry.counts.violated, 1);
+        assert_eq!(entry.counts.inapplicable, 1);
+        assert_eq!(entry.counts.missing, 2);
+        assert_eq!(entry.counts.excluded, 1);
+        assert!(!entry.counts.is_complete());
+        assert_eq!(entry.positions[2].step_index, 2);
+        assert_eq!(
+            entry.positions[2].applicability,
+            PropertyApplicability::Inapplicable
+        );
+        assert!(
+            matches!(&entry.positions[2].outcome, RequiredPropertyOutcome::Inapplicable { reason: Some(reason) }
+            if reason == "withdrawal is outside this deposit check")
+        );
+        assert_eq!(
+            entry.positions[3].absence_reason,
+            Some(CatalogPositionGap::EvaluationMissing)
+        );
+        assert_eq!(
+            entry.positions[4].absence_reason,
+            Some(CatalogPositionGap::ObservationMissing)
+        );
+        assert_eq!(entries[1].counts.observed, 1);
+        assert_eq!(entries[1].counts.unknown, 1);
+        assert_eq!(entries[1].counts.held, 0);
+    }
+
+    fn control() -> (Campaign, CompatibilityProfile, ObservedProfileContext) {
+        let saved = include_str!("../../../fixtures/saved-evidence/campaign-v1.json");
+        let mut campaign = Campaign::from_json(saved).unwrap();
+        let trace = campaign.runs[0].trace.as_mut().unwrap();
+        let provenance = trace.provenance.as_mut().unwrap();
+        // Add a synthetic lock fingerprint so this owned control can exercise
+        // matched and mismatched scoped identity without an external runtime.
+        let runtime = ProfileRuntime {
+            name: "synthetic-runtime".into(),
+            version: "1".into(),
+            dependency_lock_sha256: "1".repeat(64),
+        };
+        provenance.runtime_dependency_lock_sha256 = runtime.dependency_lock_sha256.clone();
+        let program_id = "CZ1fLMupi9EtD8tJ7fCDn6W9A3VMe4ZWzyHXrrKbDFUZ".to_string();
+        let target = ProfileTarget {
+            target_id: trace.target.clone(),
+            elf_sha256: provenance.program_elf_sha256[&program_id].clone(),
+            program_id,
+        };
+        let digest = trace.observation_sha256();
+        let evidence = trace.required_property_evidence.as_mut().unwrap();
+        evidence.observation_sha256 = digest;
+        let profile = CompatibilityProfile {
+            kind: ProfileArtifactKind::CompatibilityProfile,
+            schema_version: PROFILE_VERSION,
+            profile: VersionedId {
+                id: evidence.profile_id.clone(),
+                version: evidence.profile_version.clone(),
+            },
+            target,
+            runtime,
+            issuer_policy: IssuerPolicyRef {
+                declaration: VersionedId {
+                    id: "synthetic-issuer".into(),
+                    version: "1".into(),
+                },
+                sha256: "2".repeat(64),
+            },
+            scope: ProfileScope::Campaign {
+                observation_model: trace.observation_model,
+                scenario_ids: vec![trace.scenario_id.clone()],
+            },
+            exclusions: vec![],
+            validity: ProfileValidity {
+                not_before: 1,
+                expires_at: 9,
+            },
+            required_properties: vec![ProfileRequirement {
+                property: PropertyIdentity {
+                    producer_namespace: PropertyProducer::CampaignRegistry,
+                    property_id: evidence.properties[0].property_id.clone(),
+                    definition_version: evidence.properties[0].definition_version.clone(),
+                },
+                positions: vec![0],
+                allow_inapplicable: false,
+            }],
+        };
+        let observed = ObservedProfileContext {
+            target: Evidence::observed(profile.target.clone()),
+            runtime: Evidence::observed(profile.runtime.clone()),
+            issuer_policy: Evidence::observed(profile.issuer_policy.clone()),
+            scope: Evidence::observed(profile.scope.clone()),
+        };
+        (campaign, profile, observed)
+    }
+
+    #[test]
+    fn profile_conversion_only_records_declared_campaign_scenarios() {
+        let (campaign, mut profile, _) = control();
+        let mut trace = campaign.runs[0].trace.clone().unwrap();
+        let registry = InvariantRegistry::default();
+        let requirements = PropertyRequirements::from_profile(&profile).unwrap();
+        registry.evaluate_with_requirements(&mut trace, Some(&requirements));
+        assert_eq!(
+            trace
+                .required_property_evidence
+                .as_ref()
+                .unwrap()
+                .profile_id,
+            profile.profile.id
+        );
+        trace.scenario_id = "sc_other".into();
+        registry.evaluate_with_requirements(&mut trace, Some(&requirements));
+        assert!(trace.required_property_evidence.is_none());
+
+        profile.scope = ProfileScope::Batch {
+            spec_sha256: "3".repeat(64),
+        };
+        profile.required_properties[0].property.producer_namespace = PropertyProducer::BatchCheck;
+        assert!(profile.validate().is_ok());
+        assert!(PropertyRequirements::from_profile(&profile).is_err());
+    }
+
+    #[test]
+    fn profile_assessment_checks_fingerprints_and_the_required_denominator() {
+        let (mut campaign, mut profile, mut observed) = control();
+        let assessment = campaign
+            .assess_compatibility_profile(&profile, &observed, 3)
+            .unwrap();
+        assert_eq!(
+            assessment.assessment.disposition,
+            CompatibilityDisposition::Verified
+        );
+        assert_eq!(
+            assessment.catalog.source_campaign_sha256,
+            campaign.redaction_source_sha256()
+        );
+        assert!(
+            assessment.catalog.runs[0]
+                .scenario_config_matches
+                .value()
+                .unwrap()
+        );
+
+        profile.required_properties[0].positions.push(1);
+        let assessment = campaign
+            .assess_compatibility_profile(&profile, &observed, 3)
+            .unwrap();
+        assert_eq!(
+            assessment.assessment.disposition,
+            CompatibilityDisposition::Inconclusive
+        );
+        profile.required_properties[0].positions.pop();
+        let ProfileScope::Campaign { scenario_ids, .. } = &mut profile.scope else {
+            unreachable!()
+        };
+        scenario_ids.push("sc_missing".into());
+        observed.scope = Evidence::observed(profile.scope.clone());
+        let assessment = campaign
+            .assess_compatibility_profile(&profile, &observed, 3)
+            .unwrap();
+        assert_eq!(
+            assessment.assessment.evidence,
+            Evidence::observed(ProfileEvidence::Incomplete)
+        );
+        assert_eq!(
+            assessment.assessment.disposition,
+            CompatibilityDisposition::Inconclusive
+        );
+
+        let ProfileScope::Campaign { scenario_ids, .. } = &mut profile.scope else {
+            unreachable!()
+        };
+        scenario_ids.pop();
+        observed.scope = Evidence::observed(profile.scope.clone());
+        let trace = campaign.runs[0].trace.as_mut().unwrap();
+        trace
+            .provenance
+            .as_mut()
+            .unwrap()
+            .runtime_dependency_lock_sha256 = "unavailable".into();
+        let digest = trace.observation_sha256();
+        trace
+            .required_property_evidence
+            .as_mut()
+            .unwrap()
+            .observation_sha256 = digest;
+        let assessment = campaign
+            .assess_compatibility_profile(&profile, &observed, 3)
+            .unwrap();
+        assert_eq!(assessment.assessment.evidence, Evidence::Unavailable);
+        assert_eq!(
+            assessment.assessment.disposition,
+            CompatibilityDisposition::Inconclusive
+        );
+    }
+
+    #[test]
+    fn verified_coverage_distinguishes_violation_and_zero_applicability() {
+        let (mut campaign, mut profile, observed) = control();
+        let trace = campaign.runs[0].trace.as_mut().unwrap();
+        trace
+            .required_property_evidence
+            .as_mut()
+            .unwrap()
+            .properties[0]
+            .positions[0]
+            .record_violation("synthetic required divergence");
+        let assessment = campaign
+            .assess_compatibility_profile(&profile, &observed, 3)
+            .unwrap();
+        assert_eq!(
+            assessment.assessment.disposition,
+            CompatibilityDisposition::Failed
+        );
+
+        let property = &mut campaign.runs[0]
+            .trace
+            .as_mut()
+            .unwrap()
+            .required_property_evidence
+            .as_mut()
+            .unwrap()
+            .properties[0];
+        property.allow_inapplicable = true;
+        property.positions[0].record_inapplicable(None);
+        profile.required_properties[0].allow_inapplicable = true;
+        let assessment = campaign
+            .assess_compatibility_profile(&profile, &observed, 3)
+            .unwrap();
+        assert_eq!(
+            assessment.assessment.evidence,
+            Evidence::observed(ProfileEvidence::Incomplete)
+        );
+
+        campaign.runs[0]
+            .trace
+            .as_mut()
+            .unwrap()
+            .required_property_evidence
+            .as_mut()
+            .unwrap()
+            .properties[0]
+            .positions[0]
+            .record_inapplicable(Some("synthetic justified exclusion"));
+        let assessment = campaign
+            .assess_compatibility_profile(&profile, &observed, 3)
+            .unwrap();
+        assert_eq!(
+            assessment.assessment.evidence,
+            Evidence::observed(ProfileEvidence::NoApplicableVerdicts)
+        );
+        assert_eq!(
+            assessment.assessment.disposition,
+            CompatibilityDisposition::Inconclusive
+        );
+    }
+
+    #[test]
+    fn catalog_keeps_legacy_unknown_and_rejects_stale_or_duplicate_ledgers() {
+        let legacy = include_str!("../../../fixtures/saved-evidence/legacy.json");
+        let legacy = Campaign::from_json(legacy)
+            .unwrap()
+            .property_evidence_catalog()
+            .unwrap();
+        let run = &legacy.runs[0];
+        assert_eq!(run.properties, Evidence::Unknown);
+        assert_eq!(run.has_applicable_verdicts, Evidence::Unknown);
+        assert_eq!(
+            run.evidence_gap,
+            Some(CatalogEvidenceGap::RequirementsUnrecorded)
+        );
+        let finding = legacy
+            .runs
+            .iter()
+            .flat_map(|run| &run.findings)
+            .next()
+            .unwrap();
+        assert_eq!(finding.definition_version, Evidence::Unknown);
+
+        let (mut campaign, profile, observed) = control();
+        let trace = campaign.runs[0].trace.as_mut().unwrap();
+        trace.steps[0].logs.push("synthetic change".into());
+        let catalog = campaign.property_evidence_catalog().unwrap();
+        assert_eq!(
+            catalog.runs[0].evidence_gap,
+            Some(CatalogEvidenceGap::ObservationDigestMismatch)
+        );
+        assert_eq!(catalog.runs[0].properties, Evidence::Unavailable);
+
+        let ledger = campaign.runs[0]
+            .trace
+            .as_mut()
+            .unwrap()
+            .required_property_evidence
+            .as_mut()
+            .unwrap();
+        ledger.properties.push(ledger.properties[0].clone());
+        let assessment = campaign
+            .assess_compatibility_profile(&profile, &observed, 3)
+            .unwrap();
+        assert_eq!(
+            assessment.catalog.runs[0].evidence_gap,
+            Some(CatalogEvidenceGap::InvalidDeclaration)
+        );
+        assert_eq!(
+            assessment.assessment.disposition,
+            CompatibilityDisposition::Inconclusive
+        );
+    }
+}
