@@ -234,7 +234,7 @@ pub struct ExecutionProvenance {
     /// SHA-256 of the effective adapter configuration and resolved call sequences, if available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter_config_sha256: Option<String>,
-    /// SHA-256 of the producer's build-time dependency lockfile.
+    /// SHA-256 of the producer's build-time dependency lockfile, or `unavailable`.
     pub runtime_dependency_lock_sha256: String,
 }
 

@@ -30,7 +30,8 @@ neither taken nor refunded until somebody runs `HarvestWithheldTokensToMint` on 
 (permissionless; after it `take_offer` succeeds). These are limits of an educational example with
 fee-bearing mints, not an attack on a deployed protocol.
 
-Run it locally (needs `cargo-build-sbf` 4.5.0 and platform-tools v1.58, see `docs/toolchain.md`):
+Run it from the [TokenScope product checkout](https://github.com/Zerovant-Labs/tokenscope) with the
+[pinned SBF toolchain](../docs/toolchain.md):
 
 ```sh
 cargo build --release -p tokenscope-cli
@@ -39,5 +40,5 @@ cargo build --release -p tokenscope-cli
 
 The script exits 0 only when TokenScope reports exactly the rule IDs in `expected-findings.txt` and the
 control runs report nothing, so
-the [Live demo workflow](../.github/workflows/live-demo.yml) is green while the findings are found
+the [Live demo workflow](https://github.com/Zerovant-Labs/tokenscope/blob/main/.github/workflows/live-demo.yml) is green while the findings are found
 and turns red if TokenScope stops finding them.

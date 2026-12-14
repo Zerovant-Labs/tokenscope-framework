@@ -31,13 +31,17 @@ Setup errors stop before invariant evaluation. Execution failures, expected
 rejections, and invariant violations have separate evidence. Applicable
 verdicts are recorded independently of the legacy run outcome. Reports also
 distinguish absent applicability evidence in older artifacts.
-[Schema, provenance, and exit-code contracts](../FORMAT.md)
+[Schema, provenance, and exit-code contracts](https://github.com/Zerovant-Labs/tokenscope/blob/main/FORMAT.md)
 
 Serial and bounded parallel campaigns preserve input order. Guided generation
 in the CLI explores declared action prefixes and compatible corpus cases for
 registered generic specs. The shrinker re-executes candidates to preserve the
 finding predicate.
 Saved-campaign replay can compare provenance, outcome, and invariant IDs.
+The adapter records the consuming application's Cargo.lock SHA-256 when the
+application sets it through `tokenscope_adapter::set_runtime_dependency_lock_sha256`
+at startup. A standalone application that omits the digest records
+`unavailable`. The lock digest is independent of deterministic artifact IDs.
 
 ## Crates
 
@@ -51,9 +55,9 @@ Saved-campaign replay can compare provenance, outcome, and invariant IDs.
 | [`tokenscope-shrinker`](../crates/tokenscope-shrinker) | Bounded deterministic minimization using a caller-supplied failure predicate. |
 | [`tokenscope-core`](../crates/tokenscope-core) | Engine, campaign workers, replay, and the on-disk corpus. |
 | [`tokenscope-report`](../crates/tokenscope-report) | JSON, text, Markdown, JUnit and SARIF projections, plus reproduction artifacts. |
-| [`tokenscope-scan`](../crates/tokenscope-scan) | RPC and IDL handling, program profiling, and AutoScan comparisons. |
-| [`tokenscope-cli`](../crates/tokenscope-cli) | CLI, exit codes, HTTP routes, web scanner, and TUI entry point. |
-| [`tokenscope-tui`](../crates/tokenscope-tui) | Ratatui application state, campaign worker, rendering, and terminal driver. |
+| [`tokenscope-scan`](https://github.com/Zerovant-Labs/tokenscope-scan/tree/main/crates/tokenscope-scan) | RPC and IDL handling, program profiling, and AutoScan comparisons. |
+| [`tokenscope-cli`](https://github.com/Zerovant-Labs/tokenscope/tree/main/crates/tokenscope-cli) | CLI, exit codes, HTTP routes, web scanner, and TUI entry point. |
+| [`tokenscope-tui`](https://github.com/Zerovant-Labs/tokenscope/tree/main/crates/tokenscope-tui) | Ratatui application state, campaign worker, rendering, and terminal driver. |
 | [`tokenscope-fuzz-harness`](../crates/tokenscope-fuzz-harness) | Host fuzz target bodies shared by libFuzzer and stable Rust tests. |
 
 The escrow, hook, forwarder, and synthetic share-ledger programs compile
@@ -70,7 +74,7 @@ separately with platform-tools and their own lockfiles.
   include the loaded ELF hashes and runtime lockfile fingerprint where recorded.
 - Guided selection uses scenario inputs. The optional executor feature
   records observed instruction locations and caps retention after the runtime
-  allocates its transient register trace. [SBF instruction locations](roadmap.md#optional-sbf-instruction-locations)
+  allocates its transient register trace. [SBF instruction locations](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/roadmap.md#optional-sbf-instruction-locations)
 
 ## Trust boundaries
 
@@ -85,7 +89,7 @@ A generic spec can refer to local ELF paths. Use specs and corpus files from
 trusted sources and supply the matching target configuration when replaying.
 A run with no applicable verdicts records execution evidence. For the tested
 extension matrix and remaining assumptions, see the
-[supported extensions](supported-extensions.md) and [threat model](threat-model.md).
+[supported extensions](supported-extensions.md) and [threat model](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/threat-model.md).
 
 ## Extension points
 
@@ -97,4 +101,4 @@ extension matrix and remaining assumptions, see the
   `Invariant::is_applicable` to declare the traces it can assess. The core
   registry has six invariants, with 13 in the extended registry.
   `INV-PRIV-001` is registered separately. [Invariant catalog](invariants.md)
-- Use the [roadmap](roadmap.md) for future compatibility and execution work.
+- Use the [roadmap](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/roadmap.md) for future compatibility and execution work.

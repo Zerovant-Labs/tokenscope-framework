@@ -27,8 +27,8 @@ pub use tokenscope_model::{
 
 use crate::{
     AdapterCapabilities, AdapterVersion, TargetAdapter,
-    escrow::runtime_dependency_lock_sha256,
     generic_checks::{CheckFinding, CheckSpec, evaluate_checks},
+    runtime_dependency_lock_sha256,
 };
 
 /// Extra companion ELF program to load alongside the primary target.

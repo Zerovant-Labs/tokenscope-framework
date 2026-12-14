@@ -1,0 +1,44 @@
+# Framework toolchain and fixtures
+
+| Tool | Version |
+| --- | --- |
+| Rust, Cargo, rustfmt and Clippy | [Rust 1.99.0](../rust-toolchain.toml) |
+| SBF build driver | `cargo install cargo-build-sbf --version 4.5.0 --locked` |
+| Solana SBF compiler and linker | [Anza platform-tools v1.58](https://github.com/anza-xyz/platform-tools/releases/expanded_assets/v1.58) |
+| Fixture checksum verification | Python 3.11 or later |
+
+Download the platform-tools release asset for your host and verify its
+published SHA-256 before extracting it. The [Linux CI workflow](../.github/workflows/ci.yml)
+pins the Linux x86-64 SHA-256. Extract the asset into
+`~/.cache/solana/v1.58/platform-tools` so it contains `rust/bin/rustc`,
+or set `TOKENSCOPE_PLATFORM_TOOLS` to the extraction directory. Put the
+pinned build driver's directory first in `PATH` if the Solana CLI installation
+supplies an older driver.
+
+## Fixture output contract
+
+```sh
+./scripts/build-programs.sh
+export TOKENSCOPE_PROGRAM_DIR="$PWD/target/sbf-programs"
+python3 scripts/verify-programs.py "$TOKENSCOPE_PROGRAM_DIR"
+```
+
+The script defaults to `target/sbf-programs` under the Framework checkout.
+Set `TOKENSCOPE_PROGRAM_DIR` before building to select another output
+directory. Tests and consumers can use the same directory by exporting that
+variable. Required tests fail when a fixture is absent.
+
+The driver uses each fixture's checked-in lockfile and strips build paths
+through its default remapping behavior. The script verifies the six ELF bytes
+against the checked-in [SHA-256 manifest](../fixtures/SHA256SUMS) and emits
+its verified copy alongside the ELFs. Consumers verify against the manifest
+from the same pinned Framework revision. A changed fixture hash requires a
+separate review of the source and toolchain inputs.
+
+The four existing release fixtures are the two escrow flavors, transfer hook
+and CPI forwarder. The two share-ledger builds belong to local test
+verification. Build outputs and generated keypairs stay out of Git.
+
+The external [Anchor demonstration](../demo/README.md) has a separate lockfile
+and test contract. The [TokenScope product toolchain guide](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/toolchain.md)
+covers installation and distribution checks.

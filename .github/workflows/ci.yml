@@ -1,0 +1,104 @@
+name: Framework CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  RUSTFLAGS: ""
+  PLATFORM_TOOLS_SHA256: 7b82eb420b5aebd1e5590db0ae25c523eca06724d4238ae02139690535636c37
+
+jobs:
+  framework:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.99.0
+        run: rustup toolchain install 1.99.0 --profile minimal --component rustfmt,clippy && rustup default 1.99.0
+      - name: Install build prerequisites
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-build-sbf
+            ~/.cache/solana
+            target
+          key: test-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock', 'programs/*/Cargo.lock', 'fixtures/SHA256SUMS') }}-pt1.58-bsbf4.5.0
+      - name: Install cargo-build-sbf 4.5.0
+        run: command -v cargo-build-sbf || cargo install cargo-build-sbf --version 4.5.0 --locked
+      - name: Install Solana platform-tools v1.58 (checksum verified)
+        run: |
+          set -eu
+          if [ ! -x "$HOME/.cache/solana/v1.58/platform-tools/rust/bin/rustc" ]; then
+            curl -fsSL -o /tmp/pt.tar.bz2 https://github.com/anza-xyz/platform-tools/releases/download/v1.58/platform-tools-linux-x86_64.tar.bz2
+            echo "$PLATFORM_TOOLS_SHA256  /tmp/pt.tar.bz2" | sha256sum -c -
+            mkdir -p "$HOME/.cache/solana/v1.58/platform-tools"
+            tar xjf /tmp/pt.tar.bz2 -C "$HOME/.cache/solana/v1.58/platform-tools"
+          fi
+      - name: Build and verify the six fixture ELFs
+        run: ./scripts/build-programs.sh
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo build --locked --workspace
+      - run: cargo test --locked --workspace
+      - name: Test opt-in SBF instruction locations
+        run: cargo test --locked -p tokenscope-executor --features sbf-coverage --test ext_memo_transfer
+      - name: Fuzz smoke test (30 s on the stable compiler, no ASan)
+        run: ./scripts/fuzz.sh parse_scenario 30
+
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Audit the stable host workspace
+        run: |
+          python3 - <<'PY'
+          import os
+          import subprocess
+          import tomllib
+
+          with open("rust-toolchain.toml", "rb") as config:
+              toolchain = tomllib.load(config)["toolchain"]["channel"]
+          with open("Cargo.lock", "rb") as lock:
+              dalek = [
+                  (package["version"], package.get("source"))
+                  for package in tomllib.load(lock).get("package", [])
+                  if package["name"] == "curve25519-dalek"
+              ]
+
+          rustc = subprocess.check_output(["rustc", "-vV"], text=True)
+          compiler_overrides = (
+              "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTC_BOOTSTRAP",
+              "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS",
+              "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+          )
+          audit = ["cargo", "audit"]
+          if (
+              toolchain == "1.99.0"
+              and "release: 1.99.0" in rustc.splitlines()
+              and dalek == [("4.1.3", "registry+https://github.com/rust-lang/crates.io-index")]
+              and not any(os.environ.get(name) for name in compiler_overrides)
+          ):
+              print("::notice::RUSTSEC-2026-0620 exception for Dalek 4.1.3 on Rust 1.99.0 stable", flush=True)
+              audit.extend(["--ignore", "RUSTSEC-2026-0620"])
+          raise SystemExit(subprocess.call(audit))
+          PY
+      - name: Audit the on-chain programs
+        run: |
+          cargo audit -f programs/demo-escrow/Cargo.lock
+          cargo audit -f programs/demo-hook/Cargo.lock
+          cargo audit -f programs/demo-forwarder/Cargo.lock
+          cargo audit -f programs/demo-share-ledger/Cargo.lock

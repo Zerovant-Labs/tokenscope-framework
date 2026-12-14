@@ -22,14 +22,6 @@ const HOOK_NOT_TRANSFERRING: u32 = 101;
 /// (an account-resolution error from the interface crates; the runtime logs "Error: Unknown").
 const ACCOUNT_RESOLUTION: u32 = 0xa261_c2c0;
 
-fn hook_elf() -> Vec<u8> {
-    let dir = std::env::var("TOKENSCOPE_PROGRAM_DIR").unwrap_or_else(|_| {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sbf-programs").into()
-    });
-    std::fs::read(format!("{dir}/demo_hook.so"))
-        .unwrap_or_else(|e| panic!("{dir}/demo_hook.so: {e} (run scripts/build-programs.sh)"))
-}
-
 struct Hooked {
     e: Env,
     hook: HookFixture,
@@ -42,7 +34,9 @@ fn hooked(extra: Vec<MintExt>) -> Hooked {
     exts.extend(extra);
     let mut e = env(&MintPlan::new(6, exts));
     e.h.mint_to(&e.mint, &e.a, 1_000).unwrap();
-    let hook = e.h.install_demo_hook(&hook_elf(), &e.mint).unwrap();
+    let hook =
+        e.h.install_demo_hook(&fixture_bytes("demo_hook.so"), &e.mint)
+            .unwrap();
     Hooked { e, hook }
 }
 

@@ -19,8 +19,37 @@ pub use generic_sbf::{
     ObservedStateDelta, ObservedValueFlow, SbfAccountMetaSpec, SbfCallObservation, SbfCallSpec,
     SbfRpcHandler, SbfRpcRequest, SeedSpec, U64FieldSpec,
 };
+use std::sync::OnceLock;
 use tokenscope_executor::ExecError;
 use tokenscope_model::{ExecutionTrace, Scenario};
+
+static RUNTIME_DEPENDENCY_LOCK_SHA256: OnceLock<&'static str> = OnceLock::new();
+
+/// Configure the application's build-time Cargo.lock digest before starting execution.
+/// Repeated calls with the same lowercase SHA-256 are accepted. Invalid or conflicting
+/// digests return an error. Standalone callers may omit this and record `unavailable`.
+pub fn set_runtime_dependency_lock_sha256(sha256: &'static str) -> Result<(), &'static str> {
+    if sha256.len() != 64
+        || !sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err("expected a lowercase SHA-256 digest");
+    }
+    if *RUNTIME_DEPENDENCY_LOCK_SHA256.get_or_init(|| sha256) == sha256 {
+        Ok(())
+    } else {
+        Err("a different runtime dependency lock digest has already been set")
+    }
+}
+
+fn runtime_dependency_lock_sha256() -> String {
+    RUNTIME_DEPENDENCY_LOCK_SHA256
+        .get()
+        .copied()
+        .unwrap_or("unavailable")
+        .to_owned()
+}
 
 /// Declared capabilities of a target adapter.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

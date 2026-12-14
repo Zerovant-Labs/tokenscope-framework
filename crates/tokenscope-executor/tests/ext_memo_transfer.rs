@@ -14,6 +14,9 @@
 //! 6. Disabling `MemoTransfer` allows transfers without memos once again; only the owner can
 //!    enable or disable it.
 
+#[cfg(feature = "sbf-coverage")]
+mod common;
+
 use solana_instruction::{AccountMeta, Instruction};
 use spl_token_2022_interface::{
     error::TokenError,
@@ -482,15 +485,13 @@ fn failed_transaction_rolls_back_reallocate_lamports_and_unauthorized_memo_toggl
 #[test]
 fn sbf_instruction_locations_are_opt_in_deterministic_and_bounded() {
     use sha2::{Digest, Sha256};
-    use std::{num::NonZeroUsize, path::PathBuf};
+    use std::num::NonZeroUsize;
     use tokenscope_executor::demo_hook_program_id;
 
-    let fixture_dir = std::env::var_os("TOKENSCOPE_PROGRAM_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/sbf-programs")
-        });
-    let hook = fixture_dir.canonicalize().unwrap().join("demo_hook");
+    let hook = common::fixture_path("demo_hook.so")
+        .canonicalize()
+        .expect("demo_hook.so must be built via scripts/build-programs.sh")
+        .with_extension("");
     let new_traced = |limit| {
         let mut harness = Harness::new_with_sbf_coverage(
             &demo_hook_program_id(),

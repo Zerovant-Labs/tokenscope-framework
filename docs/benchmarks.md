@@ -180,9 +180,9 @@ measured child-process peaks for each worker count.
 | 1 | 3.233, 3.238, 3.245 | 3.238 | 15.4 | 18,366,464 |
 | 4 | 0.912, 0.914, 0.911 | 0.912 | 54.8 | 36,847,616 |
 
-Build the SBF fixtures and dev CLI with the [pinned tools](toolchain.md), using
-`cargo build -p tokenscope-cli --locked` for the binary. Set `jobs` to 1 or 4
-and create a fresh output directory for each measured process.
+In a [TokenScope product checkout](https://github.com/Zerovant-Labs/tokenscope), build the CLI with
+`cargo build -p tokenscope-cli --locked` and bootstrap its pinned SBF fixtures.
+Set `jobs` to 1 or 4 and create a fresh output directory for each measured process.
 
 ```sh
 jobs=4
@@ -195,10 +195,10 @@ The measured campaign JSON matched byte for byte. The recorded debug
 output on stderr predates the T13c CLI logging fix. Worker count remains an
 opt-in CLI setting with a default of one. Three samples per configuration on
 one host describe local throughput and peak memory for this workload.
-[T12 evidence](development-status.md#checkpoint-23--t12-bounded-local-parallel-campaigns) · [T13c logging evidence](development-status.md#checkpoint-26--t13c-parallel-cli-diagnostics)
+[T12 evidence](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/development-status.md#checkpoint-23--t12-bounded-local-parallel-campaigns) · [T13c logging evidence](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/development-status.md#checkpoint-26--t13c-parallel-cli-diagnostics)
 
 ## Verification records
 
-The [CI workflow](../.github/workflows/ci.yml) records test and packaging gates.
-The [release handoff](release-candidate.md) records archive, dependency, and
+The [Framework CI workflow](../.github/workflows/ci.yml) records standalone tests.
+The [release handoff](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/release-candidate.md) records archive, dependency, and
 hosted candidate status.

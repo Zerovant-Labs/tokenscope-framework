@@ -19,17 +19,9 @@ use spl_token_2022_interface::{
 };
 use tokenscope_executor::{ExecReport, MintPlan, derive_address, forward_instruction};
 
-fn forwarder_elf() -> Vec<u8> {
-    let dir = std::env::var("TOKENSCOPE_PROGRAM_DIR").unwrap_or_else(|_| {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/sbf-programs").into()
-    });
-    std::fs::read(format!("{dir}/demo_forwarder.so"))
-        .unwrap_or_else(|e| panic!("{dir}/demo_forwarder.so: {e} (run scripts/build-programs.sh)"))
-}
-
 fn setup_guarded() -> (Env, solana_pubkey::Pubkey) {
     let mut e = env(&MintPlan::new(6, vec![]));
-    let elf = forwarder_elf();
+    let elf = fixture_bytes("demo_forwarder.so");
     let fwd = e.h.install_demo_forwarder(&elf);
 
     // Fund alice's account.
