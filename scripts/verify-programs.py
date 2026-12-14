@@ -37,7 +37,12 @@ def main():
 
     expected = Path(__file__).resolve().parents[1] / "fixtures" / manifest
     if expected.read_text().splitlines(keepends=True) != actual:
-        parser.exit(1, f"{args.program_dir}: SBF fixture digest differs from {expected}\n")
+        observed = "".join(actual)
+        parser.exit(
+            1,
+            f"{args.program_dir}: SBF fixture digest differs from {expected}\n"
+            f"Observed SHA-256 values:\n{observed}",
+        )
 
     if args.write_manifest:
         (args.program_dir / manifest).write_text("".join(actual))
