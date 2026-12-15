@@ -1545,3 +1545,543 @@ pub fn import_batch(input: &str) -> Result<ImportedEvidence, ModelError> {
     });
     Ok(ImportedEvidence::new(view, input))
 }
+
+/// Eligibility for comparing two saved sources under PROVENANCE-1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComparisonEligibility {
+    /// Source scope and identity match.
+    Eligible,
+    /// The saved inputs establish an identity or scope mismatch.
+    Incompatible,
+    /// A run or trace expected in this scope is missing.
+    Missing,
+    /// A relevant identity is deliberately withheld.
+    Redacted,
+    /// The sources do not supply enough identity information.
+    Unavailable,
+}
+
+/// One unresolved or mismatched comparison prerequisite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ComparisonIssue {
+    /// Position of the affected run for a campaign, when applicable.
+    pub run_position: Option<usize>,
+    /// Field whose identity or availability prevented comparison.
+    pub field: &'static str,
+    /// Reason the field could not be compared.
+    pub state: ComparisonEligibility,
+}
+
+/// Typed, display-safe comparison value. Quantities keep decimal precision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum ComparisonValue {
+    /// Exact integer with units and scale when known.
+    Quantity(Quantity),
+    /// Recorded boolean.
+    Boolean(bool),
+    /// Original classification.
+    Outcome(OutcomeClass),
+    /// Normalized step execution state.
+    Status(ViewStatus),
+    /// Recorded scoped property verdict.
+    Property(PropertyStatus),
+    /// A source observation group is available.
+    Present,
+}
+
+/// One display difference. Field labels and positions are structural.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SavedDifference {
+    /// Source campaign run position, if applicable.
+    pub run_position: Option<usize>,
+    /// Source step position, if applicable.
+    pub step_position: Option<usize>,
+    /// Structural property or measurement field.
+    pub field: String,
+    /// Left recorded state and value.
+    pub left: Evidence<ComparisonValue>,
+    /// Right recorded state and value.
+    pub right: Evidence<ComparisonValue>,
+}
+
+/// Canonical read-only saved evidence comparison.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SavedComparison {
+    /// PROVENANCE-1 comparison version.
+    pub schema_version: u32,
+    /// Original left source reference and digest.
+    pub left: SourceReference,
+    /// Original right source reference and digest.
+    pub right: SourceReference,
+    /// Whether the source scope supports displaying differences.
+    pub eligibility: ComparisonEligibility,
+    /// Explicit mismatches and unknowns.
+    pub issues: Vec<ComparisonIssue>,
+    /// Observed field differences, only for eligible scope.
+    pub differences: Vec<SavedDifference>,
+}
+
+impl SavedComparison {
+    fn issue(
+        &mut self,
+        run_position: Option<usize>,
+        field: &'static str,
+        state: ComparisonEligibility,
+    ) {
+        use ComparisonEligibility::{Eligible, Incompatible, Missing, Redacted, Unavailable};
+        let priority = |status| match status {
+            Eligible => 0,
+            Unavailable => 1,
+            Missing => 2,
+            Redacted => 3,
+            Incompatible => 4,
+        };
+        if priority(state) > priority(self.eligibility) {
+            self.eligibility = state;
+        }
+        self.issues.push(ComparisonIssue {
+            run_position,
+            field,
+            state,
+        });
+    }
+
+    fn difference<T: Clone>(
+        &mut self,
+        position: (Option<usize>, Option<usize>),
+        field: impl Into<String>,
+        left: &Evidence<T>,
+        right: &Evidence<T>,
+        convert: impl Fn(T) -> ComparisonValue,
+    ) {
+        let project = |source: &Evidence<T>| match source {
+            Evidence::Observed { value } => Evidence::observed(convert(value.clone())),
+            Evidence::Absent => Evidence::Absent,
+            Evidence::Missing => Evidence::Missing,
+            Evidence::Unknown => Evidence::Unknown,
+            Evidence::Redacted => Evidence::Redacted,
+            Evidence::Unavailable => Evidence::Unavailable,
+        };
+        let left = project(left);
+        let right = project(right);
+        if left != right {
+            self.differences.push(SavedDifference {
+                run_position: position.0,
+                step_position: position.1,
+                field: field.into(),
+                left,
+                right,
+            });
+        }
+    }
+}
+
+/// Compare validated imports. This path reads only saved data and never invokes an adapter.
+pub fn compare_imported_evidence(
+    left: &ImportedEvidence,
+    right: &ImportedEvidence,
+) -> Result<SavedComparison, ModelError> {
+    use ComparisonEligibility::{Eligible, Incompatible, Missing, Redacted, Unavailable};
+
+    let mut result = SavedComparison {
+        schema_version: crate::trace::PROVENANCE_VERSION,
+        left: left.view.source.clone(),
+        right: right.view.source.clone(),
+        eligibility: Eligible,
+        issues: Vec::new(),
+        differences: Vec::new(),
+    };
+    let left_kind = result.left.kind;
+    let right_kind = result.right.kind;
+    if left_kind == EvidenceKind::RedactedReport || right_kind == EvidenceKind::RedactedReport {
+        result.issue(None, "execution_identity", Redacted);
+    }
+    if left_kind != right_kind {
+        result.issue(None, "source_kind", Incompatible);
+        return Ok(result);
+    }
+    match left_kind {
+        EvidenceKind::Campaign => {
+            let a = Campaign::from_json(left.source_json())?;
+            let b = Campaign::from_json(right.source_json())?;
+            if a.target != b.target || a.seed != b.seed || a.runs.len() != b.runs.len() {
+                result.issue(None, "campaign_scope", Incompatible);
+            }
+            if a.runs.is_empty() || b.runs.is_empty() {
+                result.issue(None, "runs", Missing);
+            }
+            for (position, (a, b)) in a.runs.iter().zip(&b.runs).enumerate() {
+                let scope = Some(position);
+                if a.scenario != b.scenario
+                    || a.scenario_id != b.scenario_id
+                    || a.scenario_id != a.scenario.id()
+                    || b.scenario_id != b.scenario.id()
+                {
+                    result.issue(scope, "scenario_scope", Incompatible);
+                }
+                if let Some((first, second)) = a.trace.as_ref().zip(b.trace.as_ref()) {
+                    if first.scenario_id != a.scenario_id
+                        || second.scenario_id != b.scenario_id
+                        || first.target != a.scenario.target
+                        || second.target != b.scenario.target
+                    {
+                        result.issue(scope, "trace_scope", Incompatible);
+                    }
+                    for (trace, scenario) in [(first, &a.scenario), (second, &b.scenario)] {
+                        if trace.provenance.as_ref().is_some_and(|provenance| {
+                            provenance.scenario_config_sha256.len() == 64
+                                && provenance.scenario_config_sha256
+                                    != crate::trace::evidence_sha256(scenario.to_json().as_bytes())
+                        }) {
+                            result.issue(scope, "scenario_config_binding", Incompatible);
+                        }
+                    }
+                    check_saved_traces(&mut result, scope, first, second);
+                } else {
+                    result.issue(scope, "trace", Missing);
+                }
+            }
+            if result.eligibility == Eligible
+                && let Some((left, right)) = left.view.runs.value().zip(right.view.runs.value())
+            {
+                for (position, (a, b)) in left.iter().zip(right).enumerate() {
+                    let position = Some(position);
+                    result.difference(
+                        (position, None),
+                        "outcome",
+                        &Evidence::observed(a.outcome),
+                        &Evidence::observed(b.outcome),
+                        ComparisonValue::Outcome,
+                    );
+                    result.difference(
+                        (position, None),
+                        "has_applicable_verdicts",
+                        &a.has_applicable_verdicts,
+                        &b.has_applicable_verdicts,
+                        ComparisonValue::Boolean,
+                    );
+                    if let Some((a, b)) = a.execution.value().zip(b.execution.value()) {
+                        compare_execution_values(&mut result, position, a, b);
+                    }
+                }
+            }
+        }
+        EvidenceKind::Trace => {
+            let a = ExecutionTrace::from_json(left.source_json())?;
+            let b = ExecutionTrace::from_json(right.source_json())?;
+            check_saved_traces(&mut result, None, &a, &b);
+            if result.eligibility == Eligible
+                && let Some((a, b)) = left
+                    .view
+                    .execution
+                    .value()
+                    .zip(right.view.execution.value())
+            {
+                compare_execution_values(&mut result, None, a, b);
+            }
+        }
+        EvidenceKind::Report | EvidenceKind::Batch => {
+            if left
+                .view
+                .target
+                .value()
+                .zip(right.view.target.value())
+                .is_some_and(|(a, b)| a != b)
+            {
+                result.issue(None, "target", Incompatible);
+            }
+            result.issue(None, "execution_identity", Unavailable);
+        }
+        EvidenceKind::RedactedReport => {}
+    }
+    Ok(result)
+}
+
+fn check_saved_traces(
+    result: &mut SavedComparison,
+    run: Option<usize>,
+    left: &ExecutionTrace,
+    right: &ExecutionTrace,
+) {
+    use crate::trace::IdentityMatch;
+    use ComparisonEligibility::{Incompatible, Unavailable};
+
+    if left.schema_version != SCHEMA_VERSION || right.schema_version != SCHEMA_VERSION {
+        result.issue(run, "trace_schema", Unavailable);
+        return;
+    }
+    for (field, state) in left.identity_checks(right) {
+        match state {
+            IdentityMatch::Equal => {}
+            IdentityMatch::Different => result.issue(run, field, Incompatible),
+            IdentityMatch::Unavailable => result.issue(run, field, Unavailable),
+        }
+    }
+    if left.steps.len() != right.steps.len()
+        || left
+            .steps
+            .iter()
+            .zip(&right.steps)
+            .any(|(left, right)| left.action != right.action)
+    {
+        result.issue(run, "step_scope", Incompatible);
+    }
+    if let Some((left, right)) = left
+        .required_property_evidence
+        .as_ref()
+        .zip(right.required_property_evidence.as_ref())
+    {
+        type RequirementScope<'a> = (&'a str, &'a str, bool, Vec<usize>);
+        fn requirements(
+            ledger: &crate::RequiredPropertyEvidence,
+        ) -> Option<Vec<RequirementScope<'_>>> {
+            let mut scope = Vec::new();
+            let mut identities = std::collections::BTreeSet::new();
+            for entry in &ledger.properties {
+                if entry.property_id.trim().is_empty()
+                    || entry.definition_version.trim().is_empty()
+                    || !identities.insert((&entry.property_id, &entry.definition_version))
+                {
+                    return None;
+                }
+                let mut positions: Vec<_> = entry.positions.iter().map(|p| p.step_index).collect();
+                positions.sort_unstable();
+                if positions.is_empty() || positions.windows(2).any(|pair| pair[0] == pair[1]) {
+                    return None;
+                }
+                scope.push((
+                    entry.property_id.as_str(),
+                    entry.definition_version.as_str(),
+                    entry.allow_inapplicable,
+                    positions,
+                ));
+            }
+            scope.sort_unstable();
+            (!scope.is_empty()).then_some(scope)
+        }
+        match (requirements(left), requirements(right)) {
+            (Some(a), Some(b)) if a == b => {}
+            (Some(_), Some(_)) => result.issue(run, "required_properties", Incompatible),
+            _ => result.issue(run, "required_properties", Unavailable),
+        }
+    }
+}
+
+fn observation_presence<T>(value: &Evidence<T>) -> Evidence<()> {
+    match value {
+        Evidence::Observed { .. } => Evidence::observed(()),
+        Evidence::Absent => Evidence::Absent,
+        Evidence::Missing => Evidence::Missing,
+        Evidence::Unknown => Evidence::Unknown,
+        Evidence::Redacted => Evidence::Redacted,
+        Evidence::Unavailable => Evidence::Unavailable,
+    }
+}
+
+type FlowKey<'a> = (&'a str, &'a str, &'a str, &'a str, Option<&'a str>);
+
+fn flow_key(flow: &ValueFlowView) -> FlowKey<'_> {
+    (
+        &flow.asset,
+        &flow.account,
+        &flow.role,
+        &flow.kind,
+        flow.owner.value().map(String::as_str),
+    )
+}
+
+fn unique_flows(flows: &[ValueFlowView]) -> BTreeMap<FlowKey<'_>, Option<(usize, &ValueFlowView)>> {
+    let mut unique = BTreeMap::new();
+    for (index, flow) in flows.iter().enumerate() {
+        unique
+            .entry(flow_key(flow))
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some((index, flow)));
+    }
+    unique
+}
+
+fn compare_execution_values(
+    result: &mut SavedComparison,
+    run: Option<usize>,
+    left: &ExecutionView,
+    right: &ExecutionView,
+) {
+    result.difference(
+        (run, None),
+        "has_applicable_verdicts",
+        &left.has_applicable_verdicts,
+        &right.has_applicable_verdicts,
+        ComparisonValue::Boolean,
+    );
+    if let Some((a, b)) = left
+        .required_properties
+        .value()
+        .zip(right.required_properties.value())
+        && let Some((left, right)) = left
+            .required_positions
+            .value()
+            .zip(right.required_positions.value())
+    {
+        let keys = |definition: &RequiredDefinitionView| {
+            (
+                definition.property_id.clone(),
+                definition.definition_version.clone(),
+            )
+        };
+        let right_positions: BTreeMap<_, _> = right
+            .iter()
+            .filter_map(|position| {
+                b.properties
+                    .get(position.property_index)
+                    .map(|definition| ((keys(definition), position.step_index), position.status))
+            })
+            .collect();
+        for position in left {
+            if let Some(definition) = a.properties.get(position.property_index)
+                && let Some(other) = right_positions.get(&(keys(definition), position.step_index))
+            {
+                result.difference(
+                    (run, Some(position.step_index)),
+                    format!("required_properties[{}].status", position.property_index),
+                    &Evidence::observed(position.status),
+                    &Evidence::observed(*other),
+                    ComparisonValue::Property,
+                );
+            }
+        }
+    }
+    for (a, b) in left.steps.iter().zip(&right.steps) {
+        let position = (run, Some(a.position));
+        result.difference(
+            position,
+            "step_status",
+            &Evidence::observed(a.status),
+            &Evidence::observed(b.status),
+            ComparisonValue::Status,
+        );
+        result.difference(
+            position,
+            "compute_units",
+            &a.compute_units,
+            &b.compute_units,
+            ComparisonValue::Quantity,
+        );
+        for (prefix, left, right) in [
+            ("escrow_before", &a.escrow_before, &b.escrow_before),
+            ("escrow_after", &a.escrow_after, &b.escrow_after),
+        ] {
+            if let Some((left, right)) = left.value().zip(right.value()) {
+                for (field, first) in left {
+                    let Some(second) = right.get(field) else {
+                        continue;
+                    };
+                    match (first, second) {
+                        (DisplayValue::Integer(first), DisplayValue::Integer(second)) => result
+                            .difference(
+                                position,
+                                format!("{prefix}.{field}"),
+                                &Evidence::observed(first.clone()),
+                                &Evidence::observed(second.clone()),
+                                ComparisonValue::Quantity,
+                            ),
+                        (DisplayValue::Boolean(first), DisplayValue::Boolean(second)) => result
+                            .difference(
+                                position,
+                                format!("{prefix}.{field}"),
+                                &Evidence::observed(*first),
+                                &Evidence::observed(*second),
+                                ComparisonValue::Boolean,
+                            ),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        for (field, left, right) in [
+            ("raw_before.total_lamports", &a.raw_before, &b.raw_before),
+            ("raw_after.total_lamports", &a.raw_after, &b.raw_after),
+        ] {
+            if let Some((left, right)) = left.value().zip(right.value()) {
+                result.difference(
+                    position,
+                    field,
+                    &Evidence::observed(left.total_lamports.clone()),
+                    &Evidence::observed(right.total_lamports.clone()),
+                    ComparisonValue::Quantity,
+                );
+            }
+        }
+        for (field, left, right) in [
+            (
+                "observation",
+                observation_presence(&a.observation),
+                observation_presence(&b.observation),
+            ),
+            (
+                "raw_before",
+                observation_presence(&a.raw_before),
+                observation_presence(&b.raw_before),
+            ),
+            (
+                "raw_after",
+                observation_presence(&a.raw_after),
+                observation_presence(&b.raw_after),
+            ),
+        ] {
+            result.difference(position, field, &left, &right, |_| ComparisonValue::Present);
+        }
+        if let Some((left, right)) = a.observation.value().zip(b.observation.value()) {
+            let left_flows = unique_flows(&left.value_flows);
+            let right_flows = unique_flows(&right.value_flows);
+            for (key, left) in &left_flows {
+                let Some((index, first)) = left else {
+                    continue;
+                };
+                match right_flows.get(key) {
+                    Some(Some((_, second))) => {
+                        for (field, a, b) in [
+                            ("before", &first.before, &second.before),
+                            ("after", &first.after, &second.after),
+                            ("delta", &first.delta, &second.delta),
+                        ] {
+                            result.difference(
+                                position,
+                                format!("left.value_flows[{index}].{field}"),
+                                &Evidence::observed(a.clone()),
+                                &Evidence::observed(b.clone()),
+                                ComparisonValue::Quantity,
+                            );
+                        }
+                    }
+                    other => result.difference(
+                        position,
+                        format!("left.value_flows[{index}]"),
+                        &Evidence::observed(()),
+                        &if other.is_some() {
+                            Evidence::Unavailable
+                        } else {
+                            Evidence::Missing
+                        },
+                        |_| ComparisonValue::Present,
+                    ),
+                }
+            }
+            for (key, entry) in right_flows {
+                if let Some((index, _)) = entry
+                    && !left_flows.contains_key(&key)
+                {
+                    result.difference(
+                        position,
+                        format!("right.value_flows[{index}]"),
+                        &Evidence::Missing,
+                        &Evidence::observed(()),
+                        |_| ComparisonValue::Present,
+                    );
+                }
+            }
+        }
+    }
+}

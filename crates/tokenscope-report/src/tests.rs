@@ -779,3 +779,210 @@ fn strict_junit_requires_affirmative_scoped_evidence() {
     assert!(render_junit(&campaign).contains(r#"tests="4" failures="0""#));
     assert_eq!(campaign.totals().passed, 4);
 }
+
+#[test]
+fn portable_evidence_checks_access_digests_and_members_before_import() {
+    use tokenscope_model::trace::evidence_sha256;
+
+    let original = include_str!("../../../fixtures/saved-evidence/exact-amounts.json");
+    let inputs = [PackageInput {
+        name: "exact.json",
+        kind: PackageSourceKind::Campaign,
+        source_json: original,
+    }];
+    let package = PortableEvidencePackage::new(PackageAudience::Private, &inputs).unwrap();
+    let json = package.to_json().unwrap();
+    let digest = evidence_sha256(json.as_bytes());
+    assert!(
+        PortableEvidencePackage::from_json(&json, &digest, PackageAccess::ShareableOnly).is_err()
+    );
+    assert!(
+        PortableEvidencePackage::from_json(&json, &"0".repeat(64), PackageAccess::PrivateEvidence)
+            .is_err()
+    );
+    let read =
+        PortableEvidencePackage::from_json(&json, &digest, PackageAccess::PrivateEvidence).unwrap();
+    assert_eq!(
+        read.read_member("exact.json").unwrap().source_json(),
+        original
+    );
+    assert!(read.read_member("missing.json").is_err());
+    assert!(PortableEvidencePackage::new(PackageAudience::Shareable, &inputs).is_err());
+    assert!(
+        PortableEvidencePackage::new(
+            PackageAudience::Private,
+            &[PackageInput {
+                name: "../exact.json",
+                kind: PackageSourceKind::Campaign,
+                source_json: original
+            },]
+        )
+        .is_err()
+    );
+
+    let mut archive: serde_json::Value = serde_json::from_str(&json).unwrap();
+    archive["entries"][0]["sha256"] = "0".repeat(64).into();
+    let altered = archive.to_string();
+    assert!(
+        PortableEvidencePackage::from_json(
+            &altered,
+            &evidence_sha256(altered.as_bytes()),
+            PackageAccess::PrivateEvidence
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn shareable_portable_evidence_retains_q22_redaction() {
+    use tokenscope_model::trace::evidence_sha256;
+
+    let original = include_str!("../../../fixtures/saved-evidence/missing.json");
+    let archive = PortableEvidencePackage::new(
+        PackageAudience::Shareable,
+        &[PackageInput {
+            name: "redacted.json",
+            kind: PackageSourceKind::RedactedCampaignReport,
+            source_json: original,
+        }],
+    )
+    .unwrap()
+    .to_json()
+    .unwrap();
+    let digest = evidence_sha256(archive.as_bytes());
+    let package =
+        PortableEvidencePackage::from_json(&archive, &digest, PackageAccess::ShareableOnly)
+            .unwrap();
+    assert_eq!(package.audience(), PackageAudience::Shareable);
+    let view = package.read_member("redacted.json").unwrap();
+    assert_eq!(view.source_json(), original);
+    assert_eq!(view.view.runs.value().unwrap()[0].trace, Evidence::Redacted);
+}
+
+#[test]
+fn saved_comparison_compares_exact_values_only_after_identity_matches() {
+    use tokenscope_model::evidence_view::{ComparisonEligibility, ComparisonValue};
+    use tokenscope_model::trace::{
+        ExecutionEnvironment, PROVENANCE_VERSION, RuntimeEnvironment, evidence_sha256,
+    };
+
+    let saved = include_str!("../../../fixtures/saved-evidence/exact-amounts.json");
+    let mut left = Campaign::from_json(saved).unwrap();
+    let run = &mut left.runs[0];
+    let trace = run.trace.as_mut().unwrap();
+    trace.provenance = Some(ExecutionProvenance {
+        program_elf_sha256: [("synthetic-program".into(), "b".repeat(64))].into(),
+        scenario_config_sha256: evidence_sha256(run.scenario.to_json().as_bytes()),
+        adapter_config_sha256: Some("c".repeat(64)),
+        runtime_dependency_lock_sha256: "d".repeat(64),
+    });
+    trace.environment = Some(ExecutionEnvironment {
+        schema_version: PROVENANCE_VERSION,
+        adapter_name: "synthetic".into(),
+        adapter_version: "1".into(),
+        framework_version: "1".into(),
+        producer_revision: Evidence::observed("synthetic-revision".into()),
+        runtime: Evidence::observed(RuntimeEnvironment {
+            name: "synthetic-runtime".into(),
+            version: "1".into(),
+            features: vec!["one".into()],
+            max_step_compute_units: Evidence::observed(1_000),
+        }),
+        host_os: "synthetic".into(),
+        host_arch: "synthetic".into(),
+        max_scenario_actions: 10,
+        profile: Evidence::Absent,
+        no_adapter_config: false,
+    });
+    let mut right = left.clone();
+    let trace = right.runs[0].trace.as_mut().unwrap();
+    let flow = &mut trace.steps[0].observation.as_mut().unwrap().value_flows[0];
+    flow.before -= 1;
+    flow.delta += 1;
+    trace.steps[0]
+        .logs
+        .push("private-control-log /internal/private".into());
+    let compare = |a: &Campaign, b: &Campaign| {
+        compare_saved_evidence(
+            EvidenceKind::Campaign,
+            &a.to_json(),
+            EvidenceKind::Campaign,
+            &b.to_json(),
+        )
+        .unwrap()
+    };
+    let difference = compare(&left, &right);
+    assert_eq!(difference.eligibility, ComparisonEligibility::Eligible);
+    assert!(difference.differences.iter().any(|item| matches!(
+        (&item.left, &item.right),
+        (Evidence::Observed { value: ComparisonValue::Quantity(a) }, Evidence::Observed { value: ComparisonValue::Quantity(b) })
+        if a.decimal() == i128::MAX.to_string() && b.decimal() == (i128::MAX - 1).to_string()
+    )));
+    assert!(
+        !serde_json::to_string(&difference)
+            .unwrap()
+            .contains("private-control-log")
+    );
+
+    right.runs[0]
+        .trace
+        .as_mut()
+        .unwrap()
+        .provenance
+        .as_mut()
+        .unwrap()
+        .runtime_dependency_lock_sha256 = "e".repeat(64);
+    let mismatch = compare(&left, &right);
+    assert_eq!(mismatch.eligibility, ComparisonEligibility::Incompatible);
+    assert!(
+        mismatch
+            .issues
+            .iter()
+            .any(|issue| issue.field == "runtime_lock")
+    );
+    assert!(mismatch.differences.is_empty());
+}
+
+#[test]
+fn saved_comparison_preserves_unavailable_redacted_and_missing_identity() {
+    use tokenscope_model::evidence_view::ComparisonEligibility;
+    let legacy = include_str!("../../../fixtures/saved-evidence/legacy.json");
+    let unavailable = compare_saved_evidence(
+        EvidenceKind::Campaign,
+        legacy,
+        EvidenceKind::Campaign,
+        legacy,
+    )
+    .unwrap();
+    assert_eq!(unavailable.eligibility, ComparisonEligibility::Unavailable);
+    assert!(
+        unavailable
+            .issues
+            .iter()
+            .any(|issue| issue.field == "profile")
+    );
+    assert!(unavailable.differences.is_empty());
+
+    let redacted = include_str!("../../../fixtures/saved-evidence/missing.json");
+    let withheld = compare_saved_evidence(
+        EvidenceKind::RedactedReport,
+        redacted,
+        EvidenceKind::RedactedReport,
+        redacted,
+    )
+    .unwrap();
+    assert_eq!(withheld.eligibility, ComparisonEligibility::Redacted);
+    assert!(withheld.differences.is_empty());
+
+    let mut absent = Campaign::from_json(legacy).unwrap();
+    absent.runs[0].trace = None;
+    let result = compare_saved_evidence(
+        EvidenceKind::Campaign,
+        &absent.to_json(),
+        EvidenceKind::Campaign,
+        legacy,
+    )
+    .unwrap();
+    assert_eq!(result.eligibility, ComparisonEligibility::Missing);
+    assert!(result.differences.is_empty());
+}
