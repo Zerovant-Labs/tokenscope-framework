@@ -3,6 +3,22 @@
 //! This model provides a pure, non-SVM reference implementation for expected account
 //! and fee transitions. It is completely independent of Mollusk, Solana SDK, and the
 //! program under test.
+//!
+//! # Supported model (Q10)
+//!
+//! The model covers the escrow-centred scenario `Action` set on one mint with at most these
+//! mint configurations: an optional transfer fee, `DefaultAccountState { frozen: true }`,
+//! `Pausable`, `PermanentDelegate` and `TransferHook`. It tracks the depositor, vault,
+//! destination, issuer and delegate-destination balances, withheld fees, freeze and pause
+//! flags, CPI Guard, the delegate allowance and total supply. A failed action leaves every
+//! field unchanged.
+//!
+//! [`TokenReferenceModel::transition_support`] states, per action and configuration, whether
+//! the model predicts the resulting state ([`TransitionSupport::Modeled`]), predicts only
+//! that the action is rejected without a state change ([`TransitionSupport::RejectionOnly`]),
+//! or is outside the model ([`TransitionSupport::Unsupported`]). Extension interactions not
+//! listed here, target-agnostic `Generic` actions, confidential or interest-bearing amounts,
+//! and multi-mint scenarios are unsupported.
 
 use thiserror::Error;
 
@@ -75,6 +91,18 @@ pub enum ReferenceAuthorityKind {
     WithheldWithdraw,
     /// Depositor source token account owner (`AccountOwner`).
     SourceOwner,
+}
+
+/// How the reference model treats one action in one mint configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransitionSupport {
+    /// The model predicts success or rejection and the full resulting state.
+    Modeled,
+    /// The model predicts only rejection with no state change, for the stated reason.
+    RejectionOnly(&'static str),
+    /// Outside the model. `step` rejects it and changes nothing, which is not a prediction
+    /// about the program under test.
+    Unsupported(&'static str),
 }
 
 /// Independent state machine modeling expected Token-2022 and target behavior.
@@ -431,6 +459,48 @@ impl TokenReferenceModel {
 
     fn has_transfer_hook(&self) -> bool {
         self.extensions.contains(&MintExtension::TransferHook)
+    }
+
+    /// Declare how this model treats `action` for the model's mint configuration. The match is
+    /// exhaustive, so a new `Action` kind needs an explicit decision here.
+    pub fn transition_support(&self, action: &Action) -> TransitionSupport {
+        const HOOK: &str = "a transfer-hook mint needs extra accounts the escrow does not forward";
+        let hook = self.has_transfer_hook();
+        match action {
+            Action::Deposit { .. }
+            | Action::Withdraw
+            | Action::DelegateTransfer { .. }
+            | Action::PermanentDelegateDrain { .. }
+                if hook =>
+            {
+                TransitionSupport::RejectionOnly(HOOK)
+            }
+            Action::Deposit { .. }
+            | Action::Withdraw
+            | Action::FreezeDepositor
+            | Action::ThawDepositor
+            | Action::Pause
+            | Action::Resume
+            | Action::EnableCpiGuard
+            | Action::DisableCpiGuard
+            | Action::ThawVault
+            | Action::ApproveDelegate { .. }
+            | Action::RevokeDelegate
+            | Action::DelegateTransfer { .. }
+            | Action::PermanentDelegateDrain { .. } => TransitionSupport::Modeled,
+            Action::UnauthorizedWithdraw => {
+                TransitionSupport::RejectionOnly("an attacker signature must be rejected")
+            }
+            Action::MismatchedDeposit { .. } | Action::MismatchedWithdraw { .. } => {
+                TransitionSupport::RejectionOnly("a substituted account must be rejected")
+            }
+            Action::ReinitEscrow => {
+                TransitionSupport::RejectionOnly("re-initializing the escrow must be rejected")
+            }
+            Action::Generic { .. } => TransitionSupport::Unsupported(
+                "target-agnostic generic actions are outside the escrow model",
+            ),
+        }
     }
 
     /// Apply an action against the reference state.
@@ -1072,5 +1142,94 @@ mod tests {
             prop_assert!(res.is_err());
             prop_assert_eq!(model.snapshot(), before);
         }
+    }
+
+    use crate::Mismatch;
+
+    fn every_action_kind() -> Vec<Action> {
+        vec![
+            Action::Deposit { amount: 1 },
+            Action::Withdraw,
+            Action::FreezeDepositor,
+            Action::ThawDepositor,
+            Action::UnauthorizedWithdraw,
+            Action::Pause,
+            Action::Resume,
+            Action::EnableCpiGuard,
+            Action::DisableCpiGuard,
+            Action::ThawVault,
+            Action::ApproveDelegate { amount: 1 },
+            Action::RevokeDelegate,
+            Action::DelegateTransfer { amount: 1 },
+            Action::PermanentDelegateDrain { amount: 1 },
+            Action::MismatchedDeposit {
+                mismatch: Mismatch::WrongMint,
+                amount: 1,
+            },
+            Action::MismatchedWithdraw {
+                mismatch: Mismatch::WrongVault,
+            },
+            Action::ReinitEscrow,
+            Action::generic(0),
+        ]
+    }
+
+    #[test]
+    fn declared_support_matches_what_step_does_without_a_program() {
+        let plain = test_scenario(None, 100, vec![]);
+        let hook = test_scenario(None, 100, vec![MintExtension::TransferHook]);
+        let mut kinds = std::collections::BTreeSet::new();
+        for scenario in [&plain, &hook] {
+            for action in every_action_kind() {
+                kinds.insert(action.kind_name());
+                let mut model = TokenReferenceModel::from_scenario(scenario);
+                let before = model.clone();
+                let support = model.transition_support(&action);
+                let result = model.step(action, true);
+                match support {
+                    TransitionSupport::Modeled => {}
+                    TransitionSupport::RejectionOnly(reason) => {
+                        assert!(!reason.is_empty());
+                        assert!(result.is_err(), "{action:?} must be rejected");
+                        assert_eq!(model, before, "{action:?} must not change state");
+                    }
+                    TransitionSupport::Unsupported(reason) => {
+                        assert!(!reason.is_empty());
+                        assert!(matches!(result, Err(ReferenceError::PreconditionFailed(_))));
+                        assert_eq!(model, before);
+                    }
+                }
+            }
+        }
+        assert_eq!(kinds.len(), 18, "every action kind has a declaration");
+    }
+
+    #[test]
+    fn transfer_hook_turns_transfer_actions_into_rejection_only() {
+        let hook = TokenReferenceModel::from_scenario(&test_scenario(
+            None,
+            100,
+            vec![MintExtension::TransferHook],
+        ));
+        let plain = TokenReferenceModel::from_scenario(&test_scenario(None, 100, vec![]));
+        for action in [
+            Action::Deposit { amount: 1 },
+            Action::Withdraw,
+            Action::DelegateTransfer { amount: 1 },
+            Action::PermanentDelegateDrain { amount: 1 },
+        ] {
+            assert!(matches!(
+                hook.transition_support(&action),
+                TransitionSupport::RejectionOnly(_)
+            ));
+            assert_eq!(
+                plain.transition_support(&action),
+                TransitionSupport::Modeled
+            );
+        }
+        assert_eq!(
+            hook.transition_support(&Action::Pause),
+            TransitionSupport::Modeled
+        );
     }
 }
