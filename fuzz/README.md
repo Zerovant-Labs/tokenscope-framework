@@ -68,3 +68,27 @@ outside the measurement.
 Use `scripts/fuzz.sh replay_scenario 1` for a short stable replay smoke run
 with the built SBF fixtures available. The runner selects the `engine`
 feature required by replay and builds against the detached lockfile.
+
+## Sanitizer verification (Q18)
+
+Date 2026-12-15. Inputs are first-party parser and model bodies only. No on-chain program or external target was fuzzed.
+
+`scripts/fuzz.sh` now prints a `fuzz-config:` record before each run: target, duration, compiler, host, sanitizer, seed,
+seed-corpus file count and digest. `TOKENSCOPE_FUZZ_SEED` fixes libFuzzer's `-seed`. `TOKENSCOPE_FUZZ_SANITIZER=address`
+requests AddressSanitizer. The script probes the compiler first. If the compiler or host rejects `-Zsanitizer=address`,
+it prints `unverified: ...` and exits 3. It never falls back to an unsanitized run after the request.
+
+| Configuration | Compiler | Host | Result |
+|---|---|---|---|
+| SanitizerCoverage only (`sanitizer=none`), `parse_scenario`, 20 s, seed 7 | rustc 1.99.0 (`b940084d7`) stable | aarch64-apple-darwin | Completed. 1,007,814 executions in 21 s, edge coverage 2,003, 24 seed files to a 1,662-entry corpus, no crash or artifact |
+| AddressSanitizer requested, `parse_scenario` | rustc 1.99.0 stable | aarch64-apple-darwin | **Unverified.** The compiler rejects `-Zsanitizer=address` (stable). The script exited 3 before building |
+| AddressSanitizer on a nightly compiler | None installed here | None | **Unverified.** No nightly toolchain was available. The script's enabled path and `cargo +nightly fuzz` have not been run on any host |
+
+Seed corpus for this run: 24 files, SHA-256 of the sorted file digests
+`ca70148b62bb286bb1f7abee12dc28560109c596d9d3570606952a28187fad0f`. The script reads the committed seeds and writes new
+inputs to a scratch directory.
+
+Reading the results: the stable run shows that the parser body survives about a million mutated inputs under
+SanitizerCoverage with debug assertions on. It does not show absence of memory errors that AddressSanitizer would catch.
+Safe Rust and the pinned parser dependencies reduce that class of defect, but this record does not measure it. Any
+sanitizer claim stays unverified until a supported configuration has run.
