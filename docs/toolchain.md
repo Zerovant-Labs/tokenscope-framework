@@ -66,3 +66,11 @@ local fixtures. They supplement the hosted fuzz smoke test. Per-adapter
 timing, CPU and memory collection boundaries are defined in the resource
 contract. Service sandboxing, request authorization and external enforcement
 belong to Master. [Resource measurements](benchmarks.md#observation-1-v1-resource-measurements) · [Fuzz controls](../fuzz/README.md)
+
+## Installer and host audit scope
+
+Framework installs `cargo-build-sbf` and the CI audit tool at their pinned
+tool versions. Their own installer diagnostics follow their separate lock
+graphs. Scope Framework host warnings to its checked-in `Cargo.lock`,
+detached fuzz and Anchor warnings to those locks, and composed product
+warnings to the Master lock. [Current host dispositions](dependency-review.md#r13--stable-host-warnings-and-tool-installation)
