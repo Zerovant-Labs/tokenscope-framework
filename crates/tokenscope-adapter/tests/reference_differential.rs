@@ -1453,3 +1453,132 @@ fn q24_wilson_interval_matches_reference_values() {
     );
     assert!(wilson_95(0, 0).is_none());
 }
+
+// ---------------------------------------------------------------------------------------------
+// framework-24 S02: financial reconciliation. The independent `ReserveLedger` predicts vault
+// assets, withheld token fees and every liability. A real Token-2022 mint with a transfer fee
+// supplies the observed vault. Synthetic economic model: the vault credits what it receives,
+// charges 30 bps (rounded up) on withdrawal and keeps that fee as protocol revenue. This is a
+// synthetic accounting check, not a certification of any production protocol.
+// ---------------------------------------------------------------------------------------------
+
+use tokenscope_model::accounting::{ReserveLedger, transfer_fee};
+
+const TOKEN_FEE_BPS: u16 = 250;
+const TOKEN_FEE_MAX: u64 = 10_000;
+
+fn token_fee(gross: u64) -> u64 {
+    transfer_fee(gross, TOKEN_FEE_BPS, TOKEN_FEE_MAX)
+}
+
+#[test]
+fn s02_reserve_ledger_reconciles_with_real_vault_balances_and_withheld_fees() {
+    let h = Harness::new();
+    let mint = h
+        .create_mint("s02-mint", &fee_mint(TOKEN_FEE_BPS, TOKEN_FEE_MAX))
+        .unwrap();
+    let vault_owner = derive_address("s02-vault-owner");
+    let vault = h
+        .create_token_account("s02-vault", &mint, &vault_owner)
+        .unwrap();
+    let alice_owner = derive_address("s02-alice");
+    let bob_owner = derive_address("s02-bob");
+    let fees_owner = derive_address("s02-fees");
+    let alice = h
+        .create_token_account("s02-alice-acct", &mint, &alice_owner)
+        .unwrap();
+    let bob = h
+        .create_token_account("s02-bob-acct", &mint, &bob_owner)
+        .unwrap();
+    let fees = h
+        .create_token_account("s02-fees-acct", &mint, &fees_owner)
+        .unwrap();
+    h.mint_to(&mint, &alice, 100_000).unwrap();
+    h.mint_to(&mint, &bob, 50_000).unwrap();
+    let supply = 150_000u64;
+
+    // Send `gross` with the exact fee the model computes. Returns the amount received.
+    let send = |from: &Pubkey, to: &Pubkey, auth: &Pubkey, gross: u64| -> u64 {
+        let fee = token_fee(gross);
+        let ix = h
+            .transfer_checked_with_fee_ix(from, &mint, to, auth, gross, 6, fee)
+            .unwrap();
+        assert_eq!(h.execute_logged(&ix).error, None, "send {gross}");
+        gross - fee
+    };
+    let mut ledger = ReserveLedger::new(30).unwrap();
+    let mut vault_fees_in = 0u64;
+    let check = |ledger: &ReserveLedger, vault_fees_in: u64, label: &str| {
+        let v = h.token_account(&vault).unwrap();
+        let r = ledger.reconcile_against(u128::from(v.amount));
+        assert_eq!(
+            r,
+            ledger.reconcile(),
+            "{label}: ledger assets equal the vault balance"
+        );
+        assert_eq!(
+            v.withheld,
+            Some(vault_fees_in),
+            "{label}: withheld on the vault"
+        );
+        assert!(r.surplus >= 0, "{label}: solvent");
+    };
+
+    // Deposits: 10_000 sent delivers 9_750 (250 bps = 250), 777 delivers 757 (ceil(19.425) = 20).
+    let got = send(&alice, &vault, &alice_owner, 10_000);
+    assert_eq!(got, 9_750);
+    vault_fees_in += token_fee(10_000);
+    ledger.deposit("alice", u128::from(got)).unwrap();
+    let got = send(&bob, &vault, &bob_owner, 777);
+    assert_eq!(got, 757);
+    vault_fees_in += token_fee(777);
+    ledger.deposit("bob", u128::from(got)).unwrap();
+    check(&ledger, vault_fees_in, "deposits");
+
+    // Withdrawal of 5_000 liability: 15 protocol fee stays, 4_985 leaves the vault.
+    let (payout, protocol_fee) = ledger.withdraw("alice", 5_000).unwrap();
+    assert_eq!((payout, protocol_fee), (4_985, 15));
+    let received = send(&vault, &alice, &vault_owner, u64::try_from(payout).unwrap());
+    assert_eq!(received, 4_985 - token_fee(4_985));
+    check(&ledger, vault_fees_in, "withdrawal");
+
+    // Settlement moves liability only. The chain is untouched.
+    let before = h.token_account(&vault).unwrap();
+    ledger.settle("alice", "bob", 1_000).unwrap();
+    assert_eq!(h.token_account(&vault).unwrap(), before);
+    check(&ledger, vault_fees_in, "settlement");
+
+    // Fee collection pays 15 out of the vault to the protocol account.
+    ledger.collect_fees(15).unwrap();
+    send(&vault, &fees, &vault_owner, 15);
+    check(&ledger, vault_fees_in, "fee collection");
+
+    // An unsolicited donation raises surplus by exactly what arrived.
+    let got = send(&bob, &vault, &bob_owner, 1_000);
+    vault_fees_in += token_fee(1_000);
+    ledger.donate(u128::from(got));
+    check(&ledger, vault_fees_in, "donation");
+    assert_eq!(ledger.reconcile().surplus, i128::from(got));
+
+    // Expected denial: an overdraw is refused by the model and nothing moves on chain.
+    let snapshot = h.token_account(&vault).unwrap();
+    assert!(ledger.withdraw("bob", 1_000_000).is_err());
+    assert_eq!(h.token_account(&vault).unwrap(), snapshot);
+
+    // Control: a ledger that credited the nominal amount instead of what arrived is short by
+    // exactly the withheld fee on its first deposit, and the comparison with the vault shows it.
+    let mut naive = ReserveLedger::new(30).unwrap();
+    naive.deposit("alice", 10_000).unwrap();
+    let observed = 9_750u128;
+    assert_eq!(naive.reconcile_against(observed).surplus, -250);
+
+    // Token conservation: supply equals every balance plus every fee withheld inside an account.
+    let held: u64 = [alice, bob, vault, fees]
+        .iter()
+        .map(|a| {
+            let v = h.token_account(a).unwrap();
+            v.amount + v.withheld.unwrap_or(0)
+        })
+        .sum();
+    assert_eq!(held, supply, "no token left the observed accounts");
+}

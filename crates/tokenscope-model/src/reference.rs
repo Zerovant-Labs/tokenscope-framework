@@ -1233,3 +1233,400 @@ mod tests {
         );
     }
 }
+
+/// Synthetic accounting reference models with exact integer arithmetic.
+///
+/// These models state explicit economic assumptions and predict exact outcomes for owned
+/// synthetic fixtures. They are independent of the SVM and of any program under test.
+///
+/// **Scope.** They verify the declared synthetic model only. They are not a certification of
+/// any production protocol, vault, lending market or share token, and a program that agrees
+/// with a model here has shown agreement with that model's stated assumptions and nothing more.
+/// Interest accrual, oracles, time, close factors and multi-step liquidation are out of scope.
+pub mod accounting {
+    use std::collections::BTreeMap;
+
+    use thiserror::Error;
+
+    /// Rejections and unsupported cases in the accounting models.
+    #[derive(Debug, Clone, PartialEq, Eq, Error)]
+    pub enum AccountingError {
+        /// A divisor was zero.
+        #[error("division by zero")]
+        DivisionByZero,
+        /// A result does not fit in 128 bits.
+        #[error("result exceeds 128 bits")]
+        Overflow,
+        /// A quantity is below what the operation needs.
+        #[error("insufficient {what}: have {have}, need {need}")]
+        Insufficient {
+            /// What was short.
+            what: &'static str,
+            /// Available quantity.
+            have: u128,
+            /// Required quantity.
+            need: u128,
+        },
+        /// A non-zero deposit would mint no shares.
+        #[error("deposit would mint zero shares")]
+        ZeroShares,
+        /// A non-zero redemption would return no assets.
+        #[error("redemption would return zero assets")]
+        ZeroAssets,
+        /// The operation would leave the position above its borrowing limit.
+        #[error("position would exceed its borrowing limit")]
+        Unhealthy,
+        /// A liquidation was attempted on a position within its threshold.
+        #[error("position is not liquidatable")]
+        NotLiquidatable,
+        /// An asset or position is not declared.
+        #[error("unknown {0}")]
+        Unknown(String),
+        /// A parameter is outside the model's supported range.
+        #[error("invalid parameter: {0}")]
+        Invalid(&'static str),
+    }
+
+    /// How an inexact quotient becomes an integer.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Rounding {
+        /// Toward zero.
+        Down,
+        /// Away from zero.
+        Up,
+        /// To nearest, halves up.
+        Nearest,
+    }
+
+    /// Basis-point denominator.
+    pub const BPS: u128 = 10_000;
+
+    fn mul_wide(a: u128, b: u128) -> (u128, u128) {
+        const MASK: u128 = (1 << 64) - 1;
+        let (a_hi, a_lo) = (a >> 64, a & MASK);
+        let (b_hi, b_lo) = (b >> 64, b & MASK);
+        let ll = a_lo * b_lo;
+        let lh = a_lo * b_hi;
+        let hl = a_hi * b_lo;
+        let hh = a_hi * b_hi;
+        let mid = (ll >> 64) + (lh & MASK) + (hl & MASK);
+        let lo = (ll & MASK) | (mid << 64);
+        let hi = hh + (lh >> 64) + (hl >> 64) + (mid >> 64);
+        (hi, lo)
+    }
+
+    /// Divide the 256-bit value `hi:lo` by `d`. Returns `(quotient_hi, quotient_lo, remainder)`.
+    fn div_wide(hi: u128, lo: u128, d: u128) -> (u128, u128, u128) {
+        let (mut q_hi, mut q_lo, mut rem) = (0u128, 0u128, 0u128);
+        for i in (0..256u32).rev() {
+            let bit = if i >= 128 {
+                (hi >> (i - 128)) & 1
+            } else {
+                (lo >> i) & 1
+            };
+            let carry = rem >> 127;
+            rem = (rem << 1) | bit;
+            if carry == 1 || rem >= d {
+                rem = rem.wrapping_sub(d);
+                if i >= 128 {
+                    q_hi |= 1 << (i - 128);
+                } else {
+                    q_lo |= 1 << i;
+                }
+            }
+        }
+        (q_hi, q_lo, rem)
+    }
+
+    /// `a * b / d` computed exactly with a 256-bit intermediate and the stated rounding.
+    pub fn mul_div(a: u128, b: u128, d: u128, rounding: Rounding) -> Result<u128, AccountingError> {
+        if d == 0 {
+            return Err(AccountingError::DivisionByZero);
+        }
+        let (hi, lo) = mul_wide(a, b);
+        let (q_hi, q_lo, rem) = div_wide(hi, lo, d);
+        if q_hi != 0 {
+            return Err(AccountingError::Overflow);
+        }
+        let bump = match rounding {
+            Rounding::Down => false,
+            Rounding::Up => rem > 0,
+            Rounding::Nearest => rem >= d - rem,
+        };
+        if bump {
+            q_lo.checked_add(1).ok_or(AccountingError::Overflow)
+        } else {
+            Ok(q_lo)
+        }
+    }
+
+    /// Transfer fee: `min(ceil(amount * bps / 10_000), maximum_fee)`, zero for a zero amount or rate.
+    pub fn transfer_fee(amount: u64, basis_points: u16, maximum_fee: u64) -> u64 {
+        if amount == 0 || basis_points == 0 {
+            return 0;
+        }
+        let raw = mul_div(
+            u128::from(amount),
+            u128::from(basis_points),
+            BPS,
+            Rounding::Up,
+        )
+        .unwrap_or(u128::MAX);
+        u64::try_from(raw.min(u128::from(maximum_fee))).unwrap_or(maximum_fee)
+    }
+
+    /// One asset's reserve ledger. Assumptions: the vault holds exactly the received amounts,
+    /// the protocol charges `withdraw_fee_bps` (rounded up) on each withdrawal and leaves that fee
+    /// in the vault as protocol revenue, and the token's own transfer fee is a separate cost
+    /// that never reaches the vault balance.
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct ReserveLedger {
+        assets: u128,
+        liabilities: BTreeMap<String, u128>,
+        protocol_fees: u128,
+        withdraw_fee_bps: u16,
+    }
+
+    /// Exact reconciliation of one ledger.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Reconciliation {
+        /// Spendable vault assets.
+        pub assets: u128,
+        /// Sum of per-account liabilities.
+        pub liabilities: u128,
+        /// Accrued protocol fees still in the vault.
+        pub protocol_fees: u128,
+        /// `assets - liabilities - protocol_fees`. Negative means insolvent.
+        pub surplus: i128,
+    }
+
+    impl ReserveLedger {
+        /// A ledger with a protocol withdrawal fee in basis points.
+        pub fn new(withdraw_fee_bps: u16) -> Result<Self, AccountingError> {
+            if u128::from(withdraw_fee_bps) > BPS {
+                return Err(AccountingError::Invalid("fee above 100%"));
+            }
+            Ok(Self {
+                withdraw_fee_bps,
+                ..Self::default()
+            })
+        }
+
+        /// Credit `received` (what reached the vault, after any token transfer fee).
+        pub fn deposit(&mut self, account: &str, received: u128) -> Result<(), AccountingError> {
+            let assets = self
+                .assets
+                .checked_add(received)
+                .ok_or(AccountingError::Overflow)?;
+            let liability = self.liabilities.entry(account.to_string()).or_default();
+            *liability = liability
+                .checked_add(received)
+                .ok_or(AccountingError::Overflow)?;
+            self.assets = assets;
+            Ok(())
+        }
+
+        /// Withdraw `requested` of an account's liability. Returns `(payout, protocol_fee)`.
+        /// The payout leaves the vault and the protocol fee stays as revenue.
+        pub fn withdraw(
+            &mut self,
+            account: &str,
+            requested: u128,
+        ) -> Result<(u128, u128), AccountingError> {
+            let have = self.liabilities.get(account).copied().unwrap_or(0);
+            if have < requested {
+                return Err(AccountingError::Insufficient {
+                    what: "liability",
+                    have,
+                    need: requested,
+                });
+            }
+            let fee = mul_div(
+                requested,
+                u128::from(self.withdraw_fee_bps),
+                BPS,
+                Rounding::Up,
+            )?;
+            let payout = requested - fee;
+            self.liabilities
+                .insert(account.to_string(), have - requested);
+            self.assets -= payout;
+            self.protocol_fees += fee;
+            Ok((payout, fee))
+        }
+
+        /// Move liability between accounts with no asset movement.
+        pub fn settle(
+            &mut self,
+            from: &str,
+            to: &str,
+            amount: u128,
+        ) -> Result<(), AccountingError> {
+            let have = self.liabilities.get(from).copied().unwrap_or(0);
+            if have < amount {
+                return Err(AccountingError::Insufficient {
+                    what: "liability",
+                    have,
+                    need: amount,
+                });
+            }
+            self.liabilities.insert(from.to_string(), have - amount);
+            *self.liabilities.entry(to.to_string()).or_default() += amount;
+            Ok(())
+        }
+
+        /// Pay accrued protocol fees out of the vault.
+        pub fn collect_fees(&mut self, amount: u128) -> Result<(), AccountingError> {
+            if self.protocol_fees < amount {
+                return Err(AccountingError::Insufficient {
+                    what: "protocol fees",
+                    have: self.protocol_fees,
+                    need: amount,
+                });
+            }
+            self.protocol_fees -= amount;
+            self.assets -= amount;
+            Ok(())
+        }
+
+        /// An unsolicited transfer into the vault. It raises surplus and credits nobody.
+        pub fn donate(&mut self, amount: u128) {
+            self.assets += amount;
+        }
+
+        /// One account's liability.
+        pub fn liability_of(&self, account: &str) -> u128 {
+            self.liabilities.get(account).copied().unwrap_or(0)
+        }
+
+        /// The exact reconciliation against the ledger's own asset total.
+        pub fn reconcile(&self) -> Reconciliation {
+            self.reconcile_against(self.assets)
+        }
+
+        /// The exact reconciliation against assets observed elsewhere, for example a decoded vault
+        /// balance. A ledger that credited more than reached the vault shows a negative surplus.
+        pub fn reconcile_against(&self, observed_assets: u128) -> Reconciliation {
+            let liabilities: u128 = self.liabilities.values().sum();
+            let claimed = liabilities + self.protocol_fees;
+            let surplus = if observed_assets >= claimed {
+                i128::try_from(observed_assets - claimed).unwrap_or(i128::MAX)
+            } else {
+                -i128::try_from(claimed - observed_assets).unwrap_or(i128::MAX)
+            };
+            Reconciliation {
+                assets: observed_assets,
+                liabilities,
+                protocol_fees: self.protocol_fees,
+                surplus,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod accounting_tests {
+    use super::accounting::*;
+
+    #[test]
+    fn mul_div_is_exact_across_the_128_bit_boundary_and_rounds_as_stated() {
+        // 7 / 2 = 3.5
+        assert_eq!(mul_div(7, 1, 2, Rounding::Down), Ok(3));
+        assert_eq!(mul_div(7, 1, 2, Rounding::Up), Ok(4));
+        assert_eq!(mul_div(7, 1, 2, Rounding::Nearest), Ok(4));
+        assert_eq!(mul_div(5, 1, 3, Rounding::Nearest), Ok(2));
+        assert_eq!(mul_div(4, 1, 3, Rounding::Nearest), Ok(1));
+        // Exact results never round.
+        for r in [Rounding::Down, Rounding::Up, Rounding::Nearest] {
+            assert_eq!(mul_div(12, 5, 6, r), Ok(10));
+        }
+        // The product exceeds 128 bits but the quotient fits.
+        assert_eq!(
+            mul_div(u128::MAX, u128::MAX, u128::MAX, Rounding::Down),
+            Ok(u128::MAX)
+        );
+        assert_eq!(mul_div(u128::MAX, 2, 4, Rounding::Down), Ok(u128::MAX / 2));
+        assert_eq!(
+            mul_div(u128::MAX, 2, 4, Rounding::Up),
+            Ok(u128::MAX / 2 + 1)
+        );
+        // The quotient does not fit.
+        assert_eq!(
+            mul_div(u128::MAX, 2, 1, Rounding::Down),
+            Err(AccountingError::Overflow)
+        );
+        assert_eq!(
+            mul_div(1, 1, 0, Rounding::Down),
+            Err(AccountingError::DivisionByZero)
+        );
+        // Rounding up the largest quotient overflows instead of wrapping.
+        assert_eq!(mul_div(u128::MAX, 1, 1, Rounding::Up), Ok(u128::MAX));
+        assert_eq!(
+            mul_div(u128::MAX, u128::MAX - 1, u128::MAX - 2, Rounding::Up),
+            Err(AccountingError::Overflow)
+        );
+    }
+
+    #[test]
+    fn reserve_ledger_reconciles_exactly_through_deposit_withdraw_settle_fees_and_donation() {
+        let mut l = ReserveLedger::new(30).unwrap();
+        l.deposit("alice", 9_750).unwrap();
+        l.deposit("bob", 757).unwrap();
+        assert_eq!(
+            l.reconcile(),
+            Reconciliation {
+                assets: 10_507,
+                liabilities: 10_507,
+                protocol_fees: 0,
+                surplus: 0
+            }
+        );
+        // 30 bps of 5_000 is exactly 15.
+        assert_eq!(l.withdraw("alice", 5_000), Ok((4_985, 15)));
+        let r = l.reconcile();
+        assert_eq!(
+            (r.assets, r.liabilities, r.protocol_fees, r.surplus),
+            (5_522, 5_507, 15, 0)
+        );
+        // 30 bps of 1 rounds up to 1: the whole unit is fee and the payout is zero.
+        assert_eq!(l.withdraw("bob", 1), Ok((0, 1)));
+        l.settle("alice", "bob", 1_000).unwrap();
+        assert_eq!(
+            (l.liability_of("alice"), l.liability_of("bob")),
+            (3_750, 1_756)
+        );
+        l.collect_fees(16).unwrap();
+        l.donate(487);
+        let r = l.reconcile();
+        assert_eq!(
+            (r.assets, r.liabilities, r.protocol_fees, r.surplus),
+            (5_993, 5_506, 0, 487)
+        );
+    }
+
+    #[test]
+    fn reserve_ledger_denies_overdraws_and_exposes_gross_crediting_as_insolvency() {
+        let mut l = ReserveLedger::new(0).unwrap();
+        l.deposit("alice", 100).unwrap();
+        let before = l.clone();
+        assert!(matches!(
+            l.withdraw("alice", 101),
+            Err(AccountingError::Insufficient { .. })
+        ));
+        assert!(matches!(
+            l.settle("bob", "alice", 1),
+            Err(AccountingError::Insufficient { .. })
+        ));
+        assert!(matches!(
+            l.collect_fees(1),
+            Err(AccountingError::Insufficient { .. })
+        ));
+        assert_eq!(l, before);
+        assert!(ReserveLedger::new(10_001).is_err());
+        // Crediting the nominal 100 when only 98 reached the vault leaves a shortfall of exactly 2.
+        let mut gross = ReserveLedger::new(0).unwrap();
+        gross.deposit("alice", 100).unwrap();
+        assert_eq!(gross.reconcile().surplus, 0);
+        assert_eq!(gross.reconcile_against(98).surplus, -2);
+    }
+}
