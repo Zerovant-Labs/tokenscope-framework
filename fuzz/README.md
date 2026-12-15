@@ -126,3 +126,33 @@ fixture scenarios. It does not fuzz on-chain program code, reach SBF instruction
 (see [Sanitizer verification](#sanitizer-verification-q18)). A run with no crash shows no finding in this bounded run and
 makes no claim that the components are free of defects. An earlier pass over six of the targets ran with an older
 script revision that lacked the seed and configuration record, so I discarded it and reran those targets.
+
+## Compatible sanitizer setup (V13)
+
+Date 2026-12-15. This section records what a supported AddressSanitizer run needs, what was checked on this host and
+what stays unverified. No sanitizer run took place.
+
+| Check | Result |
+|---|---|
+| Pinned compiler: [`rust-toolchain.toml`](../rust-toolchain.toml) and CI use Rust 1.99.0 stable | AddressSanitizer is not available there. `rustc -Zsanitizer=address` and `cargo fuzz build parse_scenario` both fail with "the option `Z` is only accepted on the nightly compiler" |
+| Installed toolchains | 1.84.0, 1.93.1, 1.98.0, 1.98.1, 1.99.0 and stable. No nightly |
+| `cargo-fuzz` | 0.13.2 is installed. It adds `-Zsanitizer=address`, so it needs a nightly compiler |
+| `scripts/fuzz.sh` with `TOKENSCOPE_FUZZ_SANITIZER=address` | Exits 3 with "unverified" on this setup. Its enabled path has not run |
+| Host | aarch64-apple-darwin. Upstream support for AddressSanitizer on this target was not checked against a toolchain here |
+| Fuzz dependency lock | [`fuzz/Cargo.lock`](Cargo.lock) is detached and pins `libfuzzer-sys` 0.4.13. [R12](../docs/dependency-review.md#r12--detached-dependency-scopes) reviewed it, and the Dalek 4.1.3 advisory still applies to it |
+
+### Requirements for a supported run
+
+1. A nightly compiler selected by an exact dated version, recorded with the result. It sits outside the pinned
+   Rust 1.99.0 toolchain, so installing it is a decision for the repository lead, not part of a routine run.
+2. A host the compiler lists as supporting AddressSanitizer. Record `rustc -vV` and the host triple.
+3. The detached `fuzz/Cargo.lock` with `--locked`, and no change to `Cargo.lock` or the product lock.
+4. For `replay_scenario` with the `engine` feature on nightly, set `--cfg curve25519_dalek_backend="serial"`, as
+   described in the dependency review, because the AVX-512 backend in Dalek 4.1.3 is affected.
+5. The same bounded procedure as V12 with the `fuzz-config:` record showing `sanitizer=address`.
+6. Treat every other configuration as unverified: a stable compiler, an unlisted host, or a toolchain whose
+   sanitizer runtime fails to link.
+
+Decision: the sustained sanitizer run is not authorized or run here. The stable SanitizerCoverage results in V12 stand
+for what they measure and say nothing about memory errors an AddressSanitizer run would find. Do not describe the
+first-party targets as sanitizer-verified until a run records the configuration above.
