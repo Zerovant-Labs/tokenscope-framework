@@ -14,23 +14,27 @@ the layouts and reachable paths it supports. [Invariant catalog](invariants.md) 
 | Extension | Behavior exercised | Where it is tested |
 |---|---|---|
 | TransferFeeConfig | Fee arithmetic, authority, withholding and epoch delay | [Executor](../crates/tokenscope-executor/tests/transfer_fee.rs), [escrow](../crates/tokenscope-adapter/tests/escrow.rs), [campaign](../crates/tokenscope-core/tests/acceptance.rs) |
-| Freeze and thaw | Account state and transfer rejection | [Executor](../crates/tokenscope-executor/tests/transfer_fee.rs), [escrow](../crates/tokenscope-adapter/tests/escrow.rs) |
-| DefaultAccountState | Frozen defaults, update, thaw and escrow vault setup | [Executor](../crates/tokenscope-executor/tests/ext_default_state.rs), [adapter](../crates/tokenscope-adapter/tests/extensions.rs) |
-| Pausable | Transfer, mint and burn policy | [Executor](../crates/tokenscope-executor/tests/ext_pausable.rs), [adapter](../crates/tokenscope-adapter/tests/extensions.rs) |
-| TransferHook | Fixture invocation, rollback and validation-account resolution | [Executor](../crates/tokenscope-executor/tests/ext_transfer_hook.rs), [adapter](../crates/tokenscope-adapter/tests/extensions.rs) |
+| Freeze and thaw | Account state, transfer rejection, freeze-authority rotation and renunciation | [Executor](../crates/tokenscope-executor/tests/transfer_fee.rs), [lifecycle](../crates/tokenscope-executor/tests/ext_default_state.rs), [escrow](../crates/tokenscope-adapter/tests/escrow.rs) |
+| DefaultAccountState | Frozen defaults, update authority, renunciation, thaw, fee and pause compositions and escrow vault setup | [Executor](../crates/tokenscope-executor/tests/ext_default_state.rs), [adapter](../crates/tokenscope-adapter/tests/extensions.rs) |
+| Pausable | Transfer, mint and burn policy, pause-authority rotation and renunciation | [Executor](../crates/tokenscope-executor/tests/ext_pausable.rs), [adapter](../crates/tokenscope-adapter/tests/extensions.rs) |
+| TransferHook | Fixture invocation, rollback and classified validation-account layouts (two supported, seven unsupported) | [Executor](../crates/tokenscope-executor/tests/ext_transfer_hook.rs), [adapter](../crates/tokenscope-adapter/tests/extensions.rs) |
 | CPI Guard | Direct, escrow CPI and fixture forwarder paths | [Executor](../crates/tokenscope-executor/tests/ext_cpi_guard.rs), [forwarder](../crates/tokenscope-executor/tests/ext_cpi_forwarder.rs), [adapter](../crates/tokenscope-adapter/tests/extensions.rs) |
 | Delegates | Approval, allowance, spending and revocation | [Executor](../crates/tokenscope-executor/tests/ext_delegates.rs), [adapter](../crates/tokenscope-adapter/tests/extensions.rs) |
 | PermanentDelegate | Transfers, burns and escrow custody assumptions | [Executor](../crates/tokenscope-executor/tests/ext_delegates.rs), [adapter](../crates/tokenscope-adapter/tests/extensions.rs), [campaign](../crates/tokenscope-core/tests/extension_suite.rs) |
 | Multisig authorities | Thresholds, initialization and transfer-fee governance | [Executor](../crates/tokenscope-executor/tests/ext_multisig.rs) |
 | MemoTransfer | Ordering, rejection, rollback and memo program versions | [Executor](../crates/tokenscope-executor/tests/ext_memo_transfer.rs), [composition](../crates/tokenscope-executor/tests/ext_compat.rs) |
 | Metadata, Group and Member pointers | Initialization, updates, authority rotation and coexistence | [Executor](../crates/tokenscope-executor/tests/ext_pointers.rs) |
+| TokenMetadata, TokenGroup and TokenGroupMember | Record contents, update authority, size limits and membership, checked apart from the pointers | [Executor](../crates/tokenscope-executor/tests/ext_pointers.rs) |
+| NonTransferable, ImmutableOwner, MintCloseAuthority | Transfer rejection, owner-change denial, close authority and supply precondition | [Executor](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| Account closure and reallocation | Lamport reconciliation, close-authority, withheld-fee block, reallocation and rollback | [Executor](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| InterestBearingConfig, ScaledUiAmount | Raw-to-display amounts at stated clocks, rate and multiplier updates | [Executor](../crates/tokenscope-executor/tests/ext_compat.rs) |
 | Extension compatibility | Selected combinations, account sizing and initialization order | [Executor](../crates/tokenscope-executor/tests/ext_compat.rs) |
 
 See the individual sections for tested interactions and [coverage limits](#not-supported-no-claim-is-made).
 
 ## Extension inventory (X25)
 
-Inventory date: 2026-12-15. Every row is keyed to this pinned identity. Another ELF,
+Inventory date: 2026-12-15, updated 2026-12-16 for V15. Every row is keyed to this pinned identity. Another ELF,
 `spl-token-2022-interface` version or harness revision needs a new inventory.
 
 | Pinned item | Value |
@@ -58,30 +62,30 @@ inconclusive or failed. [Profile specification](specifications/compatibility-pro
 |---|---|---|---|---|---|
 | 1 | TransferFeeConfig | Mint | Supported | Fee arithmetic, authority, epoch delay, harvest, withdrawal | [transfer_fee.rs](../crates/tokenscope-executor/tests/transfer_fee.rs) |
 | 2 | TransferFeeAmount | Account | Supported | Withheld amount as derived account state | [transfer_fee.rs](../crates/tokenscope-executor/tests/transfer_fee.rs) |
-| 3 | MintCloseAuthority | Mint | Supported | An empty mint closes and a mint with supply does not. Authority rotation is untested | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| 3 | MintCloseAuthority | Mint | Supported | Supply above zero denies closure (`MintHasSupply`, 28), a wrong or unsigned authority is denied, an empty mint closes with its lamports moving to the destination, and rotation and clearing are verified. A mint without the extension cannot close | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
 | 4 | ConfidentialTransferMint | Mint | Unsupported | No builder and no behavior test. The pinned ELF accepts the initializer alone, which is the only observation | [Not supported](#not-supported-no-claim-is-made) |
 | 5 | ConfidentialTransferAccount | Account | Unsupported | No builder, no test | Same |
-| 6 | DefaultAccountState | Mint | Supported | Frozen and initialized defaults, update, thaw | [ext_default_state.rs](../crates/tokenscope-executor/tests/ext_default_state.rs) |
-| 7 | ImmutableOwner | Account | Supported | Observed only as the account extension that `NonTransferable` mints force | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| 6 | DefaultAccountState | Mint | Supported | Frozen and initialized defaults, update, thaw, authority rotation and renunciation, and fee and pause compositions | [ext_default_state.rs](../crates/tokenscope-executor/tests/ext_default_state.rs) |
+| 7 | ImmutableOwner | Account | Supported | `SetAuthority(AccountOwner)` is denied (`ImmutableOwner`, 34) with a mutable control that succeeds. Also forced on accounts of `NonTransferable` mints. Cannot be added after `InitializeAccount3` | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
 | 8 | MemoTransfer | Account | Supported | Direct top-level ordering and rollback. A memo CPI at the transfer's stack height is untested | [ext_memo_transfer.rs](../crates/tokenscope-executor/tests/ext_memo_transfer.rs) |
-| 9 | NonTransferable | Mint | Supported | Creation and transfer rejection. Combination with transfer fees is accepted by the runtime | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
-| 10 | InterestBearingConfig | Mint | Supported | Creation and the prohibited combination only. Rate updates and accrual are untested | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| 9 | NonTransferable | Mint | Supported | Minting and burning are permitted and `TransferChecked` is denied (`NonTransferable`, 37) for any amount. Cannot be added after `InitializeMint2`. Combination with transfer fees is accepted by the runtime | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| 10 | InterestBearingConfig | Mint | Supported | Display amounts at stated clocks and rates, rate update with averaging, rate-authority denial and the prohibited combination. Display is f64: raw integers above 2^53 are not shown exactly | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
 | 11 | CpiGuard | Account | Supported | Direct, escrow and forwarder CPI paths | [ext_cpi_guard.rs](../crates/tokenscope-executor/tests/ext_cpi_guard.rs) |
 | 12 | PermanentDelegate | Mint | Supported | Transfers, burns and escrow custody assumption | [ext_delegates.rs](../crates/tokenscope-executor/tests/ext_delegates.rs) |
 | 13 | NonTransferableAccount | Account | Supported | Derived from the mint by the harness | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
-| 14 | TransferHook | Mint | Supported | Fixture hook only. Third-party hook programs are not exercised | [ext_transfer_hook.rs](../crates/tokenscope-executor/tests/ext_transfer_hook.rs) |
+| 14 | TransferHook | Mint | Supported | Fixture hook only. Two validation-list layouts supported (static counter, literal-seed PDA counter) and seven classified unsupported. Third-party hook programs are not exercised | [ext_transfer_hook.rs](../crates/tokenscope-executor/tests/ext_transfer_hook.rs) |
 | 15 | TransferHookAccount | Account | Supported | The `transferring` flag, observed through the fixture hook | [ext_transfer_hook.rs](../crates/tokenscope-executor/tests/ext_transfer_hook.rs) |
 | 16 | ConfidentialTransferFeeConfig | Mint | Unsupported | No builder, no test | [Not supported](#not-supported-no-claim-is-made) |
 | 17 | ConfidentialTransferFeeAmount | Account | Unsupported | No builder, no test | Same |
 | 18 | MetadataPointer | Mint | Supported | Pointer state and authority only | [ext_pointers.rs](../crates/tokenscope-executor/tests/ext_pointers.rs) |
-| 19 | TokenMetadata | Mint | Unsupported | The pointer target structure is not exercised | [Pointer scope](#pointer-extensions-metadatapointer-grouppointer-groupmemberpointer) |
+| 19 | TokenMetadata | Mint | Supported | Record contents, update authority, additional keys and immutability on the mint, independent of the pointer. `Emit` is untested | [ext_pointers.rs](../crates/tokenscope-executor/tests/ext_pointers.rs) |
 | 20 | GroupPointer | Mint | Supported | Pointer state and authority only | [ext_pointers.rs](../crates/tokenscope-executor/tests/ext_pointers.rs) |
-| 21 | TokenGroup | Mint | Unsupported | Group structure is not exercised | Same |
+| 21 | TokenGroup | Mint | Supported | Size and maximum size, update authority and immutability. Observed: a group initializes when its pointer names another address | [ext_pointers.rs](../crates/tokenscope-executor/tests/ext_pointers.rs) |
 | 22 | GroupMemberPointer | Mint | Supported | Pointer state and authority only | [ext_pointers.rs](../crates/tokenscope-executor/tests/ext_pointers.rs) |
-| 23 | TokenGroupMember | Mint | Unsupported | Member structure is not exercised | Same |
+| 23 | TokenGroupMember | Mint | Supported | Member numbering, double-join denial, full and immutable group denials. Member removal has no instruction and is untested | [ext_pointers.rs](../crates/tokenscope-executor/tests/ext_pointers.rs) |
 | 24 | ConfidentialMintBurn | Mint | Unsupported | No builder, no test | [Not supported](#not-supported-no-claim-is-made) |
-| 25 | ScaledUiAmount | Mint | Supported | Creation and the prohibited combination only. UI-amount behavior is untested | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
-| 26 | Pausable | Mint | Supported | Transfer, mint and burn policy. Authority changes are untested | [ext_pausable.rs](../crates/tokenscope-executor/tests/ext_pausable.rs) |
+| 25 | ScaledUiAmount | Mint | Supported | Raw-to-display truncation toward zero, scheduled multiplier at its effective timestamp (inclusive), non-inverse reverse conversion, authority denial and the prohibited combination | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| 26 | Pausable | Mint | Supported | Transfer, mint and burn policy, pause-authority rotation and renunciation (renouncing while paused leaves the mint permanently paused) | [ext_pausable.rs](../crates/tokenscope-executor/tests/ext_pausable.rs) |
 | 27 | PausableAccount | Account | Supported | Derived from the mint by the harness | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
 | 28 | PermissionedBurn | Mint | Unsupported | Defined by interface 3.1.2, but the pinned ELF rejects its initializer with `InvalidInstruction` (12). The ELF predates the interface | [probe](../crates/tokenscope-executor/tests/ext_compat.rs) |
 
@@ -167,7 +171,10 @@ used only as an independent cross-check in tests; invariants use decoded account
 Every mint is created with the harness payer as **freeze authority**. `FreezeDepositor` /
 `ThawDepositor` run real `FreezeAccount` / `ThawAccount`; the frozen flag is decoded from account data.
 A transfer from or to a frozen account fails with `AccountFrozen` (17), logged as "frozen", and persists
-nothing; it succeeds after the thaw.
+nothing; it succeeds after the thaw. A stranger gets `OwnerMismatch` (4) and the account state is unchanged.
+Rotation moves the freeze power and strangers cannot rotate it. A mint without a freeze authority, or one
+renounced, cannot freeze (`MintCannotFreeze`, 16, not `NoAuthorityExists`), and an account frozen at that point
+can never be thawed.
 
 ## DefaultAccountState
 
@@ -179,7 +186,12 @@ nothing; it succeeds after the thaw.
 * `Frozen` without a freeze authority fails `InitializeMint2` with `MintCannotFreeze` (16).
 * In the escrow, the **vault** starts frozen (setup thaws every other account), so deposits fail (17)
   until `ThawVault`.
-* Not covered: freezing the vault or destination by other means, freeze-authority changes.
+* The default can only change while the freeze authority exists. Rotating the authority moves the power
+  (the old authority is denied) and renouncing it fixes the default: new accounts are still created
+  frozen and can no longer be thawed. An uninitialized default is rejected.
+* With `TransferFeeConfig`, a frozen destination blocks the transfer and withholds no fee. With `Pausable`,
+  the pause rejects a thawed transfer while freeze and thaw still work.
+* Not covered: multisig freeze authorities and freezing the vault or destination by other means.
 
 ## Pausable
 
@@ -187,15 +199,18 @@ nothing; it succeeds after the thaw.
   `Resume` restores them. The flag is decoded from the mint.
 * Only the pause authority may pause or resume: others get `OwnerMismatch` (4) and the flag is unchanged.
 * Observed: pausing twice succeeds; `Approve` and `FreezeAccount` are **not** gated by the pause.
-* Not covered: pause-authority changes.
+* Pause-authority rotation moves the power in both directions and a stranger cannot rotate it. Renouncing
+  while running makes the mint unpausable. Renouncing while paused leaves it permanently paused.
+  Closing an empty account is not gated by the pause (observed).
+* Not covered: multisig pause authorities.
 
 ## TransferHook
 
 Tested with a fixture hook (`programs/demo-hook`) that implements the `spl-transfer-hook-interface`
 `Execute` layout with a counter, a reject flag and a `transferring`-flag check. Its validation
 account (`ExtraAccountMetaList`) is initialized in the documented TLV layout with one writable counter.
-The fixture tests cover successful account resolution and atomic rejection
-when required accounts are missing.
+The fixture tests cover successful account resolution, atomic rejection
+when required accounts are missing, and the classified validation-list layouts below.
 
 * A transfer carrying the hook program, the validation PDA and the extra account invokes the hook
   (counter and last amount updated); repeated transfers accumulate.
@@ -215,8 +230,15 @@ when required accounts are missing.
   The harness resolves the current validation TLV before building a transfer. An unauthorized or
   malformed update leaves the validation account unchanged, and a transfer using the previous
   counter fails atomically.
-* Other-program PDAs, instruction-data and account-data seeds, list resizing, and changing the
-  mint's hook program or hook authority are outside the fixture scope. The fixture's
+* **Validation-list layouts (X06).** `Harness::hook_account_layout` classifies the list as a static
+  address, a literal-seed PDA or unsupported. For both supported layouts a transfer invokes the hook, two
+  transfers accumulate (2 invocations, last amount 25), and a hook rejection fails with the hook's error and
+  leaves balances and the counter unchanged. Seven well-formed variants are unsupported: instruction-data
+  seed, account-key seed, account-data seed, external-program PDA, unknown discriminator, read-only
+  counter and signer counter. A transfer against each fails and changes no state. A wrong-length list is an
+  error. "Unsupported" means the fixture does not resolve the layout. It does not mean Token-2022 rejects
+  it, and those tests assert the rollback but no specific error code.
+* List resizing and changing the mint's hook program or hook authority are outside the fixture scope. The fixture's
   `SetReject` instruction is unauthenticated and intended for tests.
 
 ## CPI Guard
@@ -282,11 +304,90 @@ when required accounts are missing.
 * Disabling `MemoTransfer` restores plain transfers without memos; SPL Memo v1 and v2 are both verified
   via `Harness::load_memo_programs`.
 
+## NonTransferable, ImmutableOwner and MintCloseAuthority
+
+Verified on the pinned ELF with owned synthetic mints in `ext_compat.rs` (X15 to X17).
+
+* **NonTransferable:** minting and burning succeed. `TransferChecked` fails with `NonTransferable` (37) for
+  amounts 0, 1 and the whole balance, and the account bytes are unchanged. A mint without the extension
+  transfers normally. `InitializeNonTransferableMint` after `InitializeMint2` fails.
+* **ImmutableOwner:** `SetAuthority(AccountOwner)` fails with `ImmutableOwner` (34) and leaves the account
+  bytes unchanged. The same call on a mutable account succeeds, after which the previous owner gets
+  `OwnerMismatch` (4). Setting the close authority is still allowed. The extension cannot be added after
+  `InitializeAccount3`. Accounts of a `NonTransferable` mint carry it and reject owner changes.
+* **MintCloseAuthority:** with supply above zero closure fails with `MintHasSupply` (28). After burning the
+  exact supply, a different key gets `OwnerMismatch` (4) and an unsigned correct authority gets
+  `MissingRequiredSignature`. The correct authority closes the mint and its full lamport balance moves to the
+  destination. Rotation makes the previous authority fail and clearing the authority leaves the mint
+  unclosable. A mint without the extension cannot be closed even when empty.
+
+## Account closure and reallocation
+
+Verified in `ext_compat.rs` (X18). Each case compares lamports and token quantities before and after.
+
+* Closing a funded token account fails with `NonNativeHasBalance` (11) and nothing changes. A key other than
+  the owner gets `OwnerMismatch` (4). Closing an empty account moves exactly its lamports to the
+  destination and the total is conserved. Token balance and supply are untouched.
+* After a close authority is set, only that authority can close the account. The owner is denied.
+* Withheld transfer fees block closure (`AccountHasWithheldTransferFees`, 35) until harvested. In the test, a
+  100 transfer at 10% delivers 90 and withholds 10 and closure succeeds after a harvest.
+* `Reallocate` grows the account by the exact requested extension size and moves exactly the rent difference
+  from the payer. It allocates space only: the extension is uninitialized until enabled. A non-owner is denied
+  (`OwnerMismatch`, 4). A reallocation in a transaction whose later instruction fails rolls back completely.
+* Not covered: closing a native-SOL account, reallocation of a mint, and a mint-only extension type on an
+  account beyond "rejected" (no error code asserted).
+
+## Display amounts (InterestBearingConfig, ScaledUiAmount)
+
+Verified in `ext_compat.rs` (X19 and X20). Raw integers are the evidence and display strings are the
+runtime's `AmountToUiAmount` result at a stated clock. The interface crate returns the same strings.
+`Harness::advance_clock` resets the clock when it warps the slot, so the tests set absolute timestamps.
+
+* **InterestBearingConfig:** for 500 bps and raw 1,000,000 at 6 decimals the display is 1, 1.025315,
+  1.051271 and 1.105171 at 0, 0.5, 1 and 2 years (31,556,736 seconds per year). After an authorized
+  update to 1000 bps at year 1, year 2 displays 1.161834 (the first year is stored as an average of 500).
+  At -500 bps year 1 displays 0.951229. Raw balance and supply never change with time. A non-authority
+  update is denied (`OwnerMismatch`, 4). The display is computed in f64, so a raw amount above 2^53 cannot
+  be shown exactly while the raw integer stays exact.
+* **ScaledUiAmount:** display is `trunc(raw * multiplier) / 10^decimals`, truncating toward zero. At 1.5 and
+  6 decimals raw 1 shows 0.000001, raw 3 shows 0.000004 (4.5 truncates to 4) and raw 333,333 shows 0.499999.
+  The reverse conversion is not an inverse: 0.000004 converts back to raw 2. A scheduled multiplier applies
+  inclusively at its effective timestamp. Instructions take raw amounts, so raw 1,000,000 moves exactly
+  1,000,000. A zero multiplier and a non-authority update are rejected.
+* Not covered: multiplier effective timestamps in the past, interest rates at the `i16` bounds, and
+  multi-year accrual beyond two years.
+
+## TokenMetadata, TokenGroup and TokenGroupMember
+
+Verified in `ext_pointers.rs` (X21 and X22) with the metadata and group instructions encoded from the
+interface wire format. The pinned program accepts or rejects each one. Records are allocated by the
+program on initialization and the mint must already hold the lamports for its new size. An under-funded
+growth is a rent-state panic in the harness, so it is untested as a denial.
+
+* **TokenMetadata:** name, symbol, URI, mint and update authority are decoded exactly. The metadata update
+  authority is independent of the pointer and mint authorities: the payer, which holds both, is denied
+  (`IncorrectUpdateAuthority`, 901952960). Moving or clearing the pointer leaves the record unchanged.
+  Additional keys are added, replaced in place and removed. Removing a missing key fails
+  (`KeyNotFound`, 901952962) unless idempotent. Initialization denials: wrong mint authority (901952959),
+  second initialization (`ExtensionAlreadyInitialized`, 22) and a mint without a `MetadataPointer`
+  (`InvalidExtensionCombination`, 51). A cleared update authority makes the record immutable (901952961).
+* **TokenGroup and TokenGroupMember:** size and maximum size are exact integers, including a maximum of
+  `u64::MAX`. Members are numbered 1, 2, 3 and the group size follows. A full group denies a join
+  (`SizeExceedsMaxSize`, 3406457177) and lowering the maximum below the size is denied
+  (`SizeExceedsNewMaxSize`, 3406457176). Wrong update or mint authorities, a second join, an immutable
+  group (3406457178), a mint without the matching pointer (51), a non-group target and a mint as its own
+  member (3406457181) are all denied with unchanged records.
+* **Pointer resolution is separate.** Observed: the pinned program initializes a group or member whose
+  pointer names another address, and a group may join another group. These are recorded observations, not
+  endorsements. The records stay unchanged when the pointer moves.
+* Not covered: `Emit`, member removal (no instruction), and any metadata or group use through a program
+  other than Token-2022.
+
 ## Pointer extensions (MetadataPointer, GroupPointer, GroupMemberPointer)
 
 * Mint pointer extensions store an update authority and a target account address on the mint.
-  Scope boundary: pointer extensions store pointers and update authorities; they do not require or
-  manipulate TokenMetadata or TokenGroup account data.
+  Scope boundary: these tests cover pointers and update authorities only. The metadata and group records
+  are verified separately in the [section above](#tokenmetadata-tokengroup-and-tokengroupmember).
 * **Initialization & absent-extension boundaries:** pointers initialize with an authority and target
   address, point at the mint, or start with `address = None` (populated later via `Update`). Initializing
   with both `(authority = None, address = None)` is rejected on-chain leaving the mint uninitialized, and
@@ -334,7 +435,7 @@ when required accounts are missing.
 * Required account extensions: a token account without the space the mint requires fails
   `InitializeAccount3` (`InvalidAccountData`); the harness derives the needed extensions from the mint
   (fee, hook, pausable, non-transferable). **Observed:** `NonTransferable` mints also force `ImmutableOwner`.
-* `MintCloseAuthority`: an empty mint closes; a mint with supply does not.
+* `MintCloseAuthority`: see [the lifecycle section](#nontransferable-immutableowner-and-mintcloseauthority).
 
 ## Escrow correctness and authorization (adapter tests, both flavors)
 
@@ -344,9 +445,9 @@ change; repeated withdrawals are zero-amount no-ops; deposits and withdrawals at
 
 ## Not supported (no claim is made)
 
-Confidential transfers and their fees, interest accrual and scaled-UI-amount behavior beyond mint
-creation, full TokenMetadata and TokenGroup account structures (pointers are supported), token-account
-close semantics beyond what is listed, and any extension interaction not named above.
+Confidential transfers and their fees, `PermissionedBurn`, native-SOL account closure, `Emit` and member
+removal for metadata and groups, third-party transfer-hook programs, and any extension interaction not named
+above. Each is Unsupported or Untested in the [inventory](#extension-inventory-x25).
 
 ## Version, platform and feature scope (D10)
 
@@ -359,8 +460,8 @@ needs its own inventory, composition matrix and dated evidence, so these results
 | Interface rules | `spl-token-2022-interface` 3.1.2, which is newer than the ELF (see PermissionedBurn and the NonTransferable + ConfidentialTransferMint pair) | Pinned by `Cargo.lock` |
 | Execution engine | `mollusk-svm` 0.16.2, debug test profile, `mollusk-svm-programs-token-2022` feature `extensions` | Pinned |
 | Compiler | Rust 1.99.0 (`b940084d7`), [toolchain file](../rust-toolchain.toml) | Pinned |
-| macOS arm64 (Darwin) | Extension tests without SBF fixtures passed locally on 2026-12-15: `ext_compat` (11 of 12), `ext_cpi_guard`, `ext_default_state`, `ext_delegates`, `ext_memo_transfer`, `ext_multisig`, `ext_pausable`, `ext_pointers` | Observed locally |
-| macOS arm64, SBF-fixture tests | `ext_cpi_forwarder`, `ext_transfer_hook` and `round3_extensions_compose_pointers_fees_memo_and_cpi_guard` need the built fixtures and were not run locally because the fixtures were not built | Not measured on this host |
+| macOS arm64 (Darwin) | Extension tests without SBF fixtures, local run 2026-12-16: `ext_compat` 31 of 32, `ext_cpi_guard` 4, `ext_default_state` 15, `ext_delegates` 7, `ext_memo_transfer` 8, `ext_multisig` 8, `ext_pausable` 9, `ext_pointers` 19, `transfer_fee` 18. The one `ext_compat` failure is the fixture-dependent round 3 test | Observed locally |
+| macOS arm64, SBF-fixture tests | `ext_cpi_forwarder` (13), `ext_transfer_hook` (13) and `round3_extensions_compose_pointers_fees_memo_and_cpi_guard` need the built fixtures. They were not run in the 2026-12-16 session because Anza platform-tools v1.58 is absent and the fixtures were not built. The X06 results above come from the framework-19 session that built them | Not measured in this session |
 | Linux x86-64 (Ubuntu 24.04) | The [CI workflow](../.github/workflows/ci.yml) builds the fixtures and runs `cargo test --locked --workspace`. Cite the workflow run of the exact revision before relying on it | Per run, not recorded here |
 | Other OS or architecture | None | Unmeasured |
 | `sbf-coverage` feature | Opt-in, exercised only by `ext_memo_transfer` in CI. Not part of the support statements | Out of scope |
@@ -373,6 +474,62 @@ Rules:
   [fixture workflow](toolchain.md#fixture-output-contract), and to no other program.
 * The inventory is not an issuer assessment. Declaring an issuer policy and scoped dispositions belongs to
   [PROFILE-1](specifications/compatibility-profile.md).
+
+## Versioned support matrix (V15)
+
+Matrix date: 2026-12-16. It restates the inventory, the composition matrix and the section evidence above
+for one exact identity and adds nothing the tests do not show. A different ELF, interface, engine, compiler
+or host is a different row and starts as untested.
+
+| Identity item | Value | Evidence |
+|---|---|---|
+| Token-2022 ELF | `mollusk-svm-programs-token-2022` 0.16.2, SHA-256 `b2a7ce1e...612da4` | Cargo pin and `tokenscope doctor` |
+| Interface rules | `spl-token-2022-interface` 3.1.2 (newer than the ELF) | Cargo pin |
+| Engine | `mollusk-svm` 0.16.2, debug profile | Cargo pin |
+| Compiler | Rust 1.99.0 | [toolchain file](../rust-toolchain.toml) |
+| Host measured | macOS (Darwin) arm64 | Local run 2026-12-16 |
+| Host not measured | Linux x86-64 for the 2026-12-16 additions | Hosted workflow run required |
+
+Evidence state: **Accepted** means merged to `main` through a reviewed pull request. **Submitted** means the
+tests exist on a pull request that has not been accepted, so the row must be read as pending until that
+merge and the repository lead's M04 decision. No M04 run is recorded here.
+
+| Extension or combination | Expected result on this identity | Expected rejection | Evidence state |
+|---|---|---|---|
+| TransferFeeConfig, withheld fees, harvest and withdrawal | Fee arithmetic, 2-epoch delay, authority control | `OwnerMismatch` 4, `TransferFeeExceedsMaximum` 30, `FeeMismatch` 32, `NoAuthorityExists` 29 | Accepted |
+| Freeze and thaw, DefaultAccountState | Lifecycle, rotation, renunciation, fee and pause compositions | `AccountFrozen` 17, `MintCannotFreeze` 16, `OwnerMismatch` 4 | Accepted |
+| Pausable | Transfer, mint and burn gated, authority rotation and renunciation | `MintPaused` 67, `OwnerMismatch` 4 | Accepted |
+| TransferHook (fixture hook) | Two layouts resolve, seven classified unsupported | Hook `Custom(100)`, `NotEnoughAccountKeys`, unchanged state | Accepted. Fixture tests not re-run on 2026-12-16 |
+| CPI Guard, Memo, Delegates, PermanentDelegate, Multisig | As in the sections above | `CpiGuard*` 41 to 47, `NoMemo` 36, `OwnerMismatch` 4 | Accepted. Fixture tests not re-run on 2026-12-16 |
+| Pointers (metadata, group, member) | Initialization, update, rotation, coexistence | `OwnerMismatch` 4, `NoAuthorityExists` 29 | Accepted |
+| NonTransferable | Mint and burn permitted, transfer denied | `NonTransferable` 37 | Submitted (X15) |
+| ImmutableOwner | Owner change denied, mutable control succeeds | `ImmutableOwner` 34 | Submitted (X16) |
+| MintCloseAuthority | Closes at zero supply with the authority | `MintHasSupply` 28, `OwnerMismatch` 4 | Submitted (X17) |
+| Account closure and reallocation | Lamport-conserving closure, exact reallocation, rollback | `NonNativeHasBalance` 11, `AccountHasWithheldTransferFees` 35 | Submitted (X18) |
+| InterestBearingConfig | Display amounts at stated clocks and rates | `OwnerMismatch` 4 | Submitted (X19) |
+| ScaledUiAmount | Truncating display conversion, scheduled multiplier | `OwnerMismatch` 4, zero multiplier rejected | Submitted (X20) |
+| TokenMetadata | Record contents and update authority apart from the pointer | 901952959 to 901952962, 22, 51 | Submitted (X21) |
+| TokenGroup, TokenGroupMember | Size limits, numbering, immutability | 3406457176 to 3406457181, 22, 51 | Submitted (X22) |
+| All 66 pairs of the 12 builder-backed mint extensions | 65 accepted, 1 rejected | `InvalidExtensionCombination` 51 | Accepted |
+| Combinations of three or more extensions beyond the named sets | Untested | Not applicable | Not measured |
+| Confidential transfer extensions, `PermissionedBurn` | Unsupported | `InvalidInstruction` 12 for `PermissionedBurn` | Accepted (inventory) |
+
+Official constraints tracked. These come from `check_for_invalid_mint_extension_combinations` in interface
+3.1.2 and are compared with the runtime in the composition matrix:
+
+| Constraint (interface 3.1.2) | Runtime on the pinned ELF |
+|---|---|
+| `ScaledUiAmount` with `InterestBearingConfig` is invalid | Rejected, 51. Interface and runtime agree |
+| `TransferFeeConfig` with `ConfidentialTransferMint` needs `ConfidentialTransferFeeConfig` | Rejected, 51. Agree |
+| `ConfidentialTransferFeeConfig` needs both `TransferFeeConfig` and `ConfidentialTransferMint` | Runtime rejection untested |
+| `ConfidentialMintBurn` needs `ConfidentialTransferMint` | Runtime rejection untested |
+| `NonTransferable` with `ConfidentialTransferMint` needs `ConfidentialMintBurn` | ELF accepts. Inconclusive |
+| `NonTransferable` with `TransferFeeConfig` is not forbidden | ELF accepts. The Solana docs example calling it invalid does not match |
+
+Stale statements corrected in this revision: the freeze-authority and pause-authority "not covered" lines
+(framework-18), the TransferHook scope that predates the classified layouts (framework-19), and the
+"untested" and "unsupported" labels for NonTransferable, ImmutableOwner, MintCloseAuthority, interest
+accrual, UI-amount behavior, TokenMetadata and TokenGroup, which the framework-20 and framework-21 tests now cover.
 
 ## Version caveat
 

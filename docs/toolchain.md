@@ -140,6 +140,22 @@ fixtures were built and verified as described above. A local run without them is
 The pinned Token-2022 ELF predates `spl-token-2022-interface` 3.1.2, so interface rules newer than the ELF can
 disagree with the runtime. Treat each disagreement as inconclusive in the support page until an observation resolves it.
 
+The [versioned support matrix](supported-extensions.md#versioned-support-matrix-v15) records the evidence state per
+extension for this exact identity. Notes for reproducing it:
+
+* The fixture-dependent tests need Anza platform-tools v1.58 for `scripts/build-programs.sh`. A host without it
+  runs the other extension suites and reports the fixture-dependent tests as failed on the missing ELF. Those
+  failures are an environment limit, not a behavior result. The 2026-12-16 local run on Darwin arm64 had
+  no platform-tools, so 26 fixture-dependent tests (`ext_cpi_forwarder` 13, `ext_transfer_hook` 12 and the
+  round 3 composition test 1) were not exercised.
+* Time-dependent extension tests (interest accrual and scheduled UI-amount multipliers) need an exact clock.
+  `Harness::advance_clock` warps the slot, and the Mollusk warp resets the clock to its default before the
+  seconds are added. Its seconds argument therefore acts as an absolute timestamp. The tests set the clock
+  through a helper that asserts the resulting timestamp.
+* A realloc that leaves an account below its rent-exempt minimum panics in Mollusk's rent check instead of
+  returning a program error. Metadata and group tests fund the mint for its new size first, and the
+  under-funded case is not exercised as a denial.
+
 ## Sanitizer toolchain policy
 
 Framework pins Rust 1.99.0 stable for every build, test and CI job. AddressSanitizer needs a nightly compiler, which
