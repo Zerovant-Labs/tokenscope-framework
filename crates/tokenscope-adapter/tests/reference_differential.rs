@@ -1343,3 +1343,113 @@ fn q19_pause_then_resume_restores_the_initial_state() {
         trace.initial
     );
 }
+
+// ---- Q24 labeled accuracy evaluation ---------------------------------------------------------
+//
+// Detector under evaluation: a divergence between a real escrow run and the independent
+// reference model. Labels are in `fixtures/evaluation/labels.json` (owned, synthetic) and come
+// from a construction rule, not from running this detector.
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Confusion {
+    tp: u32,
+    fp: u32,
+    fn_: u32,
+    tn: u32,
+}
+
+/// Wilson score interval for `successes` of `n` at 95%. `None` when `n` is zero.
+fn wilson_95(successes: u32, n: u32) -> Option<(f64, f64)> {
+    if n == 0 {
+        return None;
+    }
+    let (p, n, z) = (
+        f64::from(successes) / f64::from(n),
+        f64::from(n),
+        1.959_964_f64,
+    );
+    let denominator = 1.0 + z * z / n;
+    let centre = (p + z * z / (2.0 * n)) / denominator;
+    let half = z * (p * (1.0 - p) / n + z * z / (4.0 * n * n)).sqrt() / denominator;
+    Some((centre - half, centre + half))
+}
+
+fn evaluate_labels(flip: bool) -> (Confusion, Vec<String>) {
+    let dataset: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/evaluation/labels.json")).unwrap();
+    assert_eq!(dataset["dataset"], "q24-escrow-conformance");
+    assert_eq!(dataset["revision"], 1);
+    let mut confusion = Confusion::default();
+    let mut errors = vec![];
+    for item in dataset["items"].as_array().unwrap() {
+        let id = item["id"].as_str().unwrap().to_string();
+        let flavor = match item["flavor"].as_str().unwrap() {
+            "corrected" => EscrowFlavor::Corrected,
+            "vulnerable" => EscrowFlavor::Vulnerable,
+            other => panic!("unknown flavor {other}"),
+        };
+        let scenario: Scenario = serde_json::from_value(item["scenario"].clone()).unwrap();
+        let labeled_deviates = (item["label"] == "deviates") != flip;
+        let predicted_deviates = !divergences(flavor, &scenario, true).is_empty();
+        match (labeled_deviates, predicted_deviates) {
+            (true, true) => confusion.tp += 1,
+            (false, true) => {
+                confusion.fp += 1;
+                errors.push(format!("false positive: {id}"));
+            }
+            (true, false) => {
+                confusion.fn_ += 1;
+                errors.push(format!("false negative: {id}"));
+            }
+            (false, false) => confusion.tn += 1,
+        }
+    }
+    (confusion, errors)
+}
+
+#[test]
+fn q24_labeled_control_dataset_measures_the_divergence_detector() {
+    let (confusion, errors) = evaluate_labels(false);
+    eprintln!("Q24 confusion: {confusion:?} errors: {errors:?}");
+    // Denominators: 72 labeled items, 17 labeled deviates, 55 labeled conforms.
+    assert_eq!(confusion.tp + confusion.fn_, 17);
+    assert_eq!(confusion.tn + confusion.fp, 55);
+    assert_eq!(
+        confusion,
+        Confusion {
+            tp: 17,
+            fp: 0,
+            fn_: 0,
+            tn: 55
+        },
+        "{errors:?}"
+    );
+    // Uncertainty: zero observed errors still leaves a nonzero upper bound.
+    let (low, high) = wilson_95(confusion.tn, confusion.tn + confusion.fp).unwrap();
+    assert!(
+        (low - 0.9349).abs() < 0.001 && (high - 1.0).abs() < 1e-9,
+        "{low} {high}"
+    );
+    let (low_fn, _) = wilson_95(confusion.tp, confusion.tp + confusion.fn_).unwrap();
+    assert!((low_fn - 0.8157).abs() < 0.001, "{low_fn}");
+
+    // Negative control: flipped labels make every item an error, so the evaluation can fail.
+    let (flipped, flipped_errors) = evaluate_labels(true);
+    assert_eq!(flipped.tp + flipped.tn, 0);
+    assert_eq!(flipped_errors.len(), 72);
+}
+
+#[test]
+fn q24_wilson_interval_matches_reference_values() {
+    let (low, high) = wilson_95(0, 55).unwrap();
+    assert!(
+        low.abs() < 1e-9 && (high - 0.0651).abs() < 0.001,
+        "{low} {high}"
+    );
+    let (low, high) = wilson_95(17, 17).unwrap();
+    assert!(
+        (low - 0.8157).abs() < 0.001 && (high - 1.0).abs() < 1e-9,
+        "{low} {high}"
+    );
+    assert!(wilson_95(0, 0).is_none());
+}

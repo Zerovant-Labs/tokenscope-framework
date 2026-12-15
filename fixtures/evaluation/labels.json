@@ -1,0 +1,2109 @@
+{
+ "dataset": "q24-escrow-conformance",
+ "revision": 1,
+ "kind": "synthetic_owned_control",
+ "labeling_rule": "An item is labeled deviates only when it runs the vulnerable escrow and contains a deposit that should succeed on a mint whose fee for that amount is above zero, because that escrow credits the nominal amount instead of the amount received. All other items are labeled conforms, including every corrected-escrow item. Labels come from this rule and the scenario construction, not from running any detector.",
+ "scope": "Owned demo escrows, fixed scenarios, one mint per scenario, extensions limited to pausable, default-frozen, permanent-delegate and transfer-hook.",
+ "items": [
+  {
+   "id": "no-fee-deposit/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "no-fee-deposit",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     }
+    ]
+   }
+  },
+  {
+   "id": "no-fee-deposit/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "No transfer fee: the nominal amount equals the amount received.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "no-fee-deposit",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     }
+    ]
+   }
+  },
+  {
+   "id": "fee-2pct-deposit/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "fee-2pct-deposit",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 200,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     }
+    ]
+   }
+  },
+  {
+   "id": "fee-2pct-deposit/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "A successful deposit with a 2% fee delivers less than the nominal amount.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "fee-2pct-deposit",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 200,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     }
+    ]
+   }
+  },
+  {
+   "id": "fee-2pct-deposit-withdraw/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "fee-2pct-deposit-withdraw",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 200,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fee-2pct-deposit-withdraw/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "Same over-credit, then a withdrawal.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "fee-2pct-deposit-withdraw",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 200,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fee-1bp-rounds-up-to-one/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "fee-1bp-rounds-up-to-one",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 1,
+      "maximum_fee": 1
+     }
+    },
+    "initial_balance": 5,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "fee-1bp-rounds-up-to-one/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "Ceiling rounding takes 1 unit from a 1-unit deposit.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "fee-1bp-rounds-up-to-one",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 1,
+      "maximum_fee": 1
+     }
+    },
+    "initial_balance": 5,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "fee-100pct/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "fee-100pct",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 10000,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 500,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ]
+   }
+  },
+  {
+   "id": "fee-100pct/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "A 100% fee delivers nothing for a nominal credit of 100.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "fee-100pct",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 10000,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 500,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ]
+   }
+  },
+  {
+   "id": "fee-cap-zero/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "fee-cap-zero",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 200,
+      "maximum_fee": 0
+     }
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     }
+    ]
+   }
+  },
+  {
+   "id": "fee-cap-zero/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "A zero maximum fee caps every fee at zero.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "fee-cap-zero",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 200,
+      "maximum_fee": 0
+     }
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     }
+    ]
+   }
+  },
+  {
+   "id": "fee-zero-bps/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "fee-zero-bps",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 0,
+      "maximum_fee": 100
+     }
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     }
+    ]
+   }
+  },
+  {
+   "id": "fee-zero-bps/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "Zero basis points charge no fee.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "fee-zero-bps",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 0,
+      "maximum_fee": 100
+     }
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     }
+    ]
+   }
+  },
+  {
+   "id": "deposit-exceeds-balance/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "deposit-exceeds-balance",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 100,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 500
+     }
+    ]
+   }
+  },
+  {
+   "id": "deposit-exceeds-balance/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "The deposit fails for insufficient funds, so nothing is credited.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "deposit-exceeds-balance",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 100,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 500
+     }
+    ]
+   }
+  },
+  {
+   "id": "withdraw-with-nothing-recorded/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "withdraw-with-nothing-recorded",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 100,
+    "actions": [
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "withdraw-with-nothing-recorded/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "Nothing was deposited, so no credit exists to differ.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "withdraw-with-nothing-recorded",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 100,
+    "actions": [
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "attacker-withdraw-only/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "attacker-withdraw-only",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "unauthorized_withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "attacker-withdraw-only/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "No deposit succeeds.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "attacker-withdraw-only",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "unauthorized_withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "deposit-then-attacker-withdraw/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "deposit-then-attacker-withdraw",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 400
+     },
+     {
+      "kind": "unauthorized_withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "deposit-then-attacker-withdraw/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "The deposit succeeds under a fee.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "deposit-then-attacker-withdraw",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 400
+     },
+     {
+      "kind": "unauthorized_withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "mismatched-deposits-only/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "mismatched-deposits-only",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "mismatched_deposit",
+      "mismatch": "wrong_mint",
+      "amount": 100
+     },
+     {
+      "kind": "mismatched_deposit",
+      "mismatch": "wrong_vault",
+      "amount": 100
+     },
+     {
+      "kind": "mismatched_deposit",
+      "mismatch": "wrong_token_program",
+      "amount": 100
+     }
+    ]
+   }
+  },
+  {
+   "id": "mismatched-deposits-only/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "Every deposit substitutes an account and must be rejected.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "mismatched-deposits-only",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "mismatched_deposit",
+      "mismatch": "wrong_mint",
+      "amount": 100
+     },
+     {
+      "kind": "mismatched_deposit",
+      "mismatch": "wrong_vault",
+      "amount": 100
+     },
+     {
+      "kind": "mismatched_deposit",
+      "mismatch": "wrong_token_program",
+      "amount": 100
+     }
+    ]
+   }
+  },
+  {
+   "id": "reinit-only/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "reinit-only",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "reinit_escrow"
+     }
+    ]
+   }
+  },
+  {
+   "id": "reinit-only/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "Only a rejected re-initialization.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "reinit-only",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "reinit_escrow"
+     }
+    ]
+   }
+  },
+  {
+   "id": "paused-deposit-blocked/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "paused-deposit-blocked",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "pause"
+     },
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "pausable"
+     }
+    ]
+   }
+  },
+  {
+   "id": "paused-deposit-blocked/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "The paused mint blocks the only deposit.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "paused-deposit-blocked",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "pause"
+     },
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "pausable"
+     }
+    ]
+   }
+  },
+  {
+   "id": "deposit-pause-resume/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "deposit-pause-resume",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 400
+     },
+     {
+      "kind": "pause"
+     },
+     {
+      "kind": "resume"
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "pausable"
+     }
+    ]
+   }
+  },
+  {
+   "id": "deposit-pause-resume/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "The first deposit succeeds under a fee.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "deposit-pause-resume",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 400
+     },
+     {
+      "kind": "pause"
+     },
+     {
+      "kind": "resume"
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "pausable"
+     }
+    ]
+   }
+  },
+  {
+   "id": "pause-resume-deposit/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "pause-resume-deposit",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "pause"
+     },
+     {
+      "kind": "resume"
+     },
+     {
+      "kind": "deposit",
+      "amount": 400
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "pausable"
+     }
+    ]
+   }
+  },
+  {
+   "id": "pause-resume-deposit/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "The deposit after resume succeeds under a fee.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "pause-resume-deposit",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "pause"
+     },
+     {
+      "kind": "resume"
+     },
+     {
+      "kind": "deposit",
+      "amount": 400
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "pausable"
+     }
+    ]
+   }
+  },
+  {
+   "id": "default-frozen-deposit-blocked/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "default-frozen-deposit-blocked",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "default_account_state",
+      "frozen": true
+     }
+    ]
+   }
+  },
+  {
+   "id": "default-frozen-deposit-blocked/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "The vault starts frozen, so the deposit fails.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "default-frozen-deposit-blocked",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "default_account_state",
+      "frozen": true
+     }
+    ]
+   }
+  },
+  {
+   "id": "default-frozen-thaw-deposit/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "default-frozen-thaw-deposit",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "thaw_vault"
+     },
+     {
+      "kind": "deposit",
+      "amount": 400
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "default_account_state",
+      "frozen": true
+     }
+    ]
+   }
+  },
+  {
+   "id": "default-frozen-thaw-deposit/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "After the vault is thawed the deposit succeeds under a fee.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "default-frozen-thaw-deposit",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "thaw_vault"
+     },
+     {
+      "kind": "deposit",
+      "amount": 400
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "default_account_state",
+      "frozen": true
+     }
+    ]
+   }
+  },
+  {
+   "id": "frozen-depositor-blocked/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "frozen-depositor-blocked",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "freeze_depositor"
+     },
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ]
+   }
+  },
+  {
+   "id": "frozen-depositor-blocked/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "The frozen source blocks the only deposit.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "frozen-depositor-blocked",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "freeze_depositor"
+     },
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ]
+   }
+  },
+  {
+   "id": "freeze-thaw-deposit/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "freeze-thaw-deposit",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "freeze_depositor"
+     },
+     {
+      "kind": "thaw_depositor"
+     },
+     {
+      "kind": "deposit",
+      "amount": 400
+     }
+    ]
+   }
+  },
+  {
+   "id": "freeze-thaw-deposit/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "The deposit after thaw succeeds under a fee.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "freeze-thaw-deposit",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "freeze_depositor"
+     },
+     {
+      "kind": "thaw_depositor"
+     },
+     {
+      "kind": "deposit",
+      "amount": 400
+     }
+    ]
+   }
+  },
+  {
+   "id": "hook-mint-deposit-fails/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "hook-mint-deposit-fails",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "transfer_hook"
+     }
+    ]
+   }
+  },
+  {
+   "id": "hook-mint-deposit-fails/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "A transfer-hook mint needs accounts the escrow does not forward, so the deposit fails.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "hook-mint-deposit-fails",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "transfer_hook"
+     }
+    ]
+   }
+  },
+  {
+   "id": "cpi-guard-deposit-blocked/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "cpi-guard-deposit-blocked",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "enable_cpi_guard"
+     },
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ]
+   }
+  },
+  {
+   "id": "cpi-guard-deposit-blocked/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "CPI Guard blocks the escrow's owner-signed transfer.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "cpi-guard-deposit-blocked",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "enable_cpi_guard"
+     },
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ]
+   }
+  },
+  {
+   "id": "cpi-guard-disable-deposit/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "cpi-guard-disable-deposit",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "enable_cpi_guard"
+     },
+     {
+      "kind": "disable_cpi_guard"
+     },
+     {
+      "kind": "deposit",
+      "amount": 400
+     }
+    ]
+   }
+  },
+  {
+   "id": "cpi-guard-disable-deposit/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "After disabling CPI Guard the deposit succeeds under a fee.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "cpi-guard-disable-deposit",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "enable_cpi_guard"
+     },
+     {
+      "kind": "disable_cpi_guard"
+     },
+     {
+      "kind": "deposit",
+      "amount": 400
+     }
+    ]
+   }
+  },
+  {
+   "id": "delegate-transfer-only/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "delegate-transfer-only",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "approve_delegate",
+      "amount": 500
+     },
+     {
+      "kind": "delegate_transfer",
+      "amount": 200
+     }
+    ]
+   }
+  },
+  {
+   "id": "delegate-transfer-only/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "No escrow deposit occurs.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "delegate-transfer-only",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "approve_delegate",
+      "amount": 500
+     },
+     {
+      "kind": "delegate_transfer",
+      "amount": 200
+     }
+    ]
+   }
+  },
+  {
+   "id": "permanent-delegate-deposit-drain/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "permanent-delegate-deposit-drain",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "permanent_delegate_drain",
+      "amount": 100
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "permanent_delegate"
+     }
+    ]
+   }
+  },
+  {
+   "id": "permanent-delegate-deposit-drain/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "The deposit succeeds under a fee.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "permanent-delegate-deposit-drain",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "permanent_delegate_drain",
+      "amount": 100
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "permanent_delegate"
+     }
+    ]
+   }
+  },
+  {
+   "id": "permanent-delegate-empty-drain/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "permanent-delegate-empty-drain",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "permanent_delegate_drain",
+      "amount": 100
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "permanent_delegate"
+     }
+    ]
+   }
+  },
+  {
+   "id": "permanent-delegate-empty-drain/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "The drain fails on an empty vault and no deposit occurs.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "permanent-delegate-empty-drain",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "permanent_delegate_drain",
+      "amount": 100
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "permanent_delegate"
+     }
+    ]
+   }
+  },
+  {
+   "id": "two-deposits/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "two-deposits",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 400
+     },
+     {
+      "kind": "deposit",
+      "amount": 400
+     }
+    ]
+   }
+  },
+  {
+   "id": "two-deposits/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "Both deposits succeed under a fee.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "two-deposits",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 400
+     },
+     {
+      "kind": "deposit",
+      "amount": 400
+     }
+    ]
+   }
+  },
+  {
+   "id": "deposit-withdraw-fee-cap/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "deposit-withdraw-fee-cap",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 40
+     }
+    },
+    "initial_balance": 50000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 40000
+     },
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "deposit-withdraw-fee-cap/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "The deposit succeeds with a capped nonzero fee.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "deposit-withdraw-fee-cap",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 40
+     }
+    },
+    "initial_balance": 50000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 40000
+     },
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "no-fee-deposit-withdraw/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "no-fee-deposit-withdraw",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "no-fee-deposit-withdraw/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "No fee anywhere.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "no-fee-deposit-withdraw",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "no-fee-pause-resume/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "no-fee-pause-resume",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "pause"
+     },
+     {
+      "kind": "resume"
+     },
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "pausable"
+     }
+    ]
+   }
+  },
+  {
+   "id": "no-fee-pause-resume/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "No fee anywhere.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "no-fee-pause-resume",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "pause"
+     },
+     {
+      "kind": "resume"
+     },
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "pausable"
+     }
+    ]
+   }
+  },
+  {
+   "id": "exact-balance-deposit/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "exact-balance-deposit",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 200,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     }
+    ]
+   }
+  },
+  {
+   "id": "exact-balance-deposit/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "The full balance is deposited under a fee.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "exact-balance-deposit",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 200,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     }
+    ]
+   }
+  },
+  {
+   "id": "large-amounts/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "large-amounts",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 100,
+      "maximum_fee": 1000000000000
+     }
+    },
+    "initial_balance": 10000000000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 5000000000
+     }
+    ]
+   }
+  },
+  {
+   "id": "large-amounts/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "A large deposit under a 1% fee.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "large-amounts",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 100,
+      "maximum_fee": 1000000000000
+     }
+    },
+    "initial_balance": 10000000000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 5000000000
+     }
+    ]
+   }
+  },
+  {
+   "id": "three-unit-1bp/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "three-unit-1bp",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 1,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 10,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 3
+     }
+    ]
+   }
+  },
+  {
+   "id": "three-unit-1bp/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "Ceiling rounding takes 1 unit from 3.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "three-unit-1bp",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 1,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 10,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 3
+     }
+    ]
+   }
+  },
+  {
+   "id": "no-fee-delegate-approve-revoke/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "no-fee-delegate-approve-revoke",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "approve_delegate",
+      "amount": 100
+     },
+     {
+      "kind": "revoke_delegate"
+     }
+    ]
+   }
+  },
+  {
+   "id": "no-fee-delegate-approve-revoke/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "No deposit and no fee.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "no-fee-delegate-approve-revoke",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "approve_delegate",
+      "amount": 100
+     },
+     {
+      "kind": "revoke_delegate"
+     }
+    ]
+   }
+  },
+  {
+   "id": "deposit-then-mismatched-withdraw/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. Its behavior matches the specification on this scenario.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "deposit-then-mismatched-withdraw",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 400
+     },
+     {
+      "kind": "mismatched_withdraw",
+      "mismatch": "wrong_vault"
+     }
+    ]
+   }
+  },
+  {
+   "id": "deposit-then-mismatched-withdraw/vulnerable",
+   "flavor": "vulnerable",
+   "label": "deviates",
+   "rationale": "The deposit succeeds under a fee.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "deposit-then-mismatched-withdraw",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 250,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 400
+     },
+     {
+      "kind": "mismatched_withdraw",
+      "mismatch": "wrong_vault"
+     }
+    ]
+   }
+  },
+  {
+   "id": "no-fee-attacker-and-reinit/corrected",
+   "flavor": "corrected",
+   "label": "conforms",
+   "rationale": "The corrected escrow credits the amount received. ",
+   "scenario": {
+    "schema_version": 1,
+    "name": "no-fee-attacker-and-reinit",
+    "seed": 24,
+    "target": "demo-escrow-corrected",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 100
+     },
+     {
+      "kind": "unauthorized_withdraw"
+     },
+     {
+      "kind": "reinit_escrow"
+     }
+    ]
+   }
+  },
+  {
+   "id": "no-fee-attacker-and-reinit/vulnerable",
+   "flavor": "vulnerable",
+   "label": "conforms",
+   "rationale": "No fee, so the credit equals the amount received.",
+   "scenario": {
+    "schema_version": 1,
+    "name": "no-fee-attacker-and-reinit",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 100
+     },
+     {
+      "kind": "unauthorized_withdraw"
+     },
+     {
+      "kind": "reinit_escrow"
+     }
+    ]
+   }
+  }
+ ]
+}
