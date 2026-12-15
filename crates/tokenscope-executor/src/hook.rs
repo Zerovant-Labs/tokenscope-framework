@@ -34,6 +34,30 @@ pub struct HookFixture {
     pub counter: Pubkey,
 }
 
+/// The account-resolution layout the fixture can resolve and evidence in the runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookAccountLayout {
+    /// One writable, non-signer extra account at a fixed address.
+    StaticAddress {
+        /// The fixed counter address.
+        address: Pubkey,
+    },
+    /// One writable, non-signer extra account that is a PDA of the hook program derived from
+    /// a single literal seed.
+    LiteralSeedPda {
+        /// Length of the literal seed in bytes.
+        seed_len: u8,
+    },
+    /// A well-formed validation list the fixture does not resolve. No claim is made about it.
+    Unsupported {
+        /// The `ExtraAccountMeta` discriminator of the entry (0 fixed, 1 hook-program PDA,
+        /// 128 and above an external-program PDA).
+        discriminator: u8,
+        /// Why the fixture does not support it.
+        reason: &'static str,
+    },
+}
+
 /// Decoded counter account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HookCounter {
@@ -137,6 +161,53 @@ impl Harness {
             _ => return Err(malformed()),
         };
         Ok(self.hook_extra_accounts(&HookFixture { counter, ..*hook }))
+    }
+
+    /// Classify the validation list's account-resolution layout. A list with the wrong owner,
+    /// length or header is malformed and returns an error. A well-formed list of another
+    /// layout is reported as [`HookAccountLayout::Unsupported`], never as supported.
+    pub fn hook_account_layout(&self, hook: &HookFixture) -> Result<HookAccountLayout, ExecError> {
+        let validation = self.raw_account(&hook.validation)?;
+        let data = &validation.data;
+        if validation.owner != hook.program_id
+            || data.len() != VALIDATION_LEN
+            || data[..8] != EXECUTE_DISCRIMINATOR
+            || data[8..12] != 39u32.to_le_bytes()
+            || data[12..16] != 1u32.to_le_bytes()
+        {
+            return Err(ExecError::Decode {
+                account: hook.validation.to_string(),
+                detail: "validation list is not one 35-byte entry under the Execute header".into(),
+            });
+        }
+        let discriminator = data[16];
+        let unsupported = |reason| HookAccountLayout::Unsupported {
+            discriminator,
+            reason,
+        };
+        if data[49..] != [0, 1] {
+            return Ok(unsupported("entry is not a writable non-signer account"));
+        }
+        let seed_len = data[18];
+        Ok(match discriminator {
+            0 => HookAccountLayout::StaticAddress {
+                address: Pubkey::new_from_array(data[17..49].try_into().expect("32 bytes")),
+            },
+            1 if data[17] == 1
+                && (1..=30).contains(&usize::from(seed_len))
+                && data[19 + usize::from(seed_len)..49]
+                    .iter()
+                    .all(|&byte| byte == 0) =>
+            {
+                HookAccountLayout::LiteralSeedPda { seed_len }
+            }
+            1 if data[17] == 1 => unsupported("literal seed length or padding is invalid"),
+            1 => unsupported(
+                "hook-program PDA with a non-literal seed (instruction data, account key or account data)",
+            ),
+            128..=255 => unsupported("PDA of an external program"),
+            _ => unsupported("unknown entry discriminator"),
+        })
     }
 
     /// Decode the hook's counter account.
