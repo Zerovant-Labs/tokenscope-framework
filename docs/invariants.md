@@ -19,6 +19,27 @@ fee comparisons for the layouts and paths it supports. [Execution modes](archite
 The per-check descriptions below use the escrow observation model unless
 otherwise indicated. [Generic observation requirements](#generic-campaign-observations)
 
+## Required-property evidence
+
+A campaign can declare versioned requirements for specific steps. The exact
+identity includes the producer namespace, the case-sensitive property ID and
+the immutable definition version. The declaration supplies the required
+denominator. The trace records any applicable verdict independently.
+
+Q23 counts the declared positions for each property in each run. An observed
+position has a source step, which may still lack a verdict. The catalog reports
+held, violated, inapplicable, missing and unknown outcomes separately. Every
+position with evidenced inapplicability stays visible. It accounts for a
+requirement only when the declaration allows the exclusion and the producer
+records a reason. A complete ledger can contain a violation.
+
+A legacy pass or a true any-applicable flag provides no per-property
+denominator on its own. Read saved history as unknown when the declaration was
+never recorded. Use VIEW-1 to distinguish missing observations, deliberately
+redacted detail and unavailable evidence. Compatibility dispositions apply to
+the exact binary, runtime, issuer policy and scope of a current PROFILE-1
+declaration. [Property evidence catalog](specifications/property-evidence.md#campaign-property-catalog) · [Scoped compatibility profiles](specifications/compatibility-profile.md)
+
 ## INV-ACCT-001: deposit credit equals amount received
 
 * **Precondition:** the step is a deposit, it succeeded, and the vault is a Token-2022 account read
