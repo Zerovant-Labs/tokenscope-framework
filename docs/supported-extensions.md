@@ -125,8 +125,7 @@ authorities behave correctly together. Behavior across a pair is supported only 
 [composition tests](../crates/tokenscope-executor/tests/ext_compat.rs) say so (for example fee with pausable and
 hook, memo with CPI, and delegate CPI under CPI Guard).
 
-Untested: every combination of three or more extensions other than the named sets above, all combinations that
-include an account-only extension on its own, mint extensions with different authorities or non-default parameters,
+Untested: every combination of three or more extensions other than the named sets above, mint extensions with different authorities or non-default parameters,
 and all confidential extension combinations other than the two probes. The `round3` composition test needs the
 forwarder fixture. It requires `scripts/build-programs.sh` and was not run for this recording.
 
@@ -348,6 +347,32 @@ change; repeated withdrawals are zero-amount no-ops; deposits and withdrawals at
 Confidential transfers and their fees, interest accrual and scaled-UI-amount behavior beyond mint
 creation, full TokenMetadata and TokenGroup account structures (pointers are supported), token-account
 close semantics beyond what is listed, and any extension interaction not named above.
+
+## Version, platform and feature scope (D10)
+
+Evidence date: 2026-12-15. Support statements in this page are valid only for the identity below. Another entry
+needs its own inventory, composition matrix and dated evidence, so these results do not carry over to it.
+
+| Scope item | Recorded value | Evidence state |
+|---|---|---|
+| Token-2022 ELF | `mollusk-svm-programs-token-2022` 0.16.2, SHA-256 `b2a7ce1e...612da4` | Pinned by `Cargo.lock` and `=0.16.2` requirements |
+| Interface rules | `spl-token-2022-interface` 3.1.2, which is newer than the ELF (see PermissionedBurn and the NonTransferable + ConfidentialTransferMint pair) | Pinned by `Cargo.lock` |
+| Execution engine | `mollusk-svm` 0.16.2, debug test profile, `mollusk-svm-programs-token-2022` feature `extensions` | Pinned |
+| Compiler | Rust 1.99.0 (`b940084d7`), [toolchain file](../rust-toolchain.toml) | Pinned |
+| macOS arm64 (Darwin) | Extension tests without SBF fixtures passed locally on 2026-12-15: `ext_compat` (11 of 12), `ext_cpi_guard`, `ext_default_state`, `ext_delegates`, `ext_memo_transfer`, `ext_multisig`, `ext_pausable`, `ext_pointers` | Observed locally |
+| macOS arm64, SBF-fixture tests | `ext_cpi_forwarder`, `ext_transfer_hook` and `round3_extensions_compose_pointers_fees_memo_and_cpi_guard` need the built fixtures and were not run locally because the fixtures were not built | Not measured on this host |
+| Linux x86-64 (Ubuntu 24.04) | The [CI workflow](../.github/workflows/ci.yml) builds the fixtures and runs `cargo test --locked --workspace`. Cite the workflow run of the exact revision before relying on it | Per run, not recorded here |
+| Other OS or architecture | None | Unmeasured |
+| `sbf-coverage` feature | Opt-in, exercised only by `ext_memo_transfer` in CI. Not part of the support statements | Out of scope |
+| Local Agave validator or mainnet | Not used for the extension rows | Out of scope |
+
+Rules:
+
+* A row in the [inventory](#extension-inventory-x25) is supported only with its listed scope on the identity above.
+* Statements about transfer hooks and CPI forwarding apply to the checked-in fixture programs, built by the pinned
+  [fixture workflow](toolchain.md#fixture-output-contract), and to no other program.
+* The inventory is not an issuer assessment. Declaring an issuer policy and scoped dispositions belongs to
+  [PROFILE-1](specifications/compatibility-profile.md).
 
 ## Version caveat
 
