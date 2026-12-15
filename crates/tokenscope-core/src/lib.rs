@@ -21,7 +21,12 @@ pub use tokenscope_invariants::{
     FnInvariant, Invariant, InvariantDef, InvariantRegistry, PropertyRequirements,
     RequiredProperty, has_applicable_verdicts,
 };
-use tokenscope_model::{Campaign, Finding, OutcomeClass, RunRecord, Scenario};
+use tokenscope_model::compatibility_profile::VersionedId;
+use tokenscope_model::evidence_view::Evidence;
+use tokenscope_model::trace::IdentityMatch;
+use tokenscope_model::{
+    Campaign, Finding, ObservationModel, OutcomeClass, RequiredPropertyRecord, RunRecord, Scenario,
+};
 use tokenscope_shrinker::{ShrinkConfig, ShrinkError, ShrinkReport, shrink};
 
 pub mod corpus;
@@ -65,6 +70,164 @@ pub struct Replay {
     pub reproduced: bool,
     /// The replayed run.
     pub run: RunRecord,
+}
+
+/// Distinguishes a recurring finding from matched scope and equal measured evidence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayEvidenceComparison {
+    /// Whether a previously recorded finding ID's property recurs in the second run.
+    /// A false value describes recorded findings, independently of coverage.
+    pub recorded_recurrence: Evidence<bool>,
+    /// Independent scope and provenance checks.
+    pub identity: BTreeMap<&'static str, IdentityMatch>,
+    /// Comparison of the bound property outcomes and measured steps.
+    pub measured_evidence: IdentityMatch,
+}
+
+/// Compare the saved and replayed run records without starting an execution.
+pub fn compare_replay_evidence(
+    saved: &RunRecord,
+    replayed: &RunRecord,
+    property_id: &str,
+) -> ReplayEvidenceComparison {
+    use IdentityMatch::{Different, Equal, Unavailable};
+    let recorded_recurrence = if saved
+        .findings
+        .iter()
+        .any(|finding| finding.invariant_id == property_id)
+    {
+        Evidence::optional(
+            replayed.trace.as_ref().map(|_| {
+                replayed
+                    .findings
+                    .iter()
+                    .any(|finding| finding.invariant_id == property_id)
+            }),
+            Evidence::Unavailable,
+        )
+    } else {
+        Evidence::Unknown
+    };
+    let mut comparison = ReplayEvidenceComparison {
+        recorded_recurrence,
+        identity: BTreeMap::new(),
+        measured_evidence: Unavailable,
+    };
+    let Some((left, right)) = saved.trace.as_ref().zip(replayed.trace.as_ref()) else {
+        comparison.identity.insert("trace", Unavailable);
+        return comparison;
+    };
+    if left.schema_version != tokenscope_model::SCHEMA_VERSION
+        || right.schema_version != tokenscope_model::SCHEMA_VERSION
+    {
+        comparison.identity.insert("trace_schema", Unavailable);
+        return comparison;
+    }
+    comparison.identity = left.identity_checks(right);
+    comparison.identity.insert(
+        "scenario",
+        if saved.scenario == replayed.scenario
+            && saved.scenario_id == saved.scenario.id()
+            && replayed.scenario_id == replayed.scenario.id()
+            && left.scenario_id == saved.scenario_id
+            && right.scenario_id == replayed.scenario_id
+            && left.target == saved.scenario.target
+            && right.target == replayed.scenario.target
+        {
+            Equal
+        } else {
+            Different
+        },
+    );
+    fn property<'a>(
+        trace: &'a tokenscope_model::ExecutionTrace,
+        id: &str,
+    ) -> Option<&'a RequiredPropertyRecord> {
+        let ledger = trace.required_property_evidence.as_ref()?;
+        if ledger.observation_sha256 != trace.observation_sha256() {
+            return None;
+        }
+        let mut records = ledger
+            .properties
+            .iter()
+            .filter(|property| property.property_id == id);
+        let property = records.next()?;
+        let positions: std::collections::BTreeSet<_> = property
+            .positions
+            .iter()
+            .map(|position| position.step_index)
+            .collect();
+        (records.next().is_none()
+            && !property.definition_version.trim().is_empty()
+            && property.expected.is_some()
+            && !positions.is_empty()
+            && positions.len() == property.positions.len())
+        .then_some(property)
+    }
+    let Some((a, b)) = property(left, property_id).zip(property(right, property_id)) else {
+        comparison.identity.insert("property_scope", Unavailable);
+        return comparison;
+    };
+    let right_positions: BTreeMap<_, _> = b
+        .positions
+        .iter()
+        .map(|position| (position.step_index, &position.outcome))
+        .collect();
+    let same_scope = a.definition_version == b.definition_version
+        && a.allow_inapplicable == b.allow_inapplicable
+        && a.expected == b.expected
+        && a.preconditions == b.preconditions
+        && a.positions.len() == b.positions.len()
+        && a.positions
+            .iter()
+            .all(|p| right_positions.contains_key(&p.step_index));
+    comparison
+        .identity
+        .insert("property_scope", if same_scope { Equal } else { Different });
+    if comparison.identity.values().any(|&field| field != Equal) {
+        return comparison;
+    }
+    let mut equal = true;
+    for position in &a.positions {
+        use tokenscope_model::RequiredPropertyOutcome::{Held, Violated};
+        let other = right_positions[&position.step_index];
+        if !matches!(position.outcome, Held | Violated { .. })
+            || !matches!(other, Held | Violated { .. })
+        {
+            return comparison;
+        }
+        let Some((first, second)) = left
+            .steps
+            .get(position.step_index)
+            .zip(right.steps.get(position.step_index))
+        else {
+            return comparison;
+        };
+        equal &= &position.outcome == other
+            && first.action == second.action
+            && first.status == second.status;
+        match left.observation_model {
+            ObservationModel::Escrow => {
+                equal &= first.before == second.before && first.after == second.after
+            }
+            ObservationModel::Generic => {
+                if first.observation.is_none()
+                    || second.observation.is_none()
+                    || first.raw_before.is_none()
+                    || second.raw_before.is_none()
+                    || first.raw_after.is_none()
+                    || second.raw_after.is_none()
+                {
+                    return comparison;
+                }
+                equal &= first.observation == second.observation
+                    && first.raw_before == second.raw_before
+                    && first.raw_after == second.raw_after;
+            }
+        }
+    }
+    comparison.measured_evidence = if equal { Equal } else { Different };
+    comparison
 }
 
 /// Runs scenarios and campaigns.
@@ -238,7 +401,7 @@ impl Engine {
             trace: None,
             findings: vec![],
         };
-        match adapter.run(scenario) {
+        match adapter.run_with_provenance(scenario) {
             Err(e) => setup_error(e.to_string()),
             Ok(mut trace) => {
                 let evaluations = self
@@ -247,6 +410,17 @@ impl Engine {
                 let outcome = classify(&trace, &evaluations);
                 let findings = self.registry.findings(scenario, &trace, &evaluations);
                 trace.has_applicable_verdicts = Some(has_applicable_verdicts(&evaluations));
+                if let Some(environment) = &mut trace.environment {
+                    environment.profile = match &trace.required_property_evidence {
+                        Some(evidence) => Evidence::observed(VersionedId {
+                            id: evidence.profile_id.clone(),
+                            version: evidence.profile_version.clone(),
+                        }),
+                        None if self.property_requirements.is_none() => Evidence::Absent,
+                        None => Evidence::Unknown,
+                    };
+                }
+
                 RunRecord {
                     scenario: scenario.clone(),
                     scenario_id,
@@ -288,6 +462,17 @@ impl Engine {
             .iter()
             .any(|f| f.invariant_id == finding.invariant_id);
         Replay { reproduced, run }
+    }
+
+    /// Explicitly replay a finding and compare with its saved source run.
+    pub fn replay_finding_with_evidence(
+        &self,
+        finding: &Finding,
+        saved: &RunRecord,
+    ) -> (Replay, ReplayEvidenceComparison) {
+        let replay = self.replay_finding(finding);
+        let comparison = compare_replay_evidence(saved, &replay.run, &finding.invariant_id);
+        (replay, comparison)
     }
 
     /// Minimize a finding's scenario while the same invariant stays violated, validating every

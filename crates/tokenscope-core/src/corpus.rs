@@ -146,3 +146,19 @@ pub fn replay_case(engine: &Engine, case: &CorpusCase) -> CaseResult {
         actual,
     }
 }
+
+/// Compare an already saved and replayed corpus run for a property in the exact
+/// registered scenario. Corpus expectations alone cannot supply measurements.
+pub fn compare_case_evidence(
+    case: &CorpusCase,
+    saved: &tokenscope_model::RunRecord,
+    replayed: &tokenscope_model::RunRecord,
+    property_id: &str,
+) -> Result<crate::ReplayEvidenceComparison, tokenscope_model::ModelError> {
+    if saved.scenario != case.scenario || replayed.scenario != case.scenario {
+        return Err(tokenscope_model::ModelError::Malformed(
+            "run does not match the corpus scenario".into(),
+        ));
+    }
+    Ok(crate::compare_replay_evidence(saved, replayed, property_id))
+}

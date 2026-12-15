@@ -239,3 +239,89 @@ fn minimization_of_an_extension_finding_drops_unneeded_extensions_and_actions() 
             .any(|f| f.invariant_id == "INV-CUST-001")
     );
 }
+
+#[test]
+fn recurrence_does_not_supply_full_saved_replay_identity() {
+    use tokenscope_core::compare_replay_evidence;
+    use tokenscope_model::{Campaign, evidence_view::Evidence, trace::IdentityMatch};
+
+    let legacy =
+        Campaign::from_json(include_str!("../../../fixtures/saved-evidence/legacy.json")).unwrap();
+    let run = legacy
+        .runs
+        .iter()
+        .find(|run| !run.findings.is_empty())
+        .unwrap();
+    let cmp = compare_replay_evidence(run, run, &run.findings[0].invariant_id);
+    assert_eq!(cmp.recorded_recurrence, Evidence::observed(true));
+    assert_eq!(cmp.measured_evidence, IdentityMatch::Unavailable);
+    assert_eq!(cmp.identity["profile"], IdentityMatch::Unavailable);
+
+    use tokenscope_model::trace::{ExecutionEnvironment, PROVENANCE_VERSION, RuntimeEnvironment};
+    let mut source = Campaign::from_json(include_str!(
+        "../../../fixtures/saved-evidence/campaign-v1.json"
+    ))
+    .unwrap()
+    .runs
+    .remove(0);
+    let trace = source.trace.as_mut().unwrap();
+    trace
+        .provenance
+        .as_mut()
+        .unwrap()
+        .runtime_dependency_lock_sha256 = "a".repeat(64);
+    trace.environment = Some(ExecutionEnvironment {
+        schema_version: PROVENANCE_VERSION,
+        adapter_name: "synthetic".into(),
+        adapter_version: "1".into(),
+        framework_version: "1".into(),
+        producer_revision: Evidence::observed("synthetic-revision".into()),
+        runtime: Evidence::observed(RuntimeEnvironment {
+            name: "synthetic".into(),
+            version: "1".into(),
+            features: vec![],
+            max_step_compute_units: Evidence::observed(1000),
+        }),
+        host_os: "synthetic".into(),
+        host_arch: "synthetic".into(),
+        max_scenario_actions: 10,
+        profile: Evidence::Unknown,
+        no_adapter_config: true,
+    });
+    let digest = trace.observation_sha256();
+    trace
+        .required_property_evidence
+        .as_mut()
+        .unwrap()
+        .observation_sha256 = digest;
+    let property = "INV-ACCT-001";
+    assert_eq!(
+        compare_replay_evidence(&source, &source, property).measured_evidence,
+        IdentityMatch::Equal
+    );
+    let mut changed = source.clone();
+    let trace = changed.trace.as_mut().unwrap();
+    trace.steps[0].after.vault_amount += 1;
+    let digest = trace.observation_sha256();
+    trace
+        .required_property_evidence
+        .as_mut()
+        .unwrap()
+        .observation_sha256 = digest;
+    assert_eq!(
+        compare_replay_evidence(&source, &changed, property).measured_evidence,
+        IdentityMatch::Different
+    );
+    changed
+        .trace
+        .as_mut()
+        .unwrap()
+        .environment
+        .as_mut()
+        .unwrap()
+        .runtime = Evidence::Unavailable;
+    assert_eq!(
+        compare_replay_evidence(&source, &changed, property).measured_evidence,
+        IdentityMatch::Unavailable
+    );
+}
