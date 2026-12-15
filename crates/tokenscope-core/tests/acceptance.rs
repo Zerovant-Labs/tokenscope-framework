@@ -1455,3 +1455,96 @@ mod deterministic_evidence {
         );
     }
 }
+
+#[test]
+fn e13_instruction_and_validator_transfer_boundaries() {
+    use tokenscope_adapter::{
+        AccountSetupSpec, GenericSbfConfig, GenericSbfSession, SbfAccountMetaSpec, SbfCallSpec,
+        default_program_dir,
+    };
+
+    const PRINCIPAL: u64 = 1_000_000;
+    let account = |label: &str| AccountSetupSpec {
+        label: label.into(),
+        pubkey: None,
+        role: "user".into(),
+        kind: "system".into(),
+        mint: None,
+        owner_label: None,
+        associated: false,
+        initial_amount: None,
+        lamports: Some(10_000_000),
+        space: None,
+        data_hex: None,
+        pda_seeds: vec![],
+        pda_program_label: None,
+        u64_fields: vec![],
+        authority_offsets: vec![],
+    };
+    let mut session = GenericSbfSession::deploy(GenericSbfConfig {
+        target_id: "owned-system-transfer-control".into(),
+        program_id: None,
+        elf_path: default_program_dir().join("demo_escrow_corrected.so"),
+        extra_programs: vec![],
+        mints: vec![],
+        accounts: vec![account("sender"), account("recipient")],
+        setup_calls: vec![],
+    })
+    .unwrap();
+    let mut call = SbfCallSpec {
+        program_label: Some("system".into()),
+        // SystemInstruction::Transfer discriminant and little-endian lamports.
+        data_hex: "0200000040420f0000000000".into(),
+        accounts: vec![
+            SbfAccountMetaSpec {
+                label: "sender".into(),
+                pubkey: None,
+                is_signer: true,
+                is_writable: true,
+            },
+            SbfAccountMetaSpec {
+                label: "recipient".into(),
+                pubkey: None,
+                is_signer: false,
+                is_writable: true,
+            },
+        ],
+        caller_label: Some("sender".into()),
+        caller_role: Some("user".into()),
+        fn_name: Some("transfer".into()),
+    };
+    let accounts = session.resolved_accounts();
+    let executed = session.call(&call).unwrap();
+    assert_eq!(executed.status, "ok");
+    let balance = |snapshot: &tokenscope_model::RawSnapshot, label: &str| {
+        snapshot.by_address(&accounts[label]).unwrap().lamports
+    };
+    let sender_debit =
+        balance(&executed.raw_before, "sender") - balance(&executed.raw_after, "sender");
+    let recipient_credit =
+        balance(&executed.raw_after, "recipient") - balance(&executed.raw_before, "recipient");
+    assert_eq!((sender_debit, recipient_credit), (PRINCIPAL, PRINCIPAL));
+    call.accounts[0].is_signer = false;
+    let missing_signer = session.call(&call).unwrap();
+    assert_eq!(missing_signer.status, "reverted");
+    assert_eq!(missing_signer.raw_before, missing_signer.raw_after);
+
+    if let Some(receipt) = std::env::var_os("TOKENSCOPE_VALIDATOR_CONTROL") {
+        let evidence = std::fs::read_to_string(receipt).unwrap();
+        let fields: std::collections::BTreeMap<_, _> = evidence
+            .lines()
+            .map(|line| {
+                line.split_once('=')
+                    .expect("validator receipt key and value")
+            })
+            .collect();
+        assert!(fields["validator"].starts_with("solana-test-validator 3.1.11 "));
+        let amount = |key| fields[key].parse::<u64>().unwrap();
+        assert_eq!(amount("principal_lamports"), PRINCIPAL);
+        assert_eq!(amount("recipient_credit"), recipient_credit);
+        assert_eq!(amount("fee_lamports"), 5_000);
+        assert_eq!(amount("payer_debit"), sender_debit + amount("fee_lamports"));
+        assert_eq!(fields["invalid_signature"], "rejected");
+        assert_eq!(fields["unknown_blockhash"], "BlockhashNotFound");
+    }
+}
