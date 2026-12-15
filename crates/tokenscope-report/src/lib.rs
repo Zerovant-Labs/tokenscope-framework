@@ -157,6 +157,267 @@ fn import_report(input: &str) -> Result<ImportedEvidence, ModelError> {
     Ok(ImportedEvidence::new(view, input))
 }
 
+/// Declared audience of a portable evidence package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageAudience {
+    /// Access is restricted to callers authorized for source evidence.
+    Private,
+    /// All members are Q22 redacted reports.
+    Shareable,
+}
+
+/// Permission supplied by the caller after applying its local access policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageAccess {
+    /// Read shareable packages.
+    ShareableOnly,
+    /// Read private or shareable packages.
+    PrivateEvidence,
+}
+
+/// Portable source kind, independent of the archive schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageSourceKind {
+    /// Saved campaign.
+    Campaign,
+    /// Saved standalone trace.
+    Trace,
+    /// Saved report.
+    Report,
+    /// Q22 redacted report.
+    RedactedCampaignReport,
+    /// Saved batch output.
+    Batch,
+}
+
+impl PackageSourceKind {
+    fn view_kind(self) -> EvidenceKind {
+        match self {
+            Self::Campaign => EvidenceKind::Campaign,
+            Self::Trace => EvidenceKind::Trace,
+            Self::Report => EvidenceKind::Report,
+            Self::RedactedCampaignReport => EvidenceKind::RedactedReport,
+            Self::Batch => EvidenceKind::Batch,
+        }
+    }
+}
+
+/// Redaction state of an archived source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageRedaction {
+    /// Original source as supplied, including any unknown detail.
+    SourceAsSaved,
+    /// Deliberately withheld details under the Q22 contract.
+    Redacted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PackageKind {
+    PortableEvidence,
+}
+
+/// One source to package. Names are flat portable identifiers.
+pub struct PackageInput<'a> {
+    /// Unique package member name.
+    pub name: &'a str,
+    /// Saved artifact kind.
+    pub kind: PackageSourceKind,
+    /// Original saved JSON bytes as UTF-8.
+    pub source_json: &'a str,
+}
+
+/// Validated PROVENANCE-1 v1 archive of saved evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PortableEvidencePackage {
+    kind: PackageKind,
+    schema_version: u32,
+    audience: PackageAudience,
+    entries: Vec<PackageEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PackageEntry {
+    name: String,
+    kind: PackageSourceKind,
+    redaction: PackageRedaction,
+    byte_count: usize,
+    sha256: String,
+    source_json: String,
+}
+
+const PACKAGE_VERSION: u32 = 1;
+const MAX_PACKAGE_MEMBERS: usize = 64;
+
+fn package_error(message: &str) -> ModelError {
+    ModelError::Malformed(message.into())
+}
+
+fn package_redaction(kind: PackageSourceKind) -> PackageRedaction {
+    match kind {
+        PackageSourceKind::RedactedCampaignReport => PackageRedaction::Redacted,
+        _ => PackageRedaction::SourceAsSaved,
+    }
+}
+
+impl PortableEvidencePackage {
+    /// Collect validated, original saved sources into a portable archive.
+    pub fn new(audience: PackageAudience, inputs: &[PackageInput<'_>]) -> Result<Self, ModelError> {
+        if inputs.len() > MAX_PACKAGE_MEMBERS
+            || inputs
+                .iter()
+                .try_fold(0usize, |size, entry| {
+                    size.checked_add(entry.source_json.len())
+                })
+                .is_none_or(|size| size > tokenscope_model::evidence_view::MAX_VIEW_SOURCE_BYTES)
+        {
+            return Err(package_error("portable evidence exceeds package limits"));
+        }
+        let mut package = Self {
+            kind: PackageKind::PortableEvidence,
+            schema_version: PACKAGE_VERSION,
+            audience,
+            entries: inputs
+                .iter()
+                .map(|entry| PackageEntry {
+                    name: entry.name.into(),
+                    kind: entry.kind,
+                    redaction: package_redaction(entry.kind),
+                    byte_count: entry.source_json.len(),
+                    sha256: tokenscope_model::trace::evidence_sha256(entry.source_json.as_bytes()),
+                    source_json: entry.source_json.into(),
+                })
+                .collect(),
+        };
+        package.entries.sort_by(|a, b| a.name.cmp(&b.name));
+        package.validate()?;
+        Ok(package)
+    }
+
+    /// Serialize the archive. Record the SHA-256 of these exact bytes separately.
+    pub fn to_json(&self) -> Result<String, ModelError> {
+        let json = serde_json::to_string(self)
+            .map_err(|error| ModelError::Malformed(error.to_string()))?;
+        if json.len() > tokenscope_model::evidence_view::MAX_VIEW_SOURCE_BYTES {
+            return Err(package_error(
+                "portable evidence exceeds the encoded size limit",
+            ));
+        }
+        Ok(json)
+    }
+
+    /// Verify a trusted archive digest and explicit access before exposing sources.
+    pub fn from_json(
+        input: &str,
+        trusted_sha256: &str,
+        access: PackageAccess,
+    ) -> Result<Self, ModelError> {
+        if input.len() > tokenscope_model::evidence_view::MAX_VIEW_SOURCE_BYTES
+            || tokenscope_model::trace::evidence_sha256(input.as_bytes()) != trusted_sha256
+        {
+            return Err(package_error(
+                "portable evidence exceeds limits or does not match the trusted digest",
+            ));
+        }
+        #[derive(Deserialize)]
+        struct Header {
+            kind: PackageKind,
+            schema_version: u32,
+            audience: PackageAudience,
+        }
+        let invalid = |error: serde_json::Error| ModelError::Malformed(error.to_string());
+        let header: Header = serde_json::from_str(input).map_err(invalid)?;
+        match header.kind {
+            PackageKind::PortableEvidence => {
+                require_schema(header.schema_version, PACKAGE_VERSION)?
+            }
+        }
+        if header.audience == PackageAudience::Private && access != PackageAccess::PrivateEvidence {
+            return Err(package_error("private evidence access required"));
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WirePackage {
+            kind: PackageKind,
+            schema_version: u32,
+            audience: PackageAudience,
+            entries: Vec<PackageEntry>,
+        }
+        let wire: WirePackage = serde_json::from_str(input).map_err(invalid)?;
+        let package = Self {
+            kind: wire.kind,
+            schema_version: wire.schema_version,
+            audience: wire.audience,
+            entries: wire.entries,
+        };
+        package.validate()?;
+        Ok(package)
+    }
+
+    fn validate(&self) -> Result<(), ModelError> {
+        let mut names = std::collections::BTreeSet::new();
+        if self.entries.is_empty() || self.entries.len() > MAX_PACKAGE_MEMBERS {
+            return Err(package_error(
+                "portable evidence must contain one to 64 members",
+            ));
+        }
+        for entry in &self.entries {
+            let name = entry.name.as_bytes();
+            if name.len() > 96 || !name.first().is_some_and(u8::is_ascii_alphanumeric)
+                || !name.iter().all(|byte| matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.'))
+                || !names.insert(entry.name.to_ascii_lowercase()) {
+                return Err(package_error("invalid or duplicate portable evidence member name"));
+            }
+            if entry.redaction != package_redaction(entry.kind)
+                || (self.audience == PackageAudience::Shareable
+                    && entry.redaction != PackageRedaction::Redacted)
+            {
+                return Err(package_error(
+                    "portable evidence redaction conflicts with source kind or audience",
+                ));
+            }
+            if entry.byte_count != entry.source_json.len()
+                || entry.sha256
+                    != tokenscope_model::trace::evidence_sha256(entry.source_json.as_bytes())
+            {
+                return Err(package_error(
+                    "portable evidence member does not match its manifest",
+                ));
+            }
+        }
+        for entry in &self.entries {
+            import_evidence(entry.kind.view_kind(), &entry.source_json)?;
+        }
+        Ok(())
+    }
+
+    /// Declared package audience.
+    pub fn audience(&self) -> PackageAudience {
+        self.audience
+    }
+
+    /// Names and source kinds after validation.
+    pub fn members(&self) -> impl Iterator<Item = (&str, PackageSourceKind)> {
+        self.entries
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.kind))
+    }
+
+    /// Import a validated member without starting a job or extracting a file.
+    pub fn read_member(&self, name: &str) -> Result<ImportedEvidence, ModelError> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|entry| entry.name == name)
+            .ok_or_else(|| package_error("portable evidence member is absent"))?;
+        import_evidence(entry.kind.view_kind(), &entry.source_json)
+    }
+}
+
 const REDACTED_REPORT_VERSION: u32 = 1;
 
 /// Availability of evidence in a shareable report.

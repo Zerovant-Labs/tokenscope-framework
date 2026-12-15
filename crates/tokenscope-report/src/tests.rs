@@ -779,3 +779,82 @@ fn strict_junit_requires_affirmative_scoped_evidence() {
     assert!(render_junit(&campaign).contains(r#"tests="4" failures="0""#));
     assert_eq!(campaign.totals().passed, 4);
 }
+
+#[test]
+fn portable_evidence_checks_access_digests_and_members_before_import() {
+    use tokenscope_model::trace::evidence_sha256;
+
+    let original = include_str!("../../../fixtures/saved-evidence/exact-amounts.json");
+    let inputs = [PackageInput {
+        name: "exact.json",
+        kind: PackageSourceKind::Campaign,
+        source_json: original,
+    }];
+    let package = PortableEvidencePackage::new(PackageAudience::Private, &inputs).unwrap();
+    let json = package.to_json().unwrap();
+    let digest = evidence_sha256(json.as_bytes());
+    assert!(
+        PortableEvidencePackage::from_json(&json, &digest, PackageAccess::ShareableOnly).is_err()
+    );
+    assert!(
+        PortableEvidencePackage::from_json(&json, &"0".repeat(64), PackageAccess::PrivateEvidence)
+            .is_err()
+    );
+    let read =
+        PortableEvidencePackage::from_json(&json, &digest, PackageAccess::PrivateEvidence).unwrap();
+    assert_eq!(
+        read.read_member("exact.json").unwrap().source_json(),
+        original
+    );
+    assert!(read.read_member("missing.json").is_err());
+    assert!(PortableEvidencePackage::new(PackageAudience::Shareable, &inputs).is_err());
+    assert!(
+        PortableEvidencePackage::new(
+            PackageAudience::Private,
+            &[PackageInput {
+                name: "../exact.json",
+                kind: PackageSourceKind::Campaign,
+                source_json: original
+            },]
+        )
+        .is_err()
+    );
+
+    let mut archive: serde_json::Value = serde_json::from_str(&json).unwrap();
+    archive["entries"][0]["sha256"] = "0".repeat(64).into();
+    let altered = archive.to_string();
+    assert!(
+        PortableEvidencePackage::from_json(
+            &altered,
+            &evidence_sha256(altered.as_bytes()),
+            PackageAccess::PrivateEvidence
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn shareable_portable_evidence_retains_q22_redaction() {
+    use tokenscope_model::trace::evidence_sha256;
+
+    let original = include_str!("../../../fixtures/saved-evidence/missing.json");
+    let archive = PortableEvidencePackage::new(
+        PackageAudience::Shareable,
+        &[PackageInput {
+            name: "redacted.json",
+            kind: PackageSourceKind::RedactedCampaignReport,
+            source_json: original,
+        }],
+    )
+    .unwrap()
+    .to_json()
+    .unwrap();
+    let digest = evidence_sha256(archive.as_bytes());
+    let package =
+        PortableEvidencePackage::from_json(&archive, &digest, PackageAccess::ShareableOnly)
+            .unwrap();
+    assert_eq!(package.audience(), PackageAudience::Shareable);
+    let view = package.read_member("redacted.json").unwrap();
+    assert_eq!(view.source_json(), original);
+    assert_eq!(view.view.runs.value().unwrap()[0].trace, Evidence::Redacted);
+}
