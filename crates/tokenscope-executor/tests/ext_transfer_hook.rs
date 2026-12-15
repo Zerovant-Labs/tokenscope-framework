@@ -322,3 +322,170 @@ fn updated_list_resolves_literal_seed_pda_in_the_runtime() {
     let new_fixture = HookFixture { counter, ..t.hook };
     assert_eq!(t.e.h.hook_counter(&new_fixture).unwrap().last_amount, 15);
 }
+
+// ---- X06 declared account-resolution layouts ------------------------------------------------
+//
+// Supported by the fixture and evidenced in the runtime: (1) one writable static counter and
+// (2) one writable counter that is a hook-program PDA from a single literal seed. Every other
+// layout is classified unsupported and is not resolved. The hook is the checked-in demo hook.
+
+use tokenscope_executor::HookAccountLayout;
+
+const UPDATE_DISCRIMINATOR: [u8; 8] = [157, 105, 42, 146, 102, 85, 241, 174];
+
+/// Switch the validation list to a literal-seed PDA counter and return the counter address.
+fn use_literal_seed_layout(t: &Hooked, seed: &[u8]) -> solana_pubkey::Pubkey {
+    let (counter, _) = solana_pubkey::Pubkey::find_program_address(&[seed], &t.hook.program_id);
+    t.e.h
+        .create_owned_account_at(&counter, 17, &t.hook.program_id)
+        .unwrap();
+    let mut data = UPDATE_DISCRIMINATOR.to_vec();
+    data.extend_from_slice(&[1, 0, 0, 0, 1]);
+    let mut config = [0u8; 32];
+    config[0] = 1;
+    config[1] = seed.len() as u8;
+    config[2..2 + seed.len()].copy_from_slice(seed);
+    data.extend_from_slice(&config);
+    data.extend_from_slice(&[0, 1]);
+    t.e.h
+        .execute(&Instruction {
+            program_id: t.hook.program_id,
+            accounts: vec![
+                AccountMeta::new(t.hook.validation, false),
+                AccountMeta::new_readonly(t.e.mint, false),
+                AccountMeta::new_readonly(t.e.h.payer(), true),
+            ],
+            data,
+        })
+        .unwrap();
+    counter
+}
+
+/// Exercise one supported layout: transfers invoke the hook and accumulate, and a hook
+/// rejection rolls back balances and the counter, after which the next transfer works.
+fn exercise_layout(t: &Hooked, counter_fixture: &HookFixture) {
+    let counter = |t: &Hooked| t.e.h.hook_counter(counter_fixture).unwrap();
+    assert_eq!(t.transfer(10, &[0, 1, 2]).error, None);
+    assert_eq!(t.transfer(25, &[0, 1, 2]).error, None);
+    assert_eq!((counter(t).invocations, counter(t).last_amount), (2, 25));
+    let balances = (t.e.amount(&t.e.a), t.e.amount(&t.e.b));
+
+    t.e.h.set_hook_reject(counter_fixture, true).unwrap();
+    let before = (balances, counter(t).invocations);
+    let rep = t.transfer(7, &[0, 1, 2]);
+    assert_eq!(code(&rep), Some(HOOK_REJECTED), "{rep:?}");
+    assert_eq!(
+        (
+            (t.e.amount(&t.e.a), t.e.amount(&t.e.b)),
+            counter(t).invocations
+        ),
+        before,
+        "rollback leaves balances and counter unchanged"
+    );
+    t.e.h.set_hook_reject(counter_fixture, false).unwrap();
+    assert_eq!(t.transfer(7, &[0, 1, 2]).error, None);
+    assert_eq!(counter(t).invocations, 3);
+    assert_eq!(t.e.amount(&t.e.b), 42);
+}
+
+#[test]
+fn x06_static_counter_layout_resolves_accumulates_and_rolls_back() {
+    let t = hooked(vec![]);
+    assert_eq!(
+        t.e.h.hook_account_layout(&t.hook).unwrap(),
+        HookAccountLayout::StaticAddress {
+            address: t.hook.counter
+        }
+    );
+    exercise_layout(&t, &t.hook);
+}
+
+#[test]
+fn x06_literal_seed_pda_layout_resolves_accumulates_and_rolls_back() {
+    let t = hooked(vec![]);
+    let counter = use_literal_seed_layout(&t, b"pda-counter");
+    assert_eq!(
+        t.e.h.hook_account_layout(&t.hook).unwrap(),
+        HookAccountLayout::LiteralSeedPda { seed_len: 11 }
+    );
+    let fixture = HookFixture { counter, ..t.hook };
+    exercise_layout(&t, &fixture);
+    // The original static counter was never invoked after the switch.
+    assert_eq!(t.e.h.hook_counter(&t.hook).unwrap().invocations, 0);
+}
+
+#[test]
+fn x06_other_layouts_are_unsupported_and_a_transfer_against_them_changes_nothing() {
+    let t = hooked(vec![]);
+    let original = t.e.h.raw_account(&t.hook.validation).unwrap().data;
+    let entry = |disc: u8, config: [u8; 32], flags: [u8; 2]| {
+        let mut data = original.clone();
+        data[16] = disc;
+        data[17..49].copy_from_slice(&config);
+        data[49..].copy_from_slice(&flags);
+        data
+    };
+    let seed_config = |tag: u8| {
+        let mut config = [0u8; 32];
+        config[0] = tag;
+        config[1] = 4;
+        config
+    };
+    let variants = [
+        ("instruction-data seed", entry(1, seed_config(2), [0, 1])),
+        ("account-key seed", entry(1, seed_config(3), [0, 1])),
+        ("account-data seed", entry(1, seed_config(4), [0, 1])),
+        ("external-program PDA", entry(128, seed_config(1), [0, 1])),
+        ("unknown discriminator", entry(7, [0; 32], [0, 1])),
+        ("read-only counter", entry(0, [9; 32], [0, 0])),
+        ("signer counter", entry(0, [9; 32], [1, 1])),
+    ];
+    let state = || t.state();
+    let before = state();
+    for (name, data) in variants {
+        t.e.h
+            .set_account(&t.hook.validation, &t.hook.program_id, &data, None, false);
+        let layout = t.e.h.hook_account_layout(&t.hook).unwrap();
+        assert!(
+            matches!(layout, HookAccountLayout::Unsupported { .. }),
+            "{name}: {layout:?}"
+        );
+        assert!(
+            t.e.h.resolve_hook_extra_accounts(&t.hook).is_err(),
+            "{name}: the fixture must not resolve it"
+        );
+        // Carrying the fixture's original accounts does not satisfy the list.
+        let mut ix =
+            t.e.h
+                .transfer_checked_ix(&t.e.a, &t.e.mint, &t.e.b, &t.e.alice, 5, 6)
+                .unwrap();
+        ix.accounts.extend(t.e.h.hook_extra_accounts(&t.hook));
+        let rep = t.e.h.execute_logged(&ix);
+        assert!(rep.error.is_some(), "{name}: {rep:?}");
+        assert_eq!(state(), before, "{name}: rejected transfer changed state");
+    }
+
+    // A malformed list (wrong length) is an error, not an unsupported layout.
+    t.e.h.set_account(
+        &t.hook.validation,
+        &t.hook.program_id,
+        &original[..20],
+        None,
+        false,
+    );
+    assert!(t.e.h.hook_account_layout(&t.hook).is_err());
+
+    // Control: restoring the supported list makes the same transfer succeed.
+    t.e.h.set_account(
+        &t.hook.validation,
+        &t.hook.program_id,
+        &original,
+        None,
+        false,
+    );
+    assert!(matches!(
+        t.e.h.hook_account_layout(&t.hook).unwrap(),
+        HookAccountLayout::StaticAddress { .. }
+    ));
+    assert_eq!(t.transfer(5, &[0, 1, 2]).error, None);
+}
