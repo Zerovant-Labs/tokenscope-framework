@@ -50,3 +50,19 @@ The platform-tools standard library embeds a host-specific source path in
 this ELF. The IDL digest is shared by both hosts.
 The [TokenScope product toolchain guide](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/toolchain.md)
 covers installation and distribution checks.
+
+## S14 defensive verification
+
+Framework verifies bounded saved-evidence import, kind and schema rejection,
+legacy round trips, trace and profile parsing, archive access, and checksum
+validation. The isolated read-only regression starts a child with an empty
+environment and a private temporary working directory. It reads the
+synthetic redacted control and rejects an oversized local document. Import
+and rendering retain the saved bytes and run without SBF fixtures.
+
+The stable fuzz-target tests exercise the checked-in seeds and deterministic
+mutations, including the existing engine-backed cases with checksum-verified
+local fixtures. They supplement the hosted fuzz smoke test. Per-adapter
+timing, CPU and memory collection boundaries are defined in the resource
+contract. Service sandboxing, request authorization and external enforcement
+belong to Master. [Resource measurements](benchmarks.md#observation-1-v1-resource-measurements) · [Fuzz controls](../fuzz/README.md)

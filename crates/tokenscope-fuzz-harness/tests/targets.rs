@@ -121,3 +121,80 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn parser_control_runs_without_execution_environment() {
+    use std::process::Command;
+    use tokenscope_model::{evidence_view::EvidenceKind, trace::evidence_sha256};
+    use tokenscope_report::{
+        PackageAccess, PackageAudience, PackageInput, PackageSourceKind, PortableEvidencePackage,
+        import_evidence,
+    };
+
+    const CHILD: &str = "TOKENSCOPE_S14_READ_ONLY_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let artifact = include_str!("../../../fixtures/saved-evidence/missing.json");
+        let package = PortableEvidencePackage::new(
+            PackageAudience::Shareable,
+            &[PackageInput {
+                name: "redacted.json",
+                kind: PackageSourceKind::RedactedCampaignReport,
+                source_json: artifact,
+            }],
+        )
+        .unwrap()
+        .to_json()
+        .unwrap();
+        let digest = evidence_sha256(package.as_bytes());
+        let opened =
+            PortableEvidencePackage::from_json(&package, &digest, PackageAccess::ShareableOnly)
+                .unwrap();
+        assert_eq!(
+            opened.read_member("redacted.json").unwrap().source_json(),
+            artifact
+        );
+        assert!(
+            PortableEvidencePackage::from_json(
+                &package.replace("redacted.json", "corrupted.json"),
+                &digest,
+                PackageAccess::ShareableOnly,
+            )
+            .is_err()
+        );
+        assert!(import_evidence(EvidenceKind::Campaign, artifact).is_err());
+
+        let path = std::path::Path::new("owned-control.json");
+        let file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        file.set_len(tokenscope_core::MAX_DOCUMENT_BYTES + 1)
+            .unwrap();
+        assert_eq!(
+            tokenscope_core::read_document(path).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        drop(file);
+        std::fs::remove_file(path).unwrap();
+        return;
+    }
+
+    let dir = std::env::temp_dir().join(format!("tokenscope-s14-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("parser_control_runs_without_execution_environment")
+        .current_dir(&dir)
+        .env_clear()
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    fs::remove_dir(dir).unwrap();
+}
