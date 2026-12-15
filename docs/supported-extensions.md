@@ -59,7 +59,7 @@ inconclusive or failed. [Profile specification](specifications/compatibility-pro
 | 1 | TransferFeeConfig | Mint | Supported | Fee arithmetic, authority, epoch delay, harvest, withdrawal | [transfer_fee.rs](../crates/tokenscope-executor/tests/transfer_fee.rs) |
 | 2 | TransferFeeAmount | Account | Supported | Withheld amount as derived account state | [transfer_fee.rs](../crates/tokenscope-executor/tests/transfer_fee.rs) |
 | 3 | MintCloseAuthority | Mint | Supported | An empty mint closes and a mint with supply does not. Authority rotation is untested | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
-| 4 | ConfidentialTransferMint | Mint | Unsupported | No builder, no test | [Not supported](#not-supported-no-claim-is-made) |
+| 4 | ConfidentialTransferMint | Mint | Unsupported | No builder and no behavior test. The pinned ELF accepts the initializer alone, which is the only observation | [Not supported](#not-supported-no-claim-is-made) |
 | 5 | ConfidentialTransferAccount | Account | Unsupported | No builder, no test | Same |
 | 6 | DefaultAccountState | Mint | Supported | Frozen and initialized defaults, update, thaw | [ext_default_state.rs](../crates/tokenscope-executor/tests/ext_default_state.rs) |
 | 7 | ImmutableOwner | Account | Supported | Observed only as the account extension that `NonTransferable` mints force | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
@@ -83,7 +83,7 @@ inconclusive or failed. [Profile specification](specifications/compatibility-pro
 | 25 | ScaledUiAmount | Mint | Supported | Creation and the prohibited combination only. UI-amount behavior is untested | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
 | 26 | Pausable | Mint | Supported | Transfer, mint and burn policy. Authority changes are untested | [ext_pausable.rs](../crates/tokenscope-executor/tests/ext_pausable.rs) |
 | 27 | PausableAccount | Account | Supported | Derived from the mint by the harness | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
-| 28 | PermissionedBurn | Mint | Untested | Defined by interface 3.1.2. No builder and no observation on the pinned ELF | Interface source only |
+| 28 | PermissionedBurn | Mint | Unsupported | Defined by interface 3.1.2, but the pinned ELF rejects its initializer with `InvalidInstruction` (12). The ELF predates the interface | [probe](../crates/tokenscope-executor/tests/ext_compat.rs) |
 
 IDs follow `ExtensionType` order in the pinned interface. `Uninitialized`, `AccountPaddingTest`
 and `MintPaddingTest` are padding and test values, not issuer extensions, and are outside this inventory.
@@ -94,12 +94,41 @@ and `MintPaddingTest` are padding and test values, not issuer extensions, and ar
 |---|---|
 | `ScaledUiAmount` with `InterestBearingConfig` | Observed: the pinned runtime rejects `InitializeMint2` with `InvalidExtensionCombination` (51), and the interface rule agrees. [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
 | `ConfidentialTransferFeeConfig` without both `TransferFeeConfig` and `ConfidentialTransferMint` | Interface rule only. Runtime rejection is untested |
-| `TransferFeeConfig` with `ConfidentialTransferMint` and no `ConfidentialTransferFeeConfig` | Interface rule only. Runtime rejection is untested |
+| `TransferFeeConfig` with `ConfidentialTransferMint` and no `ConfidentialTransferFeeConfig` | Observed: the pinned runtime rejects `InitializeMint2` with `InvalidExtensionCombination` (51), and the interface rule agrees. [probe](../crates/tokenscope-executor/tests/ext_compat.rs) |
 | `ConfidentialMintBurn` without `ConfidentialTransferMint` | Interface rule only. Runtime rejection is untested |
-| `NonTransferable` with `ConfidentialTransferMint` and no `ConfidentialMintBurn` | Interface rule only. Runtime rejection is untested |
+
+Inconclusive: `NonTransferable` with `ConfidentialTransferMint` and no `ConfidentialMintBurn`. Interface 3.1.2
+forbids it, yet the pinned ELF accepts the mint. The sources disagree, so the pair is neither prohibited nor
+supported. Treat the interface as newer than the ELF and use the ELF's behavior only for this pinned identity.
 
 The docs example that `NonTransferable` with `TransferFeeConfig` is invalid does not match the interface rule or the
 pinned runtime. The runtime accepts the mint. Do not list that pair as prohibited.
+
+## Composition matrix (X26)
+
+Date: 2026-12-15. Pinned identity: the ELF and interface in the [inventory](#extension-inventory-x25).
+Control: `ScaledUiAmount` with `InterestBearingConfig`, the one pair expected to fail. The control
+also failed in the existing [single-case test](../crates/tokenscope-executor/tests/ext_compat.rs).
+Run `cargo test -p tokenscope-executor --test ext_compat x26`.
+
+| Combination set | Disposition | Evidence |
+|---|---|---|
+| All 66 pairs of the 12 builder-backed mint extensions (TransferFeeConfig, TransferHook, DefaultAccountState, Pausable, PermanentDelegate, NonTransferable, MintCloseAuthority, InterestBearingConfig, ScaledUiAmount, MetadataPointer, GroupPointer, GroupMemberPointer) | 65 accepted, each reporting exactly its two extensions. 1 rejected: `InterestBearingConfig` + `ScaledUiAmount` (`InvalidExtensionCombination`, 51). The runtime result equals the interface rule for every pair | `x26_pairwise_matrix_matches_the_interface_rule_on_the_pinned_runtime` |
+| `TransferFeeConfig` + `ConfidentialTransferMint` | Rejected at `InitializeMint2` (51). Prohibited | `x26_probes_without_builders_on_the_pinned_runtime` |
+| `NonTransferable` + `ConfidentialTransferMint` | Accepted by the ELF, forbidden by the interface. Inconclusive | Same |
+| `ConfidentialTransferMint` alone | Initializer accepted. No behavior observed | Same |
+| `PermissionedBurn` alone | Initializer rejected, `InvalidInstruction` (12) | Same |
+| Named combinations in [Extension compatibility](#extension-compatibility-and-configuration-failures) and the 5-extension, fee+hook+default-state+pausable+permanent-delegate mint | Accepted, extension set reported exactly | `valid_combinations_initialize_and_report_exactly_their_extensions` |
+
+Accepted means the mint initialized with the requested set. Acceptance does not show that transfers, fees, hooks or
+authorities behave correctly together. Behavior across a pair is supported only where a section above or the
+[composition tests](../crates/tokenscope-executor/tests/ext_compat.rs) say so (for example fee with pausable and
+hook, memo with CPI, and delegate CPI under CPI Guard).
+
+Untested: every combination of three or more extensions other than the named sets above, all combinations that
+include an account-only extension on its own, mint extensions with different authorities or non-default parameters,
+and all confidential extension combinations other than the two probes. The `round3` composition test needs the
+forwarder fixture. It requires `scripts/build-programs.sh` and was not run for this recording.
 
 ### Not yet classified
 
