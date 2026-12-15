@@ -12,6 +12,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokenscope_model::compatibility_profile::{CompatibilityProfile, ObservedProfileContext};
 use tokenscope_model::evidence_view::{
     Evidence, EvidenceKind, EvidenceView, ExecutionView, FindingView, ImportedEvidence,
     PropertyNamespace, PropertyPositionView, PropertyStatus, Quantity, RunFacts, RunView,
@@ -720,6 +721,26 @@ fn render_json_from(report: &CampaignReport<'_>) -> String {
 /// Render the canonical display JSON from a validated saved artifact.
 pub fn render_view_json(view: &EvidenceView) -> String {
     serde_json::to_string_pretty(view).expect("view serialization is infallible") + "\n"
+}
+
+/// Render the full-detail PROPERTY-1 catalog separately from existing reports.
+/// Contains source diagnostics and should be handled as private evidence.
+pub fn render_property_catalog_json(campaign: &Campaign) -> Result<String, ModelError> {
+    let catalog = campaign.property_evidence_catalog()?;
+    Ok(serde_json::to_string_pretty(&catalog).expect("catalog serialization is infallible") + "\n")
+}
+
+/// Render a PROFILE-1 result and its full-detail PROPERTY-1 catalog.
+pub fn render_profile_assessment_json(
+    campaign: &Campaign,
+    profile: &CompatibilityProfile,
+    observed: &ObservedProfileContext,
+    assessed_at: u64,
+) -> Result<String, ModelError> {
+    let assessment = campaign.assess_compatibility_profile(profile, observed, assessed_at)?;
+    Ok(serde_json::to_string_pretty(&assessment)
+        .expect("profile assessment serialization is infallible")
+        + "\n")
 }
 
 /// Render saved run and step states without requiring a replay or the original source.

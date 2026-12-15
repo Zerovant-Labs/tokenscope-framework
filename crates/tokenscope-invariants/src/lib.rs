@@ -9,6 +9,7 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
+use tokenscope_model::compatibility_profile::{CompatibilityProfile, ProfileScope};
 use tokenscope_model::{
     Action, ExecutionTrace, Finding, ModelError, ObservationModel, OutcomeClass, Reproduction,
     SCHEMA_VERSION, Scenario, Severity, StateDelta, StepObservation, StepRecord, StepStatus,
@@ -1143,6 +1144,7 @@ pub struct PropertyRequirements {
     profile_version: String,
     target: String,
     model: ObservationModel,
+    scenario_ids: Option<BTreeSet<String>>,
     properties: Vec<RequiredProperty>,
 }
 
@@ -1196,8 +1198,47 @@ impl PropertyRequirements {
             profile_version,
             target,
             model,
+            scenario_ids: None,
             properties,
         })
+    }
+
+    /// Record a PROFILE-1 campaign declaration only for its named scenarios.
+    /// Assessment of binary, runtime and issuer-policy identity is separate.
+    pub fn from_profile(profile: &CompatibilityProfile) -> Result<Self, ModelError> {
+        profile.validate()?;
+        let ProfileScope::Campaign {
+            observation_model,
+            scenario_ids,
+        } = &profile.scope
+        else {
+            return Err(ModelError::Malformed(
+                "campaign registry requires a campaign profile scope".into(),
+            ));
+        };
+        let properties = profile
+            .required_properties
+            .iter()
+            .map(|requirement| RequiredProperty {
+                property_id: requirement.property.property_id.clone(),
+                definition_version: requirement.property.definition_version.clone(),
+                step_positions: requirement
+                    .positions
+                    .iter()
+                    .map(|&position| position as usize)
+                    .collect(),
+                allow_inapplicable: requirement.allow_inapplicable,
+            })
+            .collect();
+        let mut requirements = Self::new(
+            &profile.profile.id,
+            &profile.profile.version,
+            &profile.target.target_id,
+            *observation_model,
+            properties,
+        )?;
+        requirements.scenario_ids = Some(scenario_ids.iter().cloned().collect());
+        Ok(requirements)
     }
 }
 
@@ -1361,9 +1402,13 @@ impl InvariantRegistry {
     ) -> Vec<Evaluation> {
         trace.required_property_evidence = None;
         let evaluations = self.evaluate(trace);
-        let Some(requirements) =
-            requirements.filter(|r| r.target == trace.target && r.model == trace.observation_model)
-        else {
+        let Some(requirements) = requirements.filter(|r| {
+            r.target == trace.target
+                && r.model == trace.observation_model
+                && r.scenario_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&trace.scenario_id))
+        }) else {
             return evaluations;
         };
         let mut evidence = trace.new_required_property_evidence(

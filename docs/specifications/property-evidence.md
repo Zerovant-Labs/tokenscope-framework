@@ -38,6 +38,36 @@ Select the reader by artifact kind and supported schema version. Preserve campai
 
 For completeness, start with an explicit versioned set of required properties and scopes. Match each required evaluation position to its own property identity, scope and recorded evidence. Report missing records, unknown versions and unresolved evaluations individually. A required inapplicable position can be accounted for as excluded only if its requirement policy allows that exclusion and the reason is evidenced. It contributes no applicable verdict. A violated requirement can have complete evidence and still fails its expectation. Claim satisfaction only when all required applicable positions have supported held verdicts and every exclusion is justified. State separately when there were zero applicable positions. Without a declared required set, completeness is unknown. A run pass, aggregate flag, finding count or collection of optional observations cannot supply the denominator.
 
+## Campaign property catalog
+
+Q23 derives a standalone `campaign_property_catalog` with `schema_version: 1` from a saved campaign. The catalog retains the original target, campaign and scenario IDs, ordered run position and finding references. Its `source_campaign_sha256` hashes the canonical typed campaign JSON without a trailing newline. Each scoped run references the versioned declaration and the observation digest from Q04. The catalog reader checks its own kind and version. Existing campaign and report artifacts keep their ARTIFACT-1 schemas.
+
+| Count per property and run | Meaning |
+| --- | --- |
+| `required` | Distinct positions declared for the exact property identity. |
+| `observed` | Required positions with a saved source step, independently of the verdict. |
+| `held`, `violated` | Required positions with affirmative applicable verdicts. |
+| `inapplicable` | Required positions with a recorded inapplicable verdict. |
+| `excluded` | Inapplicable positions with an evidenced reason and permission to exclude them. |
+| `missing` | Required positions lacking a step or an evaluation. The catalog records which is missing. |
+| `unknown` | Required positions whose saved evidence does not resolve a verdict, such as a legacy definition version. |
+
+The five outcome buckets `held`, `violated`, `inapplicable`, `missing` and `unknown` account for the required positions. A captured step with a missing evaluation contributes to both `observed` and `missing`. Exclusions are a subset of inapplicability. A complete property has `held + violated + excluded = required` for a nonempty declaration. These counts keep complete evidence, satisfaction and zero applicable verdicts distinct. A safety score is outside the contract.
+
+A trace without a declaration carries unknown required-property history. A setup error can have an absent trace. A missing trace on an executed run and a stale observation digest have separate diagnostics. Malformed or ambiguous ledgers are unavailable. Finding-only artifacts retain their saved finding IDs, classification and unversioned invariant IDs. They supply no step numerator or denominator. Preserve Q22 redaction as reported. A redacted source can retain scoped outcome metadata while withholding the declaration and reasons needed to determine completeness.
+
+Use `Campaign::property_evidence_catalog` or `tokenscope_report::render_property_catalog_json` for full-detail saved campaign evidence. The catalog can contain private provenance and evaluator diagnostics. `render_profile_assessment_json` attaches a PROFILE-1 disposition to the same catalog after checking scope, provenance and completeness. VIEW-1 continues to present the original saved artifacts without replaying them. [PROFILE-1 matching and migration](compatibility-profile.md) · [Redaction contract](evidence-redaction.md) · [VIEW-1 sample pack](../../fixtures/saved-evidence/manifest.json)
+
+## Master documentation handoff
+
+Master owns the product `FORMAT.md`. D05 hands off the following changes to the Master documentation owner for the next applicable composition review.
+
+- In **Execution trace**, describe the optional Q04 `required_property_evidence` record, its versioned declaration, zero-based trace positions and observation digest. An absent declaration leaves required history unknown. Retain the existing meaning of `has_applicable_verdicts`.
+- In **Campaign** and **Report**, distinguish required, observed, held, violated, inapplicable, excluded, missing and unknown. Clarify that saved summaries and legacy findings retain their original meanings and that required completeness is scoped independently of a run classification.
+- Reference the separate `campaign_property_catalog` v1 output and the PROFILE-1 assessment when documenting their product entry points. Keep format kind/version, original source references, full-detail diagnostic handling and VIEW-1 redaction states visible. Retain the original ARTIFACT-1 schema-v1 readers for historical artifacts.
+
+The Framework repository lead records review of this handoff. Master records adoption and rollback using HANDOFF-1 and M04 when the composed input changes. [Product FORMAT.md](https://github.com/Zerovant-Labs/tokenscope/blob/main/FORMAT.md)
+
 ## Local controls and limits
 
 These checked-in schema-v1 corpus inputs pair the same scenario parameters with different targets. The expectation is safe to inspect directly. Neither file contains a trace or per-step evaluation. A consumer reading only these bytes can report the expected outcome and must leave the observed verdict unknown.
