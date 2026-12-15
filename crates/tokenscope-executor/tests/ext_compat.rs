@@ -852,3 +852,110 @@ fn x16_accounts_of_a_non_transferable_mint_carry_immutable_owner_and_reject_owne
     assert_eq!(code(&rep), Some(IMMUTABLE_OWNER), "{rep:?}");
     assert_eq!(e.h.token_account(&e.a).unwrap().owner, e.alice);
 }
+
+// ---- X17 MintCloseAuthority --------------------------------------------------------------------
+
+use solana_instruction::Instruction;
+
+const MINT_HAS_SUPPLY: u32 = TokenError::MintHasSupply as u32;
+
+fn close_mint_ix(mint: &Pubkey, dest: &Pubkey, authority: &Pubkey) -> Instruction {
+    ti::close_account(&tok(), mint, dest, authority, &[]).unwrap()
+}
+
+#[test]
+fn x17_close_authority_lifecycle_denials_balance_precondition_and_successful_closure() {
+    let h = Harness::new();
+    let (dest, alice, mallory) = (
+        derive_address("dest"),
+        derive_address("alice"),
+        derive_address("mallory"),
+    );
+    let mint = h
+        .create_mint_ext("m", &MintPlan::new(6, vec![MintExt::MintCloseAuthority]))
+        .unwrap();
+    assert_eq!(
+        h.mint_close_authority(&mint).unwrap(),
+        Some(Some(h.payer()))
+    );
+    let account = h.create_token_account("a", &mint, &alice).unwrap();
+    h.mint_to(&mint, &account, 5).unwrap();
+
+    // Balance precondition: supply above zero denies closure even for the right authority.
+    let mint_before = h.raw_account(&mint).unwrap();
+    let rep = h.execute_logged(&close_mint_ix(&mint, &dest, &h.payer()));
+    assert_eq!(code(&rep), Some(MINT_HAS_SUPPLY), "{rep:?}");
+    assert_eq!(h.raw_account(&mint).unwrap(), mint_before);
+    assert_eq!(h.lamports_of(&dest), None);
+
+    // Burn the whole supply (exact quantity 5).
+    let burn = ti::burn_checked(&tok(), &account, &mint, &alice, &[], 5, 6).unwrap();
+    assert_eq!(h.execute_logged(&burn).error, None);
+    assert_eq!(h.mint_supply(&mint).unwrap(), 0);
+
+    // Authorization: a different key is denied.
+    // An unsigned correct authority is denied too.
+    let drained = h.raw_account(&mint).unwrap();
+    let rep = h.execute_logged(&close_mint_ix(&mint, &dest, &mallory));
+    assert_eq!(code(&rep), Some(OWNER_MISMATCH), "{rep:?}");
+    let mut unsigned = close_mint_ix(&mint, &dest, &h.payer());
+    unsigned.accounts[2].is_signer = false;
+    let rep = h.execute_logged(&unsigned);
+    assert_eq!(
+        rep.error.as_deref(),
+        Some("Failure(MissingRequiredSignature)"),
+        "{rep:?}"
+    );
+    assert_eq!(h.raw_account(&mint).unwrap(), drained);
+
+    // Successful closure: the whole rent balance moves to the destination, exactly.
+    let mint_lamports = h.lamports_of(&mint).unwrap();
+    let rep = h.execute_logged(&close_mint_ix(&mint, &dest, &h.payer()));
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(h.lamports_of(&mint), None);
+    assert_eq!(h.lamports_of(&dest), Some(mint_lamports));
+    assert!(
+        h.mint_supply(&mint).is_err(),
+        "closed mint no longer decodes"
+    );
+}
+
+#[test]
+fn x17_close_authority_rotation_and_clearing_and_the_no_extension_control() {
+    let h = Harness::new();
+    let (dest, carol) = (derive_address("dest"), derive_address("carol"));
+    let mint = h
+        .create_mint_ext("m", &MintPlan::new(6, vec![MintExt::MintCloseAuthority]))
+        .unwrap();
+    let rotate = |from: &Pubkey, to: Option<&Pubkey>| {
+        ti::set_authority(&tok(), &mint, to, AuthorityType::CloseMint, from, &[]).unwrap()
+    };
+    // Rotate to carol: the previous authority is denied and carol is accepted.
+    assert_eq!(
+        h.execute_logged(&rotate(&h.payer(), Some(&carol))).error,
+        None
+    );
+    assert_eq!(h.mint_close_authority(&mint).unwrap(), Some(Some(carol)));
+    let rep = h.execute_logged(&close_mint_ix(&mint, &dest, &h.payer()));
+    assert_eq!(code(&rep), Some(OWNER_MISMATCH), "{rep:?}");
+    assert!(h.lamports_of(&mint).is_some());
+
+    // Clearing the authority makes the mint permanently unclosable.
+    assert_eq!(h.execute_logged(&rotate(&carol, None)).error, None);
+    assert_eq!(h.mint_close_authority(&mint).unwrap(), Some(None));
+    for who in [carol, h.payer()] {
+        let rep = h.execute_logged(&close_mint_ix(&mint, &dest, &who));
+        assert!(
+            rep.error.is_some(),
+            "cleared authority must not close: {rep:?}"
+        );
+    }
+    assert!(h.lamports_of(&mint).is_some());
+
+    // Control: a mint without the extension cannot be closed even when empty.
+    let plain = h.create_mint_ext("plain", &plain_plan()).unwrap();
+    assert_eq!(h.mint_close_authority(&plain).unwrap(), None);
+    let rep = h.execute_logged(&close_mint_ix(&plain, &dest, &h.payer()));
+    assert!(rep.error.is_some(), "no extension, no closure: {rep:?}");
+    assert!(h.lamports_of(&plain).is_some());
+}
