@@ -235,3 +235,163 @@ fn x03_a_mint_created_without_a_freeze_authority_cannot_freeze() {
     assert_eq!(code(&rep), Some(CANNOT_FREEZE), "{rep:?}");
     assert!(!e.h.token_account(&e.a).unwrap().frozen);
 }
+
+// ---- X04 DefaultAccountState compositions and authority updates -----------------------------
+
+fn update_default_by(e: &Env, state: &AccountState, signer: &Pubkey) -> ExecReport {
+    e.h.execute_logged(
+        &default_account_state::instruction::update_default_account_state(
+            &tok(),
+            &e.mint,
+            signer,
+            &[],
+            state,
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn x04_initialization_records_the_declared_default_and_accounts_follow_it() {
+    for (frozen, state) in [
+        (true, AccountState::Frozen),
+        (false, AccountState::Initialized),
+    ] {
+        let e = env(&MintPlan::new(
+            6,
+            vec![MintExt::DefaultAccountState { frozen }],
+        ));
+        assert_eq!(
+            e.h.mint_default_account_state(&e.mint).unwrap(),
+            Some(state)
+        );
+        assert_eq!(e.h.token_account(&e.a).unwrap().frozen, frozen);
+        assert_eq!(e.h.token_account(&e.b).unwrap().frozen, frozen);
+    }
+    // Control: a mint without the extension reports none and creates usable accounts.
+    let plain = env(&MintPlan::new(6, vec![]));
+    assert_eq!(
+        plain.h.mint_default_account_state(&plain.mint).unwrap(),
+        None
+    );
+    assert!(!plain.h.token_account(&plain.a).unwrap().frozen);
+}
+
+#[test]
+fn x04_default_updates_follow_the_freeze_authority_through_rotation_and_renunciation() {
+    let e = env(&frozen_plan());
+    let (p, carol) = (e.h.payer(), derive_address("carol"));
+
+    // Denied: a stranger cannot change the default, which stays frozen.
+    let rep = update_default_by(&e, &AccountState::Initialized, &e.alice);
+    assert_eq!(code(&rep), Some(OWNER_MISMATCH), "{rep:?}");
+    assert_eq!(
+        e.h.mint_default_account_state(&e.mint).unwrap(),
+        Some(AccountState::Frozen)
+    );
+
+    // Rotation moves the power over the default along with the freeze authority.
+    assert_eq!(set_freeze_authority(&e, &p, Some(&carol)).error, None);
+    let rep = update_default_by(&e, &AccountState::Initialized, &p);
+    assert_eq!(code(&rep), Some(OWNER_MISMATCH), "old authority: {rep:?}");
+    assert_eq!(
+        update_default_by(&e, &AccountState::Initialized, &carol).error,
+        None
+    );
+    assert_eq!(
+        e.h.mint_default_account_state(&e.mint).unwrap(),
+        Some(AccountState::Initialized)
+    );
+    assert_eq!(
+        update_default_by(&e, &AccountState::Frozen, &carol).error,
+        None
+    );
+
+    // Existing accounts keep their state and the new authority thaws them.
+    assert!(e.h.token_account(&e.a).unwrap().frozen);
+    assert_eq!(thaw_by(&e, &e.a, &carol).error, None);
+    assert!(!e.h.token_account(&e.a).unwrap().frozen);
+
+    // Renunciation freezes the configuration: the default can no longer change.
+    assert_eq!(set_freeze_authority(&e, &carol, None).error, None);
+    let rep = update_default_by(&e, &AccountState::Initialized, &carol);
+    assert!(rep.error.is_some(), "{rep:?}");
+    assert_eq!(
+        e.h.mint_default_account_state(&e.mint).unwrap(),
+        Some(AccountState::Frozen)
+    );
+    // Observed: a fresh account is still created frozen, and no one can thaw it.
+    let dave = derive_address("dave");
+    let d = e.h.create_token_account("d", &e.mint, &dave).unwrap();
+    assert!(e.h.token_account(&d).unwrap().frozen);
+    assert_eq!(code(&thaw_by(&e, &d, &carol)), Some(CANNOT_FREEZE));
+}
+
+#[test]
+fn x04_an_uninitialized_default_is_rejected_and_changes_nothing() {
+    let e = env(&frozen_plan());
+    let rep = update_default_by(&e, &AccountState::Uninitialized, &e.h.payer());
+    assert!(rep.error.is_some(), "{rep:?}");
+    assert_eq!(
+        e.h.mint_default_account_state(&e.mint).unwrap(),
+        Some(AccountState::Frozen)
+    );
+}
+
+#[test]
+fn x04_frozen_default_composes_with_transfer_fees_after_thaw() {
+    let e = env(&MintPlan::new(
+        6,
+        vec![
+            MintExt::DefaultAccountState { frozen: true },
+            MintExt::TransferFee {
+                basis_points: 200,
+                maximum_fee: u64::MAX,
+            },
+        ],
+    ));
+    let p = e.h.payer();
+    assert_eq!(thaw_by(&e, &e.a, &p).error, None);
+    e.h.mint_to(&e.mint, &e.a, 1_000).unwrap();
+    // The destination is still frozen: rejected, nothing moves and no fee is withheld.
+    let rep = e.transfer(&e.a, &e.b, &e.alice, 500);
+    assert_eq!(code(&rep), Some(FROZEN), "{rep:?}");
+    assert_eq!((e.amount(&e.a), e.amount(&e.b)), (1_000, 0));
+    assert_eq!(e.h.token_account(&e.b).unwrap().withheld, Some(0));
+    assert_eq!(thaw_by(&e, &e.b, &p).error, None);
+    assert_eq!(code(&e.transfer(&e.a, &e.b, &e.alice, 500)), None);
+    assert_eq!((e.amount(&e.a), e.amount(&e.b)), (500, 490));
+    assert_eq!(e.h.token_account(&e.b).unwrap().withheld, Some(10));
+}
+
+#[test]
+fn x04_frozen_default_composes_with_pausable_and_both_gates_apply() {
+    let e = env(&MintPlan::new(
+        6,
+        vec![
+            MintExt::DefaultAccountState { frozen: true },
+            MintExt::Pausable,
+        ],
+    ));
+    let p = e.h.payer();
+    for account in [e.a, e.b] {
+        assert_eq!(thaw_by(&e, &account, &p).error, None);
+    }
+    e.h.mint_to(&e.mint, &e.a, 100).unwrap();
+    e.h.execute(
+        &spl_token_2022_interface::extension::pausable::instruction::pause(
+            &tok(),
+            &e.mint,
+            &p,
+            &[],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    // Thawed but paused: rejected for the pause, and thawing is still allowed while paused.
+    let rep = e.transfer(&e.a, &e.b, &e.alice, 10);
+    assert_eq!(code(&rep), Some(PAUSED), "{rep:?}");
+    assert_eq!(freeze_by(&e, &e.b, &p).error, None);
+    assert_eq!(thaw_by(&e, &e.b, &p).error, None);
+    assert_eq!((e.amount(&e.a), e.amount(&e.b)), (100, 0));
+}
