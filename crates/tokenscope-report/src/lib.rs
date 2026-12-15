@@ -106,6 +106,19 @@ pub fn import_evidence(kind: EvidenceKind, input: &str) -> Result<ImportedEviden
     }
 }
 
+/// Compare two saved artifacts after kind and schema validation. This is a
+/// read-only PROVENANCE-1 operation.
+pub fn compare_saved_evidence(
+    left_kind: EvidenceKind,
+    left_source: &str,
+    right_kind: EvidenceKind,
+    right_source: &str,
+) -> Result<tokenscope_model::evidence_view::SavedComparison, ModelError> {
+    let left = import_evidence(left_kind, left_source)?;
+    let right = import_evidence(right_kind, right_source)?;
+    tokenscope_model::evidence_view::compare_imported_evidence(&left, &right)
+}
+
 fn import_report(input: &str) -> Result<ImportedEvidence, ModelError> {
     let version = validate_source(EvidenceKind::Report, input)?;
     let report = Report::from_json(input)?;
