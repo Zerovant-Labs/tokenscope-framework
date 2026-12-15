@@ -1178,3 +1178,168 @@ fn q10_declared_transitions_are_validated_with_positive_and_negative_controls() 
         "a model with the wrong rule must diverge"
     );
 }
+
+#[test]
+fn q19_failed_actions_do_not_change_the_final_state() {
+    let base = scenario_template(
+        "q19-base",
+        fee_mint(250, 1_000),
+        10_000,
+        vec![],
+        vec![Action::Deposit { amount: 1_000 }, Action::Withdraw],
+    );
+    let noisy = with_actions(
+        &base,
+        "q19-noisy",
+        vec![
+            Action::UnauthorizedWithdraw,
+            Action::Deposit { amount: 1_000 },
+            Action::MismatchedDeposit {
+                mismatch: Mismatch::WrongMint,
+                amount: 5,
+            },
+            Action::ReinitEscrow,
+            Action::Withdraw,
+            Action::Deposit { amount: 50_000 }, // exceeds the depositor balance
+        ],
+    );
+    let want = final_snapshot(EscrowFlavor::Corrected, &base);
+    assert_eq!(final_snapshot(EscrowFlavor::Corrected, &noisy), want);
+    assert_eq!(final_model(&base), want);
+    assert_eq!(final_model(&noisy), want);
+
+    // Negative control: a successful extra action is not equivalent, and the relation sees it.
+    let extra = with_actions(
+        &base,
+        "q19-extra",
+        vec![
+            Action::Deposit { amount: 1_000 },
+            Action::FreezeDepositor,
+            Action::Withdraw,
+        ],
+    );
+    assert_ne!(final_snapshot(EscrowFlavor::Corrected, &extra), want);
+}
+
+#[test]
+fn q19_split_deposits_are_equivalent_without_fees_and_never_cheaper_with_them() {
+    let split = |mint: MintSpec, parts: &[u64]| {
+        let actions = parts
+            .iter()
+            .map(|amount| Action::Deposit { amount: *amount })
+            .collect();
+        scenario_template("q19-split", mint, 100_000, vec![], actions)
+    };
+    // No fee: one deposit and its parts reach the same final state.
+    let whole = split(plain_mint(), &[700]);
+    let parts = split(plain_mint(), &[300, 400]);
+    assert_eq!(
+        final_snapshot(EscrowFlavor::Corrected, &whole),
+        final_snapshot(EscrowFlavor::Corrected, &parts)
+    );
+    assert_eq!(final_model(&whole), final_model(&parts));
+
+    // With a ceiling fee, splitting never delivers more than a single deposit.
+    for (a, b) in [(1u64, 1u64), (3, 4), (399, 1), (400, 400), (10_000, 3)] {
+        let whole = split(fee_mint(250, u64::MAX), &[a + b]);
+        let parts = split(fee_mint(250, u64::MAX), &[a, b]);
+        let vault = |s: Snapshot| s.vault_amount;
+        let svm_whole = vault(final_snapshot(EscrowFlavor::Corrected, &whole));
+        let svm_parts = vault(final_snapshot(EscrowFlavor::Corrected, &parts));
+        assert!(
+            svm_whole >= svm_parts,
+            "({a},{b}): {svm_whole} < {svm_parts}"
+        );
+        assert_eq!(svm_whole, vault(final_model(&whole)));
+        assert_eq!(svm_parts, vault(final_model(&parts)));
+    }
+    // The inequality is strict where rounding applies: 1 + 1 at 250 bp delivers nothing.
+    let tiny_parts = split(fee_mint(250, u64::MAX), &[1, 1]);
+    let tiny_whole = split(fee_mint(250, u64::MAX), &[2]);
+    assert_eq!(final_model(&tiny_parts).vault_amount, 0);
+    assert_eq!(final_model(&tiny_whole).vault_amount, 1);
+
+    // Negative control: a floor-rounding rule is superadditive and violates the relation.
+    let holds = |fee: &dyn Fn(u64) -> u64| {
+        [(1u64, 1u64), (3, 4), (399, 1)]
+            .iter()
+            .all(|(a, b)| (a + b) - fee(a + b) >= (a - fee(*a)) + (b - fee(*b)))
+    };
+    let ceil = |x: u64| (x * 250).div_ceil(10_000);
+    let floor = |x: u64| x * 250 / 10_000;
+    assert!(holds(&ceil));
+    assert!(
+        !holds(&floor),
+        "the relation must reject a floor-rounded fee"
+    );
+}
+
+#[test]
+fn q19_reconciliation_conserves_supply_and_detects_corruption() {
+    let scenario = scenario_template(
+        "q19-reconcile",
+        fee_mint(250, 40),
+        20_000,
+        vec![MintExtension::Pausable, MintExtension::PermanentDelegate],
+        vec![
+            Action::Deposit { amount: 1_000 },
+            Action::ApproveDelegate { amount: 500 },
+            Action::DelegateTransfer { amount: 300 },
+            Action::Pause,
+            Action::Deposit { amount: 10 },
+            Action::Resume,
+            Action::PermanentDelegateDrain { amount: 200 },
+            Action::Withdraw,
+        ],
+    );
+    let mut model = TokenReferenceModel::from_scenario(&scenario);
+    assert_eq!(model.total_accounted_supply(), model.total_supply());
+    for action in &scenario.actions {
+        let _ = model.step(*action, true);
+        assert_eq!(
+            model.total_accounted_supply(),
+            model.total_supply(),
+            "{action:?}"
+        );
+    }
+    assert!(divergences(EscrowFlavor::Corrected, &scenario, true).is_empty());
+
+    // Negative control: a tampered balance breaks reconciliation.
+    let mut corrupted = model.clone();
+    corrupted.snapshot.vault_amount += 1;
+    assert_ne!(corrupted.total_accounted_supply(), corrupted.total_supply());
+
+    // The corrected escrow's recorded credit reconciles with the vault. The vulnerable
+    // escrow records the nominal amount and cannot reconcile under a fee.
+    let deposit = scenario_template(
+        "q19-credit",
+        fee_mint(250, u64::MAX),
+        10_000,
+        vec![],
+        vec![Action::Deposit { amount: 2_000 }],
+    );
+    let corrected = final_snapshot(EscrowFlavor::Corrected, &deposit);
+    assert_eq!(corrected.escrow_recorded, corrected.vault_amount);
+    let vulnerable = final_snapshot(EscrowFlavor::Vulnerable, &deposit);
+    assert!(vulnerable.escrow_recorded > vulnerable.vault_amount);
+}
+
+#[test]
+fn q19_pause_then_resume_restores_the_initial_state() {
+    let scenario = scenario_template(
+        "q19-pause",
+        fee_mint(100, 1_000),
+        5_000,
+        vec![MintExtension::Pausable],
+        vec![Action::Pause, Action::Resume],
+    );
+    let trace = run_flavor(EscrowFlavor::Corrected, &scenario);
+    assert_eq!(trace.steps.last().unwrap().after, trace.initial);
+    assert_eq!(final_model(&scenario), trace.initial);
+    // Negative control: pausing alone is observably different.
+    let only_pause = with_actions(&scenario, "q19-pause-only", vec![Action::Pause]);
+    assert_ne!(
+        final_snapshot(EscrowFlavor::Corrected, &only_pause),
+        trace.initial
+    );
+}
