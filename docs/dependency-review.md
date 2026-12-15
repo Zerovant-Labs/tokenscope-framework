@@ -38,3 +38,24 @@ locks with a residual finding, additional vulnerabilities and audit failures
 require review. The existing repository crypto-bigint setting remains in
 effect and the R10 risk remains recorded. The stable-host Dalek override is
 local to the existing host step. [Framework audit workflow](../.github/workflows/ci.yml) · [Accepted R11 check](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/49263376311) · [Anchor-only warning](https://rustsec.org/advisories/RUSTSEC-2021-0139.html)
+
+## R13 · Stable host warnings and tool installation
+
+The current host report contains four permitted unmaintained warnings. The
+audit still reports each warning. Framework dependency maintainers own
+review of the affected edges.
+
+| Locked dependency | RustSec source | Scope and upstream owner | Review trigger |
+| --- | --- | --- | --- |
+| `bincode` 1.3.3 | [RUSTSEC-2025-0141](https://rustsec.org/advisories/RUSTSEC-2025-0141.html) | Runtime serialization through Mollusk and Solana crates. Mollusk and Agave own the serialization migration. | A runtime upgrade changes the required serialization version or a maintained upstream path becomes available. |
+| `derivative` 2.2.0 | [RUSTSEC-2024-0388](https://rustsec.org/advisories/RUSTSEC-2024-0388.html) | Build-time proc macro through Arkworks 0.4 and Poseidon. Arkworks and Agave own the consuming paths. | The pinned Poseidon or Arkworks version changes, or an advisory changes classification. |
+| `libsecp256k1` 0.7.2 | [RUSTSEC-2025-0161](https://rustsec.org/advisories/RUSTSEC-2025-0161.html) | Agave's `solana-syscalls` 4.3.2 path. Agave owns the syscall migration. | A syscall/runtime update replaces the dependency or an advisory changes classification. |
+| `paste` 1.0.15 | [RUSTSEC-2024-0436](https://rustsec.org/advisories/RUSTSEC-2024-0436.html) | Build-time proc macro through Arkworks 0.4 and 0.5, including Poseidon and BN254. Arkworks and the consuming Solana crates own the migration. | All pinned Arkworks paths can move to a maintained macro dependency, or an advisory changes classification. |
+
+The checked-in host, fuzz and Anchor locks select Serde 1.0.230. The
+historical source-install log separately reports yanked Serde-family 1.0.229
+versions. Tool installers resolve their own lockfiles. Keep installer
+warnings with the tool version and install event, and keep shipped dependency
+claims with the composed product lock under Master ownership. The Framework
+review used the current locked graph and did not rerun the historical
+installation. [Historical installer receipt](https://github.com/Zerovant-Labs/tokenscope/blob/99339396d79cbbe2601b8a92f0a85b234a34a6ac/docs/release-candidate.md) · [Toolchain prerequisites](toolchain.md)
