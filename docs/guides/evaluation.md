@@ -131,3 +131,35 @@ Wilson implementation passes on 0/55, 17/17 and 0/0.
   file claim. Finding-level accuracy is unmeasured.
 * The corrected escrow is labeled `conforms` everywhere. A true defect in it on these scenarios would appear as a false
   positive, so a zero count is evidence only for the listed scenarios.
+
+## Acceptance of the Q24 dataset (V20)
+
+Date 2026-12-15. Accepted object: dataset `q24-escrow-conformance` revision 1, SHA-256
+`453e2efa7079c64416575579658b9e2df6296110271259adaac22f7a2e26e187`, at Q24 checkpoint `0b7470b`. The measured result,
+denominators and intervals above cite this same file and revision. A changed byte makes a new revision that needs its own
+measurement.
+
+Independent checks of the labels, run with a separate script that reads only the JSON and does not run any detector:
+
+| Check | Result |
+|---|---|
+| Items, unique IDs | 72, all unique, in 36 scenario pairs |
+| Counts by flavor and label | corrected conforms 36, vulnerable conforms 19, vulnerable deviates 17 |
+| Paired scenarios identical apart from the target | 36 of 36 |
+| Each scenario targets the escrow named by its flavor | 72 of 72 |
+| Each `deviates` item runs the vulnerable escrow with a deposit and a fee mint with a nonzero cap | 17 of 17. No rule violation |
+| Each corrected item is `conforms` | 36 of 36 |
+| Hard negatives: vulnerable items with a fee mint and a deposit that the scenario blocks (insufficient balance, pause, default freeze, frozen source, hook mint, CPI Guard) | 6, all labeled `conforms` |
+
+Error classification used by the evaluation: a **false positive** is an item labeled `conforms` where the detector reports a
+divergence. A **false negative** is an item labeled `deviates` with no divergence. Setup or run failures abort the test
+and are not counted as either. The measured result has 0 false positives of 55 and 0 false negatives of 17, with the
+intervals shown above.
+
+Not accepted by this verification: any statement about invariant findings, other defect classes, other programs or
+real-world prevalence. Whether the blocked deposits really are rejected is not read from labels. The detector's agreement
+on those 6 hard negatives is one of the measured results. The accepted claim is limited to "on these 72 owned controls the
+divergence detector made no error, with the stated uncertainty".
+
+Rerun: `cargo test -p tokenscope-adapter --test reference_differential q24`. The repository lead decides acceptance. No
+composed input changed, so M04 is not triggered by this task.
