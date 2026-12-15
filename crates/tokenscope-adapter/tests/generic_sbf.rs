@@ -1075,3 +1075,40 @@ fn generic_sbf_cpi_privilege_demotion_is_rejected_without_violation() {
         non_signer_obs.privilege_violations
     );
 }
+
+#[test]
+fn batch_property_ledger_distinguishes_held_missing_and_unresolved() {
+    use tokenscope_adapter::generic_checks::evaluate_batch_evidence;
+    use tokenscope_model::{RequiredPropertyOutcome, compatibility_profile::PropertyProducer};
+
+    let elf = "demo_escrow_corrected.so";
+    let mut spec = GenericBatchSpec {
+        config: build_escrow_generic_config(elf),
+        scenario: None,
+        calls: vec![deposit_call(1_000), deposit_call(1_000)],
+        checks: vec![accounting_check()],
+    };
+    let mut output = run_with_check(elf, 1_000);
+    let ledger = evaluate_batch_evidence(&spec, &output).unwrap();
+    assert_eq!(
+        ledger.records[0].property.producer_namespace,
+        PropertyProducer::BatchCheck
+    );
+    assert_eq!(ledger.records[0].outcome, RequiredPropertyOutcome::Held);
+    assert_eq!(ledger.records[1].outcome, RequiredPropertyOutcome::Missing);
+    output.steps[0].value_flows.clear();
+    spec.checks[0].left.as_mut().unwrap().measure = "before".into();
+    let changed = evaluate_batch_evidence(&spec, &output).unwrap();
+    assert_ne!(changed.records[0].property, ledger.records[0].property);
+    assert!(matches!(
+        changed.records[0].outcome,
+        RequiredPropertyOutcome::Unknown { .. }
+    ));
+    spec.checks[0].step = Some("other".into());
+    assert!(matches!(
+        evaluate_batch_evidence(&spec, &output).unwrap().records[0].outcome,
+        RequiredPropertyOutcome::Inapplicable { .. }
+    ));
+    spec.checks.push(spec.checks[0].clone());
+    assert!(evaluate_batch_evidence(&spec, &output).is_err());
+}
