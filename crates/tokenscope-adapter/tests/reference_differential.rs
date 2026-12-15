@@ -1776,3 +1776,157 @@ fn s04_unit_conversion_is_consistent_between_model_and_runtime_decimals() {
     assert_eq!(h.execute_logged(&transfer(6)).error, None);
     assert_eq!(h.token_account(&dst).unwrap().amount, 1_000);
 }
+
+// ---------------------------------------------------------------------------------------------
+// framework-24 S05: multi-asset and collateral reconciliation. The independent `CollateralPool`
+// predicts the cash of each asset's vault after every operation. Two real mints back it: AAA with
+// a 100 bp transfer fee and BBB without one. Synthetic economic model: integer prices, no interest,
+// whole-position health, one-asset liquidation with no close factor. This is a synthetic
+// accounting check, not a certification of any production lending protocol.
+// ---------------------------------------------------------------------------------------------
+
+use tokenscope_model::accounting::{AssetParams, CollateralPool};
+
+#[test]
+fn s05_collateral_pool_reconciles_with_real_vaults_across_a_fee_bearing_and_a_plain_asset() {
+    let h = Harness::new();
+    let aaa = h.create_mint("s05-aaa", &fee_mint(100, u64::MAX)).unwrap();
+    let bbb = h.create_mint("s05-bbb", &plain_mint()).unwrap();
+    let pool_owner = derive_address("s05-pool");
+    let vault_a = h
+        .create_token_account("s05-vault-a", &aaa, &pool_owner)
+        .unwrap();
+    let vault_b = h
+        .create_token_account("s05-vault-b", &bbb, &pool_owner)
+        .unwrap();
+    let (lender, borrower, liquidator) = (
+        derive_address("s05-lender"),
+        derive_address("s05-borrower"),
+        derive_address("s05-liquidator"),
+    );
+    let lender_b = h
+        .create_token_account("s05-lender-b", &bbb, &lender)
+        .unwrap();
+    let borrower_a = h
+        .create_token_account("s05-borrower-a", &aaa, &borrower)
+        .unwrap();
+    let borrower_b = h
+        .create_token_account("s05-borrower-b", &bbb, &borrower)
+        .unwrap();
+    let liquidator_a = h
+        .create_token_account("s05-liquidator-a", &aaa, &liquidator)
+        .unwrap();
+    let liquidator_b = h
+        .create_token_account("s05-liquidator-b", &bbb, &liquidator)
+        .unwrap();
+    h.mint_to(&bbb, &lender_b, 1_000_000).unwrap();
+    h.mint_to(&aaa, &borrower_a, 10_000).unwrap();
+    h.mint_to(&bbb, &liquidator_b, 100_000).unwrap();
+
+    let params = |price, ltv, thr, bonus, fee| AssetParams {
+        price,
+        ltv_bps: ltv,
+        liquidation_threshold_bps: thr,
+        liquidation_bonus_bps: bonus,
+        transfer_fee_bps: fee,
+        transfer_fee_max: u64::MAX,
+    };
+    let mut pool = CollateralPool::new([
+        ("AAA".to_string(), params(2, 7_500, 8_000, 500, 100)),
+        ("BBB".to_string(), params(1, 5_000, 6_000, 800, 0)),
+    ]);
+
+    // Move `gross` on chain, paying the modeled fee for the asset.
+    let send = |mint: &Pubkey, from: &Pubkey, to: &Pubkey, auth: &Pubkey, gross: u64, bps: u16| {
+        let fee = transfer_fee(gross, bps, u64::MAX);
+        let ix = h
+            .transfer_checked_with_fee_ix(from, mint, to, auth, gross, 6, fee)
+            .unwrap();
+        assert_eq!(h.execute_logged(&ix).error, None, "send {gross}");
+    };
+    let mut aaa_fees_in = 0u64;
+    // After every operation each vault equals the model's cash, and the pool reconciles.
+    let check = |pool: &CollateralPool, aaa_fees_in: u64, label: &str| {
+        assert_eq!(
+            u128::from(h.token_account(&vault_a).unwrap().amount),
+            pool.cash("AAA"),
+            "{label}: AAA vault"
+        );
+        assert_eq!(
+            u128::from(h.token_account(&vault_b).unwrap().amount),
+            pool.cash("BBB"),
+            "{label}: BBB vault"
+        );
+        assert_eq!(
+            h.token_account(&vault_a).unwrap().withheld,
+            Some(aaa_fees_in),
+            "{label}"
+        );
+        for r in pool.reconcile() {
+            assert_eq!(r.difference, 0, "{label}: {r:?}");
+        }
+    };
+
+    // Lender supplies 1_000_000 BBB (no fee).
+    pool.supply_liquidity("BBB", 1_000_000).unwrap();
+    send(&bbb, &lender_b, &vault_b, &lender, 1_000_000, 0);
+    check(&pool, aaa_fees_in, "supply");
+
+    // Borrower posts 10_000 AAA. 100 is withheld and 9_900 is credited.
+    assert_eq!(pool.deposit_collateral("p1", "AAA", 10_000), Ok(9_900));
+    send(&aaa, &borrower_a, &vault_a, &borrower, 10_000, 100);
+    aaa_fees_in += transfer_fee(10_000, 100, u64::MAX);
+    assert_eq!(aaa_fees_in, 100);
+    check(&pool, aaa_fees_in, "collateral");
+
+    // Borrow at the exact limit. One unit more is refused by the model and never sent.
+    assert_eq!(
+        pool.borrow("p1", "BBB", 14_851),
+        Err(tokenscope_model::accounting::AccountingError::Unhealthy)
+    );
+    check(&pool, aaa_fees_in, "denied borrow");
+    pool.borrow("p1", "BBB", 14_850).unwrap();
+    send(&bbb, &vault_b, &borrower_b, &pool_owner, 14_850, 0);
+    check(&pool, aaa_fees_in, "borrow");
+
+    // The collateral price falls and the position becomes liquidatable.
+    pool.set_price("AAA", 1).unwrap();
+    assert_eq!(pool.is_liquidatable("p1"), Ok(true));
+    let (repaid, seized) = pool.liquidate("p1", "BBB", 5_000, "AAA").unwrap();
+    assert_eq!((repaid, seized), (5_000, 5_250));
+    send(&bbb, &liquidator_b, &vault_b, &liquidator, 5_000, 0);
+    send(&aaa, &vault_a, &liquidator_a, &pool_owner, 5_250, 100);
+    check(&pool, aaa_fees_in, "liquidation");
+    assert_eq!(pool.debt_of("p1", "BBB"), 9_850);
+    assert_eq!(pool.collateral_of("p1", "AAA"), 4_650);
+
+    // Repay the rest and withdraw the remaining collateral.
+    pool.repay("p1", "BBB", 9_850).unwrap();
+    send(&bbb, &borrower_b, &vault_b, &borrower, 9_850, 0);
+    check(&pool, aaa_fees_in, "repay");
+    pool.withdraw_collateral("p1", "AAA", 4_650).unwrap();
+    send(&aaa, &vault_a, &borrower_a, &pool_owner, 4_650, 100);
+    check(&pool, aaa_fees_in, "withdraw");
+    assert_eq!(h.token_account(&vault_a).unwrap().amount, 0);
+
+    // Conservation per asset: supply equals balances plus fees withheld inside accounts.
+    let total = |mint_accounts: &[Pubkey]| -> u64 {
+        mint_accounts
+            .iter()
+            .map(|a| {
+                let v = h.token_account(a).unwrap();
+                v.amount + v.withheld.unwrap_or(0)
+            })
+            .sum()
+    };
+    assert_eq!(
+        total(&[vault_a, borrower_a, liquidator_a]),
+        10_000,
+        "AAA supply"
+    );
+    assert_eq!(
+        total(&[vault_b, lender_b, borrower_b, liquidator_b]),
+        1_100_000,
+        "BBB supply"
+    );
+}
