@@ -987,3 +987,194 @@ fn differential_default_frozen_pausable_cpi_guard_and_delegate_transitions() {
     );
     assert_scenario_matches_reference(&drain_with_ext, &[true, false, true, false]);
 }
+
+// ---- Q10 declared transitions and Q19 relationships -----------------------------------------
+//
+// The comparator reports differences instead of asserting, so a control can prove that a
+// deliberately wrong program or model is detected.
+
+use tokenscope_model::{Mismatch, Snapshot, TransitionSupport};
+
+fn fee_mint(basis_points: u16, maximum_fee: u64) -> MintSpec {
+    MintSpec {
+        decimals: 6,
+        transfer_fee: Some(TransferFeeParams {
+            basis_points,
+            maximum_fee,
+        }),
+    }
+}
+
+fn plain_mint() -> MintSpec {
+    MintSpec {
+        decimals: 6,
+        transfer_fee: None,
+    }
+}
+
+fn run_flavor(flavor: EscrowFlavor, scenario: &Scenario) -> tokenscope_model::ExecutionTrace {
+    let mut scenario = scenario.clone();
+    scenario.target = match flavor {
+        EscrowFlavor::Corrected => "demo-escrow-corrected",
+        EscrowFlavor::Vulnerable => "demo-escrow-vulnerable",
+    }
+    .into();
+    EscrowAdapter::new(flavor)
+        .run(&scenario)
+        .expect("scenario run should succeed")
+}
+
+/// Differences between the SVM run and the model, per step. `model_corrected` selects which
+/// escrow's crediting rule the model predicts.
+fn divergences(flavor: EscrowFlavor, scenario: &Scenario, model_corrected: bool) -> Vec<String> {
+    let trace = run_flavor(flavor, scenario);
+    let mut model = TokenReferenceModel::from_scenario(scenario);
+    let mut out = vec![];
+    if trace.initial != model.snapshot() {
+        out.push("initial snapshot".to_string());
+    }
+    for step in &trace.steps {
+        let svm_ok = matches!(step.status, StepStatus::Ok);
+        let result = model.step(step.action, model_corrected);
+        if svm_ok != result.is_ok() {
+            out.push(format!("step {} status", step.index));
+        }
+        if step.after != model.snapshot() {
+            out.push(format!("step {} snapshot", step.index));
+        }
+        if !svm_ok && step.after != step.before {
+            out.push(format!("step {} rollback", step.index));
+        }
+    }
+    out
+}
+
+fn final_snapshot(flavor: EscrowFlavor, scenario: &Scenario) -> Snapshot {
+    let trace = run_flavor(flavor, scenario);
+    trace.steps.last().map_or(trace.initial, |step| step.after)
+}
+
+fn final_model(scenario: &Scenario) -> Snapshot {
+    let mut model = TokenReferenceModel::from_scenario(scenario);
+    for action in &scenario.actions {
+        let _ = model.step(*action, true);
+    }
+    model.snapshot()
+}
+
+fn with_actions(base: &Scenario, name: &str, actions: Vec<Action>) -> Scenario {
+    Scenario {
+        name: name.into(),
+        actions,
+        ..base.clone()
+    }
+}
+
+#[test]
+fn q10_declared_transitions_are_validated_with_positive_and_negative_controls() {
+    // Positive controls: modeled and rejection-only transitions agree with the real program.
+    let rejection_only = scenario_template(
+        "q10-rejections",
+        fee_mint(200, 1_000),
+        5_000,
+        vec![],
+        vec![
+            Action::Deposit { amount: 1_000 },
+            Action::UnauthorizedWithdraw,
+            Action::MismatchedDeposit {
+                mismatch: Mismatch::WrongMint,
+                amount: 100,
+            },
+            Action::MismatchedDeposit {
+                mismatch: Mismatch::WrongVault,
+                amount: 100,
+            },
+            Action::MismatchedDeposit {
+                mismatch: Mismatch::WrongTokenProgram,
+                amount: 100,
+            },
+            Action::MismatchedWithdraw {
+                mismatch: Mismatch::WrongMint,
+            },
+            Action::MismatchedWithdraw {
+                mismatch: Mismatch::WrongVault,
+            },
+            Action::MismatchedWithdraw {
+                mismatch: Mismatch::WrongTokenProgram,
+            },
+            Action::MismatchedWithdraw {
+                mismatch: Mismatch::WrongAuthority,
+            },
+            Action::ReinitEscrow,
+            Action::Withdraw,
+        ],
+    );
+    let mut expected = vec![true];
+    expected.extend([false; 9]);
+    expected.push(true);
+    assert_scenario_matches_reference(&rejection_only, &expected);
+    let model = TokenReferenceModel::from_scenario(&rejection_only);
+    for action in &rejection_only.actions[1..10] {
+        assert!(
+            matches!(
+                model.transition_support(action),
+                TransitionSupport::RejectionOnly(_)
+            ),
+            "{action:?}"
+        );
+    }
+
+    // Transfer-hook mint: transfers into the escrow are declared rejection-only and the
+    // real program rejects them without changing state.
+    let hook = scenario_template(
+        "q10-hook",
+        plain_mint(),
+        1_000,
+        vec![MintExtension::TransferHook],
+        vec![Action::Deposit { amount: 100 }, Action::Withdraw],
+    );
+    assert_scenario_matches_reference(&hook, &[false, false]);
+    let hook_model = TokenReferenceModel::from_scenario(&hook);
+    assert!(matches!(
+        hook_model.transition_support(&Action::Deposit { amount: 1 }),
+        TransitionSupport::RejectionOnly(_)
+    ));
+
+    // Unsupported transitions are explicit and never claimed.
+    assert!(matches!(
+        hook_model.transition_support(&Action::generic(0)),
+        TransitionSupport::Unsupported(_)
+    ));
+
+    // A positive scenario has no divergence from the corrected program.
+    let positive = scenario_template(
+        "q10-positive",
+        fee_mint(250, 1_000),
+        10_000,
+        vec![MintExtension::Pausable],
+        vec![
+            Action::Deposit { amount: 2_000 },
+            Action::Pause,
+            Action::Deposit { amount: 10 },
+            Action::Resume,
+            Action::Withdraw,
+        ],
+    );
+    assert!(divergences(EscrowFlavor::Corrected, &positive, true).is_empty());
+
+    // Negative controls: a wrong program and a wrong model are each detected.
+    let fee_deposit = scenario_template(
+        "q10-negative",
+        fee_mint(250, 1_000),
+        10_000,
+        vec![],
+        vec![Action::Deposit { amount: 2_000 }, Action::Withdraw],
+    );
+    let wrong_program = divergences(EscrowFlavor::Vulnerable, &fee_deposit, true);
+    assert!(!wrong_program.is_empty(), "vulnerable escrow must diverge");
+    let wrong_model = divergences(EscrowFlavor::Corrected, &fee_deposit, false);
+    assert!(
+        !wrong_model.is_empty(),
+        "a model with the wrong rule must diverge"
+    );
+}
