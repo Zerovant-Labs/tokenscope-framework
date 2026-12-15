@@ -161,5 +161,5 @@ real-world prevalence. Whether the blocked deposits really are rejected is not r
 on those 6 hard negatives is one of the measured results. The accepted claim is limited to "on these 72 owned controls the
 divergence detector made no error, with the stated uncertainty".
 
-Rerun: `cargo test -p tokenscope-adapter --test reference_differential q24`. The repository lead decides acceptance. No
-composed input changed, so M04 is not triggered by this task.
+Rerun: `cargo test -p tokenscope-adapter --test reference_differential q24`. The repository lead decides acceptance. M04 was
+not executed. The lead decides whether the new fixture counts as a composed input.
