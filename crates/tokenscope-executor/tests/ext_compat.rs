@@ -1474,3 +1474,277 @@ fn x20_multiplier_update_denials_and_invalid_initial_multipliers() {
         1.5
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// framework-23 S01: token lifecycle against an independent integer model. The model below knows
+// nothing about Token-2022. It predicts balances, supply, freeze state, closure and which steps
+// are denied. After every step the decoded chain state must equal it exactly. Scope: one plain
+// mint with a freeze authority, owned synthetic accounts, the harness payer as every authority.
+// ---------------------------------------------------------------------------------------------
+
+use std::collections::BTreeMap;
+
+const FIXED_SUPPLY: u32 = TokenError::FixedSupply as u32;
+
+#[derive(Default)]
+struct LifeModel {
+    balances: BTreeMap<&'static str, u64>,
+    frozen: BTreeMap<&'static str, bool>,
+    supply: u64,
+    mint_authority_live: bool,
+    freeze_authority_live: bool,
+}
+
+impl LifeModel {
+    fn open(&mut self, name: &'static str) {
+        self.balances.insert(name, 0);
+        self.frozen.insert(name, false);
+    }
+    /// `Ok` when the step is permitted. `Err(label)` names the model's reason for denial.
+    fn mint(&mut self, to: &'static str, n: u64) -> Result<(), &'static str> {
+        if !self.mint_authority_live {
+            return Err("fixed supply");
+        }
+        if self.frozen[to] {
+            return Err("frozen");
+        }
+        *self.balances.get_mut(to).unwrap() += n;
+        self.supply += n;
+        Ok(())
+    }
+    fn transfer(
+        &mut self,
+        from: &'static str,
+        to: &'static str,
+        n: u64,
+    ) -> Result<(), &'static str> {
+        if self.frozen[from] || self.frozen[to] {
+            return Err("frozen");
+        }
+        if self.balances[from] < n {
+            return Err("insufficient");
+        }
+        *self.balances.get_mut(from).unwrap() -= n;
+        *self.balances.get_mut(to).unwrap() += n;
+        Ok(())
+    }
+    fn burn(&mut self, from: &'static str, n: u64) -> Result<(), &'static str> {
+        if self.frozen[from] {
+            return Err("frozen");
+        }
+        if self.balances[from] < n {
+            return Err("insufficient");
+        }
+        *self.balances.get_mut(from).unwrap() -= n;
+        self.supply -= n;
+        Ok(())
+    }
+    fn freeze(&mut self, who: &'static str, on: bool) -> Result<(), &'static str> {
+        if !self.freeze_authority_live {
+            return Err("no freeze authority");
+        }
+        self.frozen.insert(who, on);
+        Ok(())
+    }
+    fn close(&mut self, who: &'static str) -> Result<(), &'static str> {
+        if self.balances[who] != 0 {
+            return Err("has balance");
+        }
+        self.balances.remove(who);
+        self.frozen.remove(who);
+        Ok(())
+    }
+}
+
+#[test]
+fn s01_lifecycle_on_the_runtime_equals_an_independent_integer_model_at_every_step() {
+    let h = Harness::new();
+    let mint = h.create_mint_ext("life", &plain_plan()).unwrap();
+    let owners: BTreeMap<&'static str, Pubkey> = [("a", "alice"), ("b", "bob"), ("c", "carol")]
+        .into_iter()
+        .map(|(k, who)| (k, derive_address(who)))
+        .collect();
+    let accounts: BTreeMap<&'static str, Pubkey> = owners
+        .iter()
+        .map(|(k, owner)| (*k, h.create_token_account(k, &mint, owner).unwrap()))
+        .collect();
+    let mut m = LifeModel {
+        mint_authority_live: true,
+        freeze_authority_live: true,
+        ..LifeModel::default()
+    };
+    for name in ["a", "b", "c"] {
+        m.open(name);
+    }
+
+    // Equality of every observable quantity between model and chain.
+    let reconcile = |m: &LifeModel, label: &str| {
+        for name in ["a", "b", "c"] {
+            let at = accounts[name];
+            match m.balances.get(name) {
+                Some(&want) => {
+                    let view = h.token_account(&at).unwrap();
+                    assert_eq!(view.amount, want, "{label}: balance of {name}");
+                    assert_eq!(view.frozen, m.frozen[name], "{label}: frozen {name}");
+                }
+                None => assert_eq!(h.lamports_of(&at), None, "{label}: {name} must be closed"),
+            }
+        }
+        assert_eq!(h.mint_supply(&mint).unwrap(), m.supply, "{label}: supply");
+        // Supply equals the open balances plus nothing hidden: the model closes only empty accounts.
+        assert_eq!(
+            m.balances.values().sum::<u64>(),
+            m.supply,
+            "{label}: model sum"
+        );
+    };
+    // Run one chain instruction and require it to agree with the model's verdict.
+    let run = |ix: Instruction, verdict: Result<(), &'static str>, label: &str| {
+        let rep = h.execute_logged(&ix);
+        assert_eq!(
+            rep.error.is_none(),
+            verdict.is_ok(),
+            "{label}: {rep:?} vs {verdict:?}"
+        );
+        rep
+    };
+
+    reconcile(&m, "created");
+    let pay = h.payer();
+    let ok = |label: &str, r: Result<(), &'static str>| assert_eq!(r, Ok(()), "{label}");
+
+    // Mint, transfer, burn.
+    run(
+        ti::mint_to(&tok(), &mint, &accounts["a"], &pay, &[], 1_000).unwrap(),
+        m.mint("a", 1_000),
+        "mint a",
+    );
+    reconcile(&m, "minted");
+    let r = m.transfer("a", "b", 400);
+    run(
+        h.transfer_checked_ix(&accounts["a"], &mint, &accounts["b"], &owners["a"], 400, 6)
+            .unwrap(),
+        r,
+        "a->b",
+    );
+    reconcile(&m, "transferred");
+    let r = m.burn("b", 150);
+    run(
+        ti::burn_checked(&tok(), &accounts["b"], &mint, &owners["b"], &[], 150, 6).unwrap(),
+        r,
+        "burn b",
+    );
+    reconcile(&m, "burned");
+
+    // Expected denial: overdraw leaves the model and chain unchanged.
+    let r = m.transfer("c", "a", 1);
+    assert_eq!(r, Err("insufficient"));
+    let rep = run(
+        h.transfer_checked_ix(&accounts["c"], &mint, &accounts["a"], &owners["c"], 1, 6)
+            .unwrap(),
+        r,
+        "overdraw",
+    );
+    assert_eq!(code(&rep), Some(INSUFFICIENT));
+    reconcile(&m, "overdraw denied");
+
+    // Freeze: a frozen holder can neither send nor receive nor be minted to. Thaw restores.
+    ok("freeze", m.freeze("b", true));
+    run(
+        h.freeze_ix(&accounts["b"], &mint, true).unwrap(),
+        Ok(()),
+        "freeze b",
+    );
+    reconcile(&m, "frozen");
+    for (label, r, ix) in [
+        (
+            "send",
+            m.transfer("b", "a", 1),
+            h.transfer_checked_ix(&accounts["b"], &mint, &accounts["a"], &owners["b"], 1, 6)
+                .unwrap(),
+        ),
+        (
+            "receive",
+            m.transfer("a", "b", 1),
+            h.transfer_checked_ix(&accounts["a"], &mint, &accounts["b"], &owners["a"], 1, 6)
+                .unwrap(),
+        ),
+        (
+            "mint",
+            m.mint("b", 1),
+            ti::mint_to(&tok(), &mint, &accounts["b"], &pay, &[], 1).unwrap(),
+        ),
+    ] {
+        assert_eq!(r, Err("frozen"), "{label}");
+        let rep = run(ix, r, label);
+        assert_eq!(code(&rep), Some(FROZEN), "{label}: {rep:?}");
+    }
+    reconcile(&m, "frozen denials");
+    ok("thaw", m.freeze("b", false));
+    run(
+        h.freeze_ix(&accounts["b"], &mint, false).unwrap(),
+        Ok(()),
+        "thaw b",
+    );
+    let r = m.transfer("b", "c", 250);
+    run(
+        h.transfer_checked_ix(&accounts["b"], &mint, &accounts["c"], &owners["b"], 250, 6)
+            .unwrap(),
+        r,
+        "b->c",
+    );
+    reconcile(&m, "thawed and moved");
+
+    // Closure: a funded account cannot close, an emptied one can, and supply is unaffected.
+    let dest = derive_address("dest");
+    let close = |who: &'static str| {
+        ti::close_account(&tok(), &accounts[who], &dest, &owners[who], &[]).unwrap()
+    };
+    let r = m.close("c");
+    assert_eq!(r, Err("has balance"));
+    run(close("c"), r, "close funded");
+    reconcile(&m, "close denied");
+    let r = m.burn("c", 250);
+    run(
+        ti::burn_checked(&tok(), &accounts["c"], &mint, &owners["c"], &[], 250, 6).unwrap(),
+        r,
+        "burn c",
+    );
+    let r = m.close("c");
+    let lamports = h.lamports_of(&accounts["c"]).unwrap();
+    run(close("c"), r, "close empty");
+    assert_eq!(h.lamports_of(&dest), Some(lamports));
+    reconcile(&m, "closed");
+
+    // Authority lifecycle: renouncing the mint authority fixes the supply.
+    let renounce =
+        ti::set_authority(&tok(), &mint, None, AuthorityType::MintTokens, &pay, &[]).unwrap();
+    run(renounce, Ok(()), "renounce mint authority");
+    m.mint_authority_live = false;
+    let r = m.mint("a", 1);
+    assert_eq!(r, Err("fixed supply"));
+    let rep = run(
+        ti::mint_to(&tok(), &mint, &accounts["a"], &pay, &[], 1).unwrap(),
+        r,
+        "mint after renounce",
+    );
+    assert_eq!(code(&rep), Some(FIXED_SUPPLY), "{rep:?}");
+    reconcile(&m, "fixed supply");
+    // Renouncing the freeze authority removes the ability to freeze.
+    let renounce =
+        ti::set_authority(&tok(), &mint, None, AuthorityType::FreezeAccount, &pay, &[]).unwrap();
+    run(renounce, Ok(()), "renounce freeze authority");
+    m.freeze_authority_live = false;
+    let r = m.freeze("a", true);
+    assert_eq!(r, Err("no freeze authority"));
+    let rep = run(
+        h.freeze_ix(&accounts["a"], &mint, true).unwrap(),
+        r,
+        "freeze after renounce",
+    );
+    assert_eq!(code(&rep), Some(CANNOT_FREEZE), "{rep:?}");
+    reconcile(&m, "end");
+    // Final exact figures: 1_000 minted, 150 + 250 burned.
+    assert_eq!(m.supply, 600);
+    assert_eq!(h.mint_supply(&mint).unwrap(), 600);
+}

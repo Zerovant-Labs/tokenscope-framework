@@ -1711,3 +1711,426 @@ mod property_catalog_tests {
         );
     }
 }
+
+fn life_flow(
+    asset: &str,
+    account: &str,
+    kind: &str,
+    before: i128,
+    after: i128,
+) -> ObservedValueFlow {
+    flow(asset, account, "holder", kind, before, after)
+}
+
+fn life_step(index: usize, ok: bool, flows: Vec<ObservedValueFlow>) -> StepRecord {
+    let raw = raw_snap("00", 100);
+    generic_step(
+        index,
+        Action::generic(0),
+        ok,
+        Some(raw.clone()),
+        Some(raw),
+        Some(StepObservation {
+            value_flows: flows,
+            ..StepObservation::default()
+        }),
+    )
+}
+
+fn life_verdict(scope: &[&str], step: StepRecord) -> Verdict {
+    let mut reg = InvariantRegistry::empty();
+    reg.register(lifecycle_invariant(LifecycleScope::new(
+        scope.iter().copied(),
+    )));
+    reg.evaluate(&generic_trace(vec![step], vec![]))[0]
+        .verdict
+        .clone()
+}
+
+#[test]
+fn life_001_holds_for_mint_fee_transfer_and_burn_on_a_declared_asset() {
+    let mint = life_step(
+        0,
+        true,
+        vec![
+            life_flow("USD", "alice", "balance", 0, 1_000),
+            life_flow("USD", "mint", "supply", 0, 1_000),
+        ],
+    );
+    assert_eq!(life_verdict(&["USD"], mint), Verdict::Held);
+    // 100 moved with a 10 fee withheld: 90 arrives, supply is unchanged.
+    let fee_transfer = life_step(
+        1,
+        true,
+        vec![
+            life_flow("USD", "alice", "balance", 1_000, 900),
+            life_flow("USD", "bob", "balance", 0, 90),
+            life_flow("USD", "bob", "fee", 0, 10),
+            life_flow("USD", "mint", "supply", 1_000, 1_000),
+        ],
+    );
+    assert_eq!(life_verdict(&["USD"], fee_transfer), Verdict::Held);
+    let burn = life_step(
+        2,
+        true,
+        vec![
+            life_flow("USD", "bob", "balance", 90, 40),
+            life_flow("USD", "mint", "supply", 1_000, 950),
+        ],
+    );
+    assert_eq!(life_verdict(&["USD"], burn), Verdict::Held);
+}
+
+#[test]
+fn life_001_detects_inflation_leaks_negative_quantities_and_failed_step_changes() {
+    let inflate = life_step(
+        0,
+        true,
+        vec![
+            life_flow("USD", "alice", "balance", 0, 11),
+            life_flow("USD", "mint", "supply", 0, 10),
+        ],
+    );
+    assert!(matches!(
+        life_verdict(&["USD"], inflate),
+        Verdict::Violated { .. }
+    ));
+    // A transfer whose fee is not accounted for loses one unit.
+    let leak = life_step(
+        1,
+        true,
+        vec![
+            life_flow("USD", "alice", "balance", 100, 0),
+            life_flow("USD", "bob", "balance", 0, 99),
+        ],
+    );
+    assert!(matches!(
+        life_verdict(&["USD"], leak),
+        Verdict::Violated { .. }
+    ));
+    let negative = life_step(2, true, vec![life_flow("USD", "alice", "balance", 1, -1)]);
+    assert!(matches!(
+        life_verdict(&["USD"], negative),
+        Verdict::Violated { .. }
+    ));
+    let inconsistent = life_step(
+        3,
+        true,
+        vec![ObservedValueFlow {
+            delta: 5,
+            ..life_flow("USD", "alice", "balance", 1, 2)
+        }],
+    );
+    assert!(matches!(
+        life_verdict(&["USD"], inconsistent),
+        Verdict::Violated { .. }
+    ));
+    let failed_changed = life_step(4, false, vec![life_flow("USD", "alice", "balance", 5, 4)]);
+    assert!(matches!(
+        life_verdict(&["USD"], failed_changed),
+        Verdict::Violated { .. }
+    ));
+    let failed_clean = life_step(5, false, vec![life_flow("USD", "alice", "balance", 5, 5)]);
+    assert_eq!(life_verdict(&["USD"], failed_clean), Verdict::Held);
+}
+
+#[test]
+fn life_001_is_not_applicable_outside_its_declared_scope() {
+    let inflate = || {
+        life_step(
+            0,
+            true,
+            vec![
+                life_flow("USD", "alice", "balance", 0, 11),
+                life_flow("USD", "mint", "supply", 0, 10),
+            ],
+        )
+    };
+    // An asset the scenario did not declare complete is never judged, even when it would fail.
+    assert_eq!(life_verdict(&["EUR"], inflate()), Verdict::NotApplicable);
+    assert_eq!(life_verdict(&[], inflate()), Verdict::NotApplicable);
+    // A step with no observation, and an escrow-model trace, are not applicable.
+    let bare = generic_step(0, Action::generic(0), true, None, None, None);
+    assert_eq!(life_verdict(&["USD"], bare), Verdict::NotApplicable);
+    let mut reg = InvariantRegistry::empty();
+    reg.register(lifecycle_invariant(LifecycleScope::new(["USD"])));
+    let escrow = trace(vec![vulnerable_deposit()]);
+    assert!(reg.applicable_catalog(&escrow).is_empty());
+    assert_eq!(reg.evaluate(&escrow)[0].verdict, Verdict::NotApplicable);
+    // Not part of the default or extended registries.
+    assert_eq!(InvariantRegistry::default().len(), 6);
+    assert_eq!(InvariantRegistry::with_extended_invariants().len(), 13);
+}
+
+// ---- S06 governance and issuer policy ------------------------------------------------------
+
+fn change(
+    action: &str,
+    actor: &str,
+    role: &str,
+    target: &str,
+    detail: &str,
+) -> tokenscope_model::ObservedPrivilegeChange {
+    tokenscope_model::ObservedPrivilegeChange {
+        subject: format!("{target}.authority"),
+        action: action.into(),
+        actor: actor.into(),
+        actor_role: role.into(),
+        target: target.into(),
+        detail: detail.into(),
+    }
+}
+
+fn gov_step(
+    action: Action,
+    ok: bool,
+    changes: Vec<tokenscope_model::ObservedPrivilegeChange>,
+) -> StepRecord {
+    let raw = raw_snap("00", 100);
+    generic_step(
+        0,
+        action,
+        ok,
+        Some(raw.clone()),
+        Some(raw),
+        Some(StepObservation {
+            privilege_changes: changes,
+            ..StepObservation::default()
+        }),
+    )
+}
+
+fn policy() -> GovernancePolicy {
+    GovernancePolicy {
+        id: "synthetic-governance".into(),
+        version: "1".into(),
+        rules: vec![
+            RoleRule {
+                action: "authority_change".into(),
+                target: "mint".into(),
+                allowed_roles: vec!["admin".into()],
+                allowed_new_values: Some(vec!["Some(treasury)".into(), "None".into()]),
+            },
+            RoleRule {
+                action: "token_owner_change".into(),
+                target: "vault".into(),
+                allowed_roles: vec!["admin".into(), "depositor".into()],
+                allowed_new_values: None,
+            },
+        ],
+        owners: BTreeMap::from([("mint".to_string(), "issuer".to_string())]),
+        required_approvals: 1,
+    }
+}
+
+fn gov_verdict(policy: GovernancePolicy, step: StepRecord) -> Verdict {
+    let mut reg = InvariantRegistry::empty();
+    reg.register(governance_invariant(policy).unwrap());
+    reg.evaluate(&generic_trace(vec![step], vec![]))[0]
+        .verdict
+        .clone()
+}
+
+#[test]
+fn gov_001_holds_for_declared_role_owner_and_destination_transitions() {
+    let ok = gov_step(
+        Action::generic(0),
+        true,
+        vec![
+            change(
+                "authority_change",
+                "issuer",
+                "admin",
+                "mint",
+                "Some(issuer) -> Some(treasury)",
+            ),
+            change("token_owner_change", "bob", "depositor", "vault", "A -> B"),
+        ],
+    );
+    assert_eq!(gov_verdict(policy(), ok), Verdict::Held);
+    // A step with an observation and no transition conforms.
+    assert_eq!(
+        gov_verdict(policy(), gov_step(Action::generic(0), true, vec![])),
+        Verdict::Held
+    );
+    // Clearing to None is a declared destination.
+    let renounce = gov_step(
+        Action::generic(0),
+        true,
+        vec![change(
+            "authority_change",
+            "issuer",
+            "admin",
+            "mint",
+            "Some(treasury) -> None",
+        )],
+    );
+    assert_eq!(gov_verdict(policy(), renounce), Verdict::Held);
+}
+
+#[test]
+fn gov_001_rejects_wrong_roles_undeclared_transitions_owners_and_destinations() {
+    let cases = [
+        // role boundary
+        change(
+            "authority_change",
+            "issuer",
+            "depositor",
+            "mint",
+            "Some(issuer) -> None",
+        ),
+        // undeclared action and undeclared target
+        change("delegate_change", "issuer", "admin", "mint", "A -> B"),
+        change(
+            "authority_change",
+            "issuer",
+            "admin",
+            "escrow_state",
+            "A -> B",
+        ),
+        // owner boundary: an admin who is not the declared owner of `mint`
+        change(
+            "authority_change",
+            "carol",
+            "admin",
+            "mint",
+            "Some(issuer) -> None",
+        ),
+        // destination boundary
+        change(
+            "authority_change",
+            "issuer",
+            "admin",
+            "mint",
+            "Some(issuer) -> Some(mallory)",
+        ),
+    ];
+    for c in cases {
+        let step = gov_step(Action::generic(0), true, vec![c.clone()]);
+        assert!(
+            matches!(gov_verdict(policy(), step), Verdict::Violated { .. }),
+            "{c:?}"
+        );
+    }
+}
+
+#[test]
+fn gov_001_requires_failed_and_expected_rejection_steps_to_change_nothing() {
+    let c = change(
+        "authority_change",
+        "issuer",
+        "admin",
+        "mint",
+        "Some(issuer) -> None",
+    );
+    let failed = gov_step(Action::generic(0), false, vec![c.clone()]);
+    assert!(matches!(
+        gov_verdict(policy(), failed),
+        Verdict::Violated { .. }
+    ));
+    // An action the target must reject that succeeds and moves an authority is a violation.
+    let accepted = gov_step(Action::UnauthorizedWithdraw, true, vec![c]);
+    assert!(matches!(
+        gov_verdict(policy(), accepted),
+        Verdict::Violated { .. }
+    ));
+    let clean = gov_step(Action::UnauthorizedWithdraw, true, vec![]);
+    assert_eq!(gov_verdict(policy(), clean), Verdict::Held);
+    // No observation and an escrow trace are not applicable.
+    let bare = generic_step(0, Action::generic(0), true, None, None, None);
+    assert_eq!(gov_verdict(policy(), bare), Verdict::NotApplicable);
+    let mut reg = InvariantRegistry::empty();
+    reg.register(governance_invariant(policy()).unwrap());
+    assert_eq!(
+        reg.evaluate(&trace(vec![vulnerable_deposit()]))[0].verdict,
+        Verdict::NotApplicable
+    );
+}
+
+#[test]
+fn gov_001_refuses_policies_it_cannot_evaluate() {
+    let mut multi = policy();
+    multi.required_approvals = 2;
+    assert!(matches!(
+        governance_invariant(multi),
+        Err(GovernanceError::ApprovalsUnobservable { required: 2 })
+    ));
+    let mut dup = policy();
+    dup.rules.push(dup.rules[0].clone());
+    assert!(matches!(
+        governance_invariant(dup),
+        Err(GovernanceError::DuplicateRule { .. })
+    ));
+    let mut empty = policy();
+    empty.rules[0].allowed_roles.clear();
+    assert!(matches!(
+        governance_invariant(empty),
+        Err(GovernanceError::EmptyRoles { .. })
+    ));
+    let mut anonymous = policy();
+    anonymous.id.clear();
+    assert!(matches!(
+        governance_invariant(anonymous),
+        Err(GovernanceError::MissingIdentity)
+    ));
+}
+
+fn sample_policy(unlisted: &str) -> tokenscope_model::compatibility_profile::IssuerPolicyProfile {
+    let spec = include_str!("../../../docs/specifications/compatibility-profile.md");
+    let json = spec
+        .split("## Synthetic issuer policy profile")
+        .nth(1)
+        .and_then(|s| s.split("```json\n").nth(1))
+        .and_then(|s| s.split("\n```").next())
+        .expect("sample JSON")
+        .replace(
+            "\"unlisted_extensions\": \"prohibited\"",
+            &format!("\"unlisted_extensions\": \"{unlisted}\""),
+        );
+    tokenscope_model::compatibility_profile::IssuerPolicyProfile::from_json(&json).unwrap()
+}
+
+#[test]
+fn issuer_policy_conformance_checks_required_prohibited_and_unlisted_stances() {
+    let policy = sample_policy("prohibited");
+    // Required present, permitted present: conforms.
+    assert!(issuer_policy_conformance(&policy, &["TransferFeeConfig", "Pausable"]).is_empty());
+    let kinds = |observed: &[&str], p: &_| -> Vec<(String, ConformanceKind)> {
+        issuer_policy_conformance(p, observed)
+            .into_iter()
+            .map(|c| (c.extension, c.kind))
+            .collect()
+    };
+    assert_eq!(
+        kinds(&["Pausable"], &policy),
+        vec![("TransferFeeConfig".into(), ConformanceKind::RequiredMissing)]
+    );
+    assert_eq!(
+        kinds(&["TransferFeeConfig", "PermanentDelegate"], &policy),
+        vec![(
+            "PermanentDelegate".into(),
+            ConformanceKind::ProhibitedPresent
+        )]
+    );
+    // An unnamed extension is prohibited under this policy. A name outside the pinned list is not judged.
+    assert_eq!(
+        kinds(
+            &["TransferFeeConfig", "NonTransferable", "FutureExt"],
+            &policy
+        ),
+        vec![
+            ("FutureExt".into(), ConformanceKind::UnknownName),
+            (
+                "NonTransferable".into(),
+                ConformanceKind::UnlistedProhibited
+            ),
+        ]
+    );
+    // Under an out-of-scope policy the same unnamed extension is reported, not a violation.
+    let lenient = sample_policy("out_of_scope");
+    let found = issuer_policy_conformance(&lenient, &["TransferFeeConfig", "NonTransferable"]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].kind, ConformanceKind::UnlistedOutOfScope);
+    assert!(found.iter().all(|c| !c.kind.is_violation()));
+    assert!(ConformanceKind::RequiredMissing.is_violation());
+}
