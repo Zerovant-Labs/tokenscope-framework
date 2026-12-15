@@ -7,7 +7,12 @@
 //!
 //! [`GenericBatchSpec`]: crate::GenericBatchSpec
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
+use tokenscope_model::compatibility_profile::{PropertyIdentity, PropertyProducer};
+use tokenscope_model::evidence_view::Evidence;
+use tokenscope_model::{ModelError, RequiredPropertyOutcome};
 
 use crate::generic_sbf::{SbfCallObservation, SbfCallSpec};
 
@@ -125,12 +130,221 @@ fn measure(obs: &SbfCallObservation, q: &QuantitySpec) -> Result<i128, String> {
         }
         (Some(_), other) => return Err(format!("unknown measure `{other}`")),
     };
-    Ok(if q.negate { -value } else { value })
+    if q.negate {
+        value
+            .checked_neg()
+            .ok_or_else(|| "negated quantity is outside signed 128-bit range".into())
+    } else {
+        Ok(value)
+    }
 }
 
 fn describe(q: &QuantitySpec) -> String {
     let sign = if q.negate { "-" } else { "" };
     format!("{sign}{}.{}.{}", q.account, q.kind, q.measure)
+}
+
+/// PROPERTY-1 v1 batch ledger for a specific canonical spec and observation sequence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BatchPropertyEvidence {
+    /// PROPERTY-1 contract version.
+    pub schema_version: u32,
+    /// Target from the spec and result.
+    pub target_id: String,
+    /// SHA-256 of the canonical typed spec JSON.
+    pub spec_sha256: String,
+    /// SHA-256 of the canonical ordered observations JSON.
+    pub observations_sha256: String,
+    /// Evidence ordered by check and call position.
+    pub records: Vec<BatchPropertyRecord>,
+}
+
+/// An evaluation within the batch-check namespace. A CheckSpec is an expectation,
+/// and supplies no required-profile denominator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BatchPropertyRecord {
+    /// Exact batch definition identity.
+    pub property: PropertyIdentity,
+    /// Position in the saved call sequence.
+    pub step_index: usize,
+    /// Selector/status/quantity expectation.
+    pub expected: CheckSpec,
+    /// Availability of the paired observation.
+    pub observation: Evidence<()>,
+    /// Producer's reason for applicability when established.
+    pub applicability_reason: Evidence<String>,
+    /// Recorded result.
+    pub outcome: RequiredPropertyOutcome,
+    /// Signed measured operands when the comparison ran, in decimal.
+    pub operands: Evidence<[String; 2]>,
+}
+
+struct CheckResult {
+    outcome: RequiredPropertyOutcome,
+    operands: Evidence<[String; 2]>,
+    finding: Option<String>,
+}
+
+fn check_result(
+    check: &CheckSpec,
+    call: &SbfCallSpec,
+    obs: &SbfCallObservation,
+    index: usize,
+) -> CheckResult {
+    use RequiredPropertyOutcome::{Held, Inapplicable, Unknown, Violated};
+    let step = call.fn_name.as_deref().unwrap_or("call");
+    let result = |outcome, finding| CheckResult {
+        outcome,
+        finding,
+        operands: Evidence::Absent,
+    };
+    if check
+        .step
+        .as_ref()
+        .is_some_and(|step| call.fn_name.as_ref() != Some(step))
+    {
+        return result(
+            Inapplicable {
+                reason: Some("call_selector_mismatch".into()),
+            },
+            None,
+        );
+    }
+    if check.must_succeed && obs.status != "ok" {
+        let message = format!("step {index} `{step}` reverted: {}", obs.revert_reason);
+        return result(
+            Violated {
+                observed: message.clone(),
+            },
+            Some(message),
+        );
+    }
+    let (Some(left), Some(right)) = (&check.left, &check.right) else {
+        return if check.must_succeed && check.left.is_none() && check.right.is_none() {
+            result(Held, None)
+        } else {
+            result(
+                Unknown {
+                    reason: "comparison_expectation_incomplete".into(),
+                },
+                None,
+            )
+        };
+    };
+    let (left_value, right_value) = match (measure(obs, left), measure(obs, right)) {
+        (Ok(left), Ok(right)) => (left, right),
+        (Err(error), _) | (_, Err(error)) => {
+            let message = format!("step {index}: cannot evaluate: {error}");
+            return CheckResult {
+                outcome: Unknown {
+                    reason: message.clone(),
+                },
+                finding: Some(message),
+                operands: Evidence::Unavailable,
+            };
+        }
+    };
+    let (op, held) = match check.op.as_str() {
+        "le" => ("<=", left_value <= right_value),
+        "ge" => (">=", left_value >= right_value),
+        _ => ("==", left_value == right_value),
+    };
+    let operands = Evidence::observed([left_value.to_string(), right_value.to_string()]);
+    if held {
+        return CheckResult {
+            outcome: Held,
+            operands,
+            finding: None,
+        };
+    }
+    let sign = if left_value < right_value { "-" } else { "" };
+    let magnitude = left_value.abs_diff(right_value);
+    let message = format!(
+        "step {index} `{step}`: expected {} {op} {}, observed {left_value} vs {right_value} (difference {sign}{magnitude})",
+        describe(left),
+        describe(right),
+    );
+    CheckResult {
+        outcome: Violated {
+            observed: message.clone(),
+        },
+        operands,
+        finding: Some(message),
+    }
+}
+
+/// Evaluate saved observations against the exact supplied typed batch spec, without
+/// executing its calls. Legacy findings are not used to infer successful checks.
+pub fn evaluate_batch_evidence(
+    spec: &crate::GenericBatchSpec,
+    output: &crate::GenericBatchOutput,
+) -> Result<BatchPropertyEvidence, ModelError> {
+    let mut ids = BTreeSet::new();
+    if spec.config.target_id.trim().is_empty()
+        || spec.config.target_id != output.target_id
+        || output.steps.len() > spec.calls.len()
+        || output
+            .steps
+            .iter()
+            .any(|step| !matches!(step.status.as_str(), "ok" | "reverted"))
+        || spec
+            .checks
+            .iter()
+            .any(|check| check.id.trim().is_empty() || !ids.insert(&check.id))
+    {
+        return Err(ModelError::Malformed(
+            "batch target, call positions or check identities do not resolve".into(),
+        ));
+    }
+    let digest = |bytes: Result<Vec<u8>, serde_json::Error>| {
+        bytes
+            .map(|bytes| tokenscope_executor::sha256_hex(&bytes))
+            .map_err(|error| ModelError::Malformed(error.to_string()))
+    };
+    let spec_sha256 = digest(serde_json::to_vec(spec))?;
+    let observations_sha256 = digest(serde_json::to_vec(&output.steps))?;
+    let mut records = Vec::new();
+    for check in &spec.checks {
+        for (step_index, call) in spec.calls.iter().enumerate() {
+            let paired = output.steps.get(step_index);
+            let (outcome, operands) = paired.map_or(
+                (RequiredPropertyOutcome::Missing, Evidence::Unavailable),
+                |step| {
+                    let result = check_result(check, call, step, step_index);
+                    (result.outcome, result.operands)
+                },
+            );
+            let applicability_reason = match &outcome {
+                RequiredPropertyOutcome::Held | RequiredPropertyOutcome::Violated { .. } => {
+                    Evidence::observed("paired_call_matches_selector".into())
+                }
+                RequiredPropertyOutcome::Inapplicable { reason } => {
+                    Evidence::optional(reason.clone(), Evidence::Unknown)
+                }
+                _ => Evidence::Unknown,
+            };
+            records.push(BatchPropertyRecord {
+                property: PropertyIdentity {
+                    producer_namespace: PropertyProducer::BatchCheck,
+                    property_id: check.id.clone(),
+                    definition_version: format!("batch-spec/{spec_sha256}"),
+                },
+                step_index,
+                expected: check.clone(),
+                outcome,
+                applicability_reason,
+                operands,
+                observation: Evidence::optional(paired.map(|_| ()), Evidence::Missing),
+            });
+        }
+    }
+    Ok(BatchPropertyEvidence {
+        schema_version: 1,
+        target_id: output.target_id.clone(),
+        spec_sha256,
+        observations_sha256,
+        records,
+    })
 }
 
 /// Evaluate `checks` against the executed `calls` and their observations.
@@ -142,12 +356,7 @@ pub fn evaluate_checks(
     let mut findings = Vec::new();
     for check in checks {
         for (index, (call, obs)) in calls.iter().zip(steps).enumerate() {
-            if let Some(step) = &check.step
-                && call.fn_name.as_deref() != Some(step.as_str())
-            {
-                continue;
-            }
-            let mut fail = |message: String| {
+            if let Some(message) = check_result(check, call, obs, index).finding {
                 findings.push(CheckFinding {
                     rule_id: check.id.clone(),
                     title: check.title.clone(),
@@ -157,43 +366,6 @@ pub fn evaluate_checks(
                     message,
                     location: check.location.clone(),
                 });
-            };
-            if check.must_succeed && obs.status != "ok" {
-                fail(format!(
-                    "step {index} `{}` reverted: {}",
-                    call.fn_name.as_deref().unwrap_or("call"),
-                    obs.revert_reason
-                ));
-                continue;
-            }
-            let (Some(l), Some(r)) = (&check.left, &check.right) else {
-                continue;
-            };
-            let (lv, rv) = match (measure(obs, l), measure(obs, r)) {
-                (Ok(lv), Ok(rv)) => (lv, rv),
-                (Err(e), _) | (_, Err(e)) => {
-                    fail(format!("step {index}: cannot evaluate: {e}"));
-                    continue;
-                }
-            };
-            let holds = match check.op.as_str() {
-                "le" => lv <= rv,
-                "ge" => lv >= rv,
-                _ => lv == rv,
-            };
-            if !holds {
-                let op = match check.op.as_str() {
-                    "le" => "<=",
-                    "ge" => ">=",
-                    _ => "==",
-                };
-                fail(format!(
-                    "step {index} `{}`: expected {} {op} {}, observed {lv} vs {rv} (difference {})",
-                    call.fn_name.as_deref().unwrap_or("call"),
-                    describe(l),
-                    describe(r),
-                    lv - rv
-                ));
             }
         }
     }

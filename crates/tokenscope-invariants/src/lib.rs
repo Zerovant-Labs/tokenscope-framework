@@ -9,7 +9,9 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use tokenscope_model::compatibility_profile::{CompatibilityProfile, ProfileScope};
+use tokenscope_model::compatibility_profile::{
+    CompatibilityProfile, ProfileScope, PropertyIdentity, PropertyProducer,
+};
 use tokenscope_model::{
     Action, ExecutionTrace, Finding, ModelError, ObservationModel, OutcomeClass, Reproduction,
     SCHEMA_VERSION, Scenario, Severity, StateDelta, StepObservation, StepRecord, StepStatus,
@@ -1422,7 +1424,11 @@ impl InvariantRegistry {
                 &requirement.step_positions,
                 requirement.allow_inapplicable,
             );
-            let definition = self.resolve_requirement(requirement, trace.observation_model);
+            let definition = self.resolve_requirement(
+                &requirement.property_id,
+                &requirement.definition_version,
+                trace.observation_model,
+            );
             if let Ok((_, invariant)) = definition {
                 let def = invariant.def();
                 record.expected = Some(def.expected.into());
@@ -1455,9 +1461,25 @@ impl InvariantRegistry {
         evaluations
     }
 
+    /// Resolve a PROPERTY-1 identity within this registry and observation model.
+    /// Batch identities and ambiguous campaign definitions have no resolution.
+    pub fn resolve_property(
+        &self,
+        identity: &PropertyIdentity,
+        model: ObservationModel,
+    ) -> Option<InvariantDef> {
+        if identity.producer_namespace != PropertyProducer::CampaignRegistry {
+            return None;
+        }
+        self.resolve_requirement(&identity.property_id, &identity.definition_version, model)
+            .ok()
+            .map(|(_, invariant)| invariant.def())
+    }
+
     fn resolve_requirement(
         &self,
-        requirement: &RequiredProperty,
+        property_id: &str,
+        definition_version: &str,
         model: ObservationModel,
     ) -> Result<(usize, &dyn Invariant), Option<&'static str>> {
         let mut candidates = self
@@ -1465,11 +1487,11 @@ impl InvariantRegistry {
             .iter()
             .enumerate()
             .filter_map(|(index, invariant)| {
-                if invariant.def().id != requirement.property_id {
+                if invariant.def().id != property_id {
                     return None;
                 }
                 match invariant.definition_version(model) {
-                    Some(version) if version == requirement.definition_version => {
+                    Some(version) if version == definition_version => {
                         Some(Ok((index, invariant.as_ref())))
                     }
                     None => Some(Err(Some("definition_version_unknown"))),
