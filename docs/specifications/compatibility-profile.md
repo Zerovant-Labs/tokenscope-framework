@@ -94,3 +94,121 @@ This example exercises the schema and version checks. Its identifiers and digest
   ]
 }
 ```
+
+## Issuer policy profiles (X27)
+
+An issuer policy profile is a declarative template that sits below a PROFILE-1 declaration. The issuer supplies the
+policy. Framework defines the shape, validates the declaration and binds it to a PROFILE-1 declaration. The profile
+never decides a disposition and carries no certification authority. PROFILE-1 v1 stays unchanged.
+
+### Contract
+
+`kind: "issuer_policy_profile"` with `schema_version: 1` (`ISSUER_POLICY_VERSION`). The kind and version are read
+before the payload, and unknown fields are rejected. The `profile.id` and `profile.version` identify an immutable
+declaration, independent of the schema version, PROFILE-1 and PROPERTY-1.
+
+| Field | Meaning |
+| --- | --- |
+| `issuer_policy` | The issuer's declaration ID, version and SHA-256 of the exact policy bytes. The same type as PROFILE-1. |
+| `declared_extensions` | Distinct stances, `required`, `permitted` or `prohibited`, for names in `DECLARABLE_EXTENSIONS`. Those are the 28 `ExtensionType` names in the [pinned inventory](../supported-extensions.md#extension-inventory-x25). Naming an extension does not claim it is supported. |
+| `unlisted_extensions` | `prohibited` or `out_of_scope` for extensions the policy does not name. |
+| `prerequisites` | Distinct conditions, each stated so an independent party can verify it, to check before an assessment applies. |
+| `supported_versions` | Program ELF SHA-256 digests and runtime names with versions for which the policy is declared. |
+| `assessment_scope` | A PROFILE-1 campaign or batch scope. |
+| `required_checks` | PROPERTY-1 identities (namespace, ID, definition version) and distinct zero-based positions, in the namespace that matches the scope. |
+| `exclusions`, `validity` | Same meaning as PROFILE-1. Validity is an inclusive `not_before` and an exclusive `expires_at`. |
+
+Validation also rejects a policy that requires both members of an extension pair the pinned runtime rejects
+(`InterestBearingConfig` with `ScaledUiAmount`). Other pairs are not checked. The
+[composition matrix](../supported-extensions.md#composition-matrix-x26) records the observed pairs.
+
+`IssuerPolicyProfile::bind(profile, target, runtime)` creates the PROFILE-1 declaration for one target and runtime.
+It fails unless the binary digest and the runtime name and version appear in `supported_versions`. The caller supplies
+the new immutable PROFILE-1 identity. Scope, exclusions, validity, policy reference and required checks copy over
+unchanged.
+
+### Changes and migration
+
+A change to a stance, prerequisite, supported version, scope, check or validity period needs a new profile version.
+Keep earlier versions for historical reads and assess again against the new bound declaration. A breaking change to
+the JSON shape needs a new schema version, and version-1 readers keep their interpretation. The reader for
+`compatibility_profile` v1 rejects this kind, and the reader for this kind rejects PROFILE-1 documents.
+
+## Synthetic issuer policy profile
+
+All identifiers and digests are synthetic. The `specification_sample_is_a_valid_issuer_policy_profile` unit test reads this block
+from this file, so the sample cannot drift from the validator.
+
+```json
+{
+  "kind": "issuer_policy_profile",
+  "schema_version": 1,
+  "profile": {"id": "synthetic-issuer-policy", "version": "1"},
+  "issuer_policy": {
+    "declaration": {"id": "synthetic-issuer", "version": "1"},
+    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  },
+  "declared_extensions": [
+    {"extension": "TransferFeeConfig", "stance": "required"},
+    {"extension": "Pausable", "stance": "permitted"},
+    {"extension": "PermanentDelegate", "stance": "prohibited"}
+  ],
+  "unlisted_extensions": "prohibited",
+  "prerequisites": [
+    {"id": "elf-identity", "statement": "The assessed program binary hash is among the supported versions."}
+  ],
+  "supported_versions": {
+    "program_elf_sha256": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+    "runtimes": [{"name": "synthetic-runtime", "versions": ["1"]}]
+  },
+  "assessment_scope": {
+    "kind": "campaign",
+    "observation_model": "generic",
+    "scenario_ids": ["sc_0123456789abcdef"]
+  },
+  "exclusions": [
+    {"subject": "batch transfers", "reason": "This scope covers single transfers."}
+  ],
+  "validity": {"not_before": 1700000000, "expires_at": 1900000000},
+  "required_checks": [
+    {
+      "property": {
+        "producer_namespace": "campaign_registry",
+        "property_id": "INV-CUST-001",
+        "definition_version": "synthetic-catalog/1"
+      },
+      "positions": [0],
+      "allow_inapplicable": false
+    }
+  ]
+}
+```
+
+### Limitations
+
+* The profile records an issuer's declaration. A held required check shows that the saved scenarios passed within the
+  declared scope. It is not an assessment of the issuer's real deployment or a statement of universal security.
+* Extension stances are not evaluated by this module. The checks listed in `required_checks` decide the outcome.
+  A `required` stance with no matching check is an unevidenced declaration.
+* Stance names are validated against the pinned 28-name list only. A newer interface needs a new schema or list revision.
+* `bind` verifies the binary and runtime lists. It does not read the ELF or prove the observed identity. PROFILE-1
+  assessment compares that identity.
+* The pair check covers one runtime-rejected pair. Combination behavior beyond the observed matrix is untested.
+* Only the campaign assessment path has an adapter. Batch scopes validate but have no evaluator.
+
+### Handoff to `tokenscope-scan:X28`
+
+PROFILE-1 → `tokenscope-framework:S01`, `tokenscope-framework:S06`, `tokenscope-scan:X28`.
+
+1. Consume `tokenscope_model::compatibility_profile::{IssuerPolicyProfile, ISSUER_POLICY_VERSION}` at the Framework
+   revision recorded in the HANDOFF-1 receipt. Read with `IssuerPolicyProfile::from_json`. Reject any other kind or version.
+2. Call `bind` with Scan's observed `ProfileTarget` and `ProfileRuntime` and a new immutable `VersionedId`. A failure
+   means the binary or runtime is unsupported for that policy.
+3. Assess the bound `CompatibilityProfile` by the PROFILE-1 path above, with Scan's `ObservedProfileContext` and the
+   Q23 required-property summary. Scan supplies observed metadata only. Disposition and reason come from
+   `CompatibilityProfile::assess`.
+4. Accept X28 results only against the accepted policy profile version, the PROFILE-1 declaration produced by `bind`
+   and the PROPERTY-1 catalog named by `required_checks`.
+5. Sample: the synthetic block above. It is the only approved sample for X28 until Framework publishes a corpus.
+   Its SHA-256 over the JSON text between the fences, without the final newline, is
+   `7bd654edd59c15a8359a772e5d0116dadf549e8fe878ecd0918a9b4be9e7c8e6`.
