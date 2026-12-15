@@ -1320,4 +1320,138 @@ mod deterministic_evidence {
             }
         }
     }
+    fn capture_platform(directory: &Path) -> Result<(&'static str, &'static str), String> {
+        let platform =
+            fs::read_to_string(directory.join("platform.txt")).map_err(|e| e.to_string())?;
+        match platform
+            .lines()
+            .find_map(|line| line.strip_prefix("host: "))
+        {
+            Some("aarch64-apple-darwin") => Ok(("macos", "aarch64")),
+            Some("x86_64-unknown-linux-gnu") => Ok(("linux", "x86_64")),
+            _ => Err("no reviewed host identity in platform.txt".into()),
+        }
+    }
+
+    fn verify_control_dirs(left: &Path, right: &Path) -> Result<(), String> {
+        let read = |directory: &Path, name: &str| {
+            fs::read_to_string(directory.join(name)).map_err(|e| format!("{name}: {e}"))
+        };
+        if read(left, "identity.txt")? != read(right, "identity.txt")? {
+            return Err("compiler, runtime, control or loaded ELF identity mismatch".into());
+        }
+        let left_host = capture_platform(left)?;
+        let right_host = capture_platform(right)?;
+        for (name, _) in CONTROLS {
+            let raw_name = format!("{name}.json");
+            let normalized_name = format!("{name}.canonical.json");
+            let mut raw_outputs = Vec::new();
+            let mut canonical_outputs = Vec::new();
+            for (directory, (os, arch)) in [(left, left_host), (right, right_host)] {
+                let raw = read(directory, &raw_name)?;
+                let campaign = Campaign::from_json(&raw).map_err(|e| e.to_string())?;
+                if campaign.runs.is_empty()
+                    || campaign.runs.iter().any(|run| {
+                        run.trace
+                            .as_ref()
+                            .and_then(|trace| trace.environment.as_ref())
+                            .is_none_or(|environment| {
+                                environment.host_os != os || environment.host_arch != arch
+                            })
+                    })
+                {
+                    return Err(format!(
+                        "{name}: raw environment does not match host receipt"
+                    ));
+                }
+                let canonical = read(directory, &normalized_name)?;
+                if normalized(campaign) != canonical {
+                    return Err(format!(
+                        "{name}: canonical evidence does not match raw evidence"
+                    ));
+                }
+                raw_outputs.push(raw);
+                canonical_outputs.push(canonical);
+            }
+            if canonical_outputs[0] != canonical_outputs[1] {
+                return Err(format!(
+                    "{name}: serialized evidence differs beyond the host fields"
+                ));
+            }
+            if left_host == right_host && raw_outputs[0] != raw_outputs[1] {
+                return Err(format!(
+                    "{name}: raw bytes differ for the same host identity"
+                ));
+            }
+        }
+        if read(left, "results.tsv")? != read(right, "results.tsv")? {
+            return Err("recorded outcome or comparison digest differs".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn v14_verifies_saved_control_receipts() {
+        if let Some(reference) = std::env::var_os("TOKENSCOPE_CONTROL_REFERENCE") {
+            let current =
+                std::env::var_os("TOKENSCOPE_CONTROL_DIR").expect("set TOKENSCOPE_CONTROL_DIR");
+            verify_control_dirs(Path::new(&reference), Path::new(&current)).unwrap();
+        }
+
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        let raw = Campaign::from_json(include_str!(
+            "../../../fixtures/saved-evidence/campaign-v1.json"
+        ))
+        .unwrap();
+        for (directory, host, os, arch) in [
+            (left.path(), "aarch64-apple-darwin", "macos", "aarch64"),
+            (right.path(), "x86_64-unknown-linux-gnu", "linux", "x86_64"),
+        ] {
+            fs::write(directory.join("identity.txt"), "synthetic matching scope").unwrap();
+            fs::write(directory.join("platform.txt"), format!("host: {host}\n")).unwrap();
+            fs::write(directory.join("results.tsv"), "synthetic equal results").unwrap();
+            let mut campaign = raw.clone();
+            campaign.runs[0].trace.as_mut().unwrap().environment =
+                Some(tokenscope_model::trace::ExecutionEnvironment {
+                    schema_version: tokenscope_model::trace::PROVENANCE_VERSION,
+                    adapter_name: "synthetic".into(),
+                    adapter_version: "1".into(),
+                    framework_version: "1".into(),
+                    producer_revision: tokenscope_model::evidence_view::Evidence::Unknown,
+                    runtime: tokenscope_model::evidence_view::Evidence::Unavailable,
+                    host_os: os.into(),
+                    host_arch: arch.into(),
+                    max_scenario_actions: 64,
+                    profile: tokenscope_model::evidence_view::Evidence::Unknown,
+                    no_adapter_config: true,
+                });
+            for (name, _) in CONTROLS {
+                fs::write(directory.join(format!("{name}.json")), campaign.to_json()).unwrap();
+                fs::write(
+                    directory.join(format!("{name}.canonical.json")),
+                    normalized(campaign.clone()),
+                )
+                .unwrap();
+            }
+        }
+        verify_control_dirs(left.path(), right.path()).unwrap();
+        fs::write(right.path().join("identity.txt"), "different runtime").unwrap();
+        assert!(
+            verify_control_dirs(left.path(), right.path())
+                .unwrap_err()
+                .contains("identity mismatch")
+        );
+        fs::write(
+            right.path().join("identity.txt"),
+            "synthetic matching scope",
+        )
+        .unwrap();
+        fs::write(right.path().join("corrected.canonical.json"), "{}").unwrap();
+        assert!(
+            verify_control_dirs(left.path(), right.path())
+                .unwrap_err()
+                .contains("does not match raw evidence")
+        );
+    }
 }

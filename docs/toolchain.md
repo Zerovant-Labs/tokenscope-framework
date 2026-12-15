@@ -90,3 +90,18 @@ host OS and architecture inside the environment. The raw artifact retains
 these fields. A differing control, toolchain revision, lock, ELF digest or
 runtime version is a scope mismatch. Host identity explains an expected raw
 difference and remains available in the raw evidence and receipt.
+
+## V14 verification of saved controls
+
+Set `TOKENSCOPE_CONTROL_REFERENCE` and `TOKENSCOPE_CONTROL_DIR` to two captured
+E11 directories, then run `v14_verifies_saved_control_receipts` in the core
+acceptance suite. The verifier checks exact identity before comparing bytes,
+and derives comparison JSON again from the original campaign. A same-host
+pair must also match the complete raw bytes. The verifier accepts recorded
+macOS arm64 and Linux x86-64 host identities for this control.
+
+Two independent captures were compared locally on Darwin arm64. A synthetic
+pair tests the handling of host metadata and rejects counterexamples with
+mismatched runtime identity or modified comparison bytes. The synthetic pair
+is a verifier regression and carries no Linux execution evidence. The local
+Docker daemon was unavailable.
