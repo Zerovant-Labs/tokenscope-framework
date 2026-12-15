@@ -333,3 +333,141 @@ impl Harness {
             .filter(|lamports| *lamports > 0)
     }
 }
+
+/// Decoded `InterestBearingConfig` fields, with raw integer rates and timestamps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InterestBearingView {
+    /// Authority that can update the rate, or `None` when fixed.
+    pub rate_authority: Option<Pubkey>,
+    /// Unix timestamp at initialization.
+    pub initialization_timestamp: i64,
+    /// Time-weighted average rate before the last update, in basis points.
+    pub pre_update_average_rate: i16,
+    /// Unix timestamp of the last rate update.
+    pub last_update_timestamp: i64,
+    /// Current rate in basis points.
+    pub current_rate: i16,
+}
+
+/// Decoded `ScaledUiAmountConfig` fields. Multipliers keep their exact `f64` bit patterns.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScaledUiAmountView {
+    /// Authority that can update the multiplier, or `None` when fixed.
+    pub authority: Option<Pubkey>,
+    /// Multiplier in force before `new_multiplier_effective_timestamp`.
+    pub multiplier: f64,
+    /// Unix timestamp from which `new_multiplier` applies.
+    pub new_multiplier_effective_timestamp: i64,
+    /// Multiplier in force from the effective timestamp.
+    pub new_multiplier: f64,
+}
+
+/// Decoders and runtime conversions for the display-amount controls that X19 and X20 verify.
+impl Harness {
+    /// The `InterestBearingConfig` of `mint`, or `None` without the extension.
+    pub fn mint_interest_config(
+        &self,
+        mint: &Pubkey,
+    ) -> Result<Option<InterestBearingView>, ExecError> {
+        self.decode_mint(mint, |state| {
+            state
+                .get_extension::<interest_bearing_mint::InterestBearingConfig>()
+                .ok()
+                .map(|c| InterestBearingView {
+                    rate_authority: Option::<Pubkey>::from(c.rate_authority),
+                    initialization_timestamp: i64::from(c.initialization_timestamp),
+                    pre_update_average_rate: i16::from(c.pre_update_average_rate),
+                    last_update_timestamp: i64::from(c.last_update_timestamp),
+                    current_rate: i16::from(c.current_rate),
+                })
+        })
+    }
+
+    /// The `ScaledUiAmountConfig` of `mint`, or `None` without the extension.
+    pub fn mint_scaled_ui_config(
+        &self,
+        mint: &Pubkey,
+    ) -> Result<Option<ScaledUiAmountView>, ExecError> {
+        self.decode_mint(mint, |state| {
+            state
+                .get_extension::<scaled_ui_amount::ScaledUiAmountConfig>()
+                .ok()
+                .map(|c| ScaledUiAmountView {
+                    authority: Option::<Pubkey>::from(c.authority),
+                    multiplier: f64::from(c.multiplier),
+                    new_multiplier_effective_timestamp: i64::from(
+                        c.new_multiplier_effective_timestamp,
+                    ),
+                    new_multiplier: f64::from(c.new_multiplier),
+                })
+        })
+    }
+
+    /// The runtime's `AmountToUiAmount` answer for `raw` at the current clock, read from the
+    /// instruction's return data. The mint's decimals come from the mint account.
+    pub fn runtime_ui_amount(&self, mint: &Pubkey, raw: u64) -> Result<String, ExecError> {
+        let ix = token_ix::amount_to_ui_amount(&spl_token_2022_interface::id(), mint, raw)
+            .map_err(|e| ExecError::Setup {
+                step: "amount-to-ui-ix".into(),
+                detail: e.to_string(),
+            })?;
+        let result = self.context().process_instruction(&ix);
+        if !result.program_result.is_ok() {
+            return Err(ExecError::Instruction(format!(
+                "{:?}",
+                result.program_result
+            )));
+        }
+        String::from_utf8(result.return_data).map_err(|e| ExecError::Decode {
+            account: mint.to_string(),
+            detail: e.to_string(),
+        })
+    }
+
+    /// The runtime's `UiAmountToAmount` answer for `ui` at the current clock.
+    pub fn runtime_raw_amount(&self, mint: &Pubkey, ui: &str) -> Result<u64, ExecError> {
+        let ix = token_ix::ui_amount_to_amount(&spl_token_2022_interface::id(), mint, ui).map_err(
+            |e| ExecError::Setup {
+                step: "ui-to-amount-ix".into(),
+                detail: e.to_string(),
+            },
+        )?;
+        let result = self.context().process_instruction(&ix);
+        if !result.program_result.is_ok() {
+            return Err(ExecError::Instruction(format!(
+                "{:?}",
+                result.program_result
+            )));
+        }
+        let bytes: [u8; 8] =
+            result
+                .return_data
+                .as_slice()
+                .try_into()
+                .map_err(|_| ExecError::Decode {
+                    account: mint.to_string(),
+                    detail: format!("expected 8 return bytes, got {}", result.return_data.len()),
+                })?;
+        Ok(u64::from_le_bytes(bytes))
+    }
+
+    /// The interface crate's `amount_to_ui_amount` for the mint's stored configuration at an
+    /// explicit timestamp, for comparison with the runtime. `None` without either extension.
+    pub fn interface_ui_amount(
+        &self,
+        mint: &Pubkey,
+        raw: u64,
+        decimals: u8,
+        unix_timestamp: i64,
+    ) -> Result<Option<String>, ExecError> {
+        self.decode_mint(mint, |state| {
+            if let Ok(c) = state.get_extension::<interest_bearing_mint::InterestBearingConfig>() {
+                return c.amount_to_ui_amount(raw, decimals, unix_timestamp);
+            }
+            state
+                .get_extension::<scaled_ui_amount::ScaledUiAmountConfig>()
+                .ok()
+                .and_then(|c| c.amount_to_ui_amount(raw, decimals, unix_timestamp))
+        })
+    }
+}
