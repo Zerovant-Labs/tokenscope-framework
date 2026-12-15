@@ -407,3 +407,247 @@ fn round3_extensions_compose_pointers_fees_memo_and_cpi_guard() {
     assert_eq!(h.mint_withheld(&mint).unwrap(), Some(40));
     assert_eq!(h.mint_supply(&mint).unwrap(), 10_000);
 }
+
+// ---- X26 composition matrix --------------------------------------------------------------
+//
+// Every pair of the twelve builder-backed mint extensions is created on the pinned runtime
+// and the outcome is compared with the interface rule. The control is the one pair the
+// runtime is known to reject (`ScaledUiAmount` + `InterestBearingConfig`). Triples and larger
+// combinations beyond the explicit tests above are untested.
+
+fn matrix_members() -> Vec<(&'static str, MintExt)> {
+    let key = derive_address("matrix-key");
+    vec![
+        (
+            "TransferFeeConfig",
+            MintExt::TransferFee {
+                basis_points: 100,
+                maximum_fee: 50,
+            },
+        ),
+        (
+            "TransferHook",
+            MintExt::TransferHook {
+                program_id: derive_address("matrix-hook"),
+            },
+        ),
+        (
+            "DefaultAccountState",
+            MintExt::DefaultAccountState { frozen: false },
+        ),
+        ("Pausable", MintExt::Pausable),
+        (
+            "PermanentDelegate",
+            MintExt::PermanentDelegate { delegate: key },
+        ),
+        ("NonTransferable", MintExt::NonTransferable),
+        ("MintCloseAuthority", MintExt::MintCloseAuthority),
+        (
+            "InterestBearingConfig",
+            MintExt::InterestBearing { rate: 50 },
+        ),
+        (
+            "ScaledUiAmount",
+            MintExt::ScaledUiAmount {
+                multiplier_milli: 1500,
+            },
+        ),
+        (
+            "MetadataPointer",
+            MintExt::MetadataPointer {
+                authority: Some(key),
+                metadata_address: Some(key),
+            },
+        ),
+        (
+            "GroupPointer",
+            MintExt::GroupPointer {
+                authority: Some(key),
+                group_address: Some(key),
+            },
+        ),
+        (
+            "GroupMemberPointer",
+            MintExt::GroupMemberPointer {
+                authority: Some(key),
+                member_address: Some(key),
+            },
+        ),
+    ]
+}
+
+#[test]
+fn x26_pairwise_matrix_matches_the_interface_rule_on_the_pinned_runtime() {
+    let members = matrix_members();
+    let mut accepted = 0;
+    let mut rejected = Vec::new();
+    for i in 0..members.len() {
+        for j in (i + 1)..members.len() {
+            let (a, ea) = &members[i];
+            let (b, eb) = &members[j];
+            let types = vec![ea.extension_type(), eb.extension_type()];
+            let rule_ok =
+                ExtensionType::check_for_invalid_mint_extension_combinations(&types).is_ok();
+            let h = Harness::new();
+            let result = h.create_mint_ext(
+                &format!("x26-{i}-{j}"),
+                &MintPlan::new(6, vec![ea.clone(), eb.clone()]),
+            );
+            match result {
+                Ok(mint) => {
+                    assert!(
+                        rule_ok,
+                        "{a}+{b}: runtime accepted a pair the interface forbids"
+                    );
+                    assert_eq!(
+                        sorted(h.mint_extension_types(&mint).unwrap()),
+                        sorted(types),
+                        "{a}+{b}"
+                    );
+                    accepted += 1;
+                }
+                Err(e) => {
+                    assert!(!rule_ok, "{a}+{b}: runtime rejected a permitted pair: {e}");
+                    assert!(
+                        e.to_string().contains(&format!("Custom({INVALID_COMBO})")),
+                        "{a}+{b}: {e}"
+                    );
+                    rejected.push(format!("{a}+{b}"));
+                }
+            }
+        }
+    }
+    assert_eq!(accepted, 65);
+    assert_eq!(
+        rejected,
+        vec!["InterestBearingConfig+ScaledUiAmount".to_string()]
+    );
+}
+
+/// Create `types` on a fresh mint, run the extension initializers, then `InitializeMint2`.
+/// Returns the first failing step's error and whether it was an initializer or the mint.
+fn raw_mint(
+    label: &str,
+    types: &[ExtensionType],
+    inits: &dyn Fn(&Pubkey, &Pubkey) -> Vec<solana_instruction::Instruction>,
+) -> Result<(), (&'static str, Option<u32>)> {
+    let tok = tok();
+    let h = Harness::new();
+    let mint = derive_address(&format!("probe/{label}"));
+    let payer = h.payer();
+    let space =
+        ExtensionType::try_calculate_account_len::<spl_token_2022_interface::state::Mint>(types)
+            .unwrap();
+    let create = solana_system_interface::instruction::create_account(
+        &payer,
+        &mint,
+        h.rent_exempt_balance(space),
+        space as u64,
+        &tok,
+    );
+    assert!(h.execute_logged(&create).error.is_none());
+    for ix in inits(&mint, &payer) {
+        let rep = h.execute_logged(&ix);
+        if rep.error.is_some() {
+            return Err(("initializer", code(&rep)));
+        }
+    }
+    let init = spl_token_2022_interface::instruction::initialize_mint2(
+        &tok,
+        &mint,
+        &payer,
+        Some(&payer),
+        6,
+    )
+    .unwrap();
+    let rep = h.execute_logged(&init);
+    if rep.error.is_some() {
+        return Err(("initialize_mint2", code(&rep)));
+    }
+    Ok(())
+}
+
+/// Extensions without a harness builder: record how the pinned ELF handles their
+/// initializers and the interface's confidential combination rules. These are probes.
+/// They establish neither support nor post-initialization behavior.
+#[test]
+fn x26_probes_without_builders_on_the_pinned_runtime() {
+    use spl_token_2022_interface::{
+        error::TokenError,
+        extension::{confidential_transfer, permissioned_burn, transfer_fee},
+    };
+    let tok = tok();
+    let ctm = |mint: &Pubkey, payer: &Pubkey| {
+        confidential_transfer::instruction::initialize_mint(&tok, mint, Some(*payer), true, None)
+            .unwrap()
+    };
+
+    // The interface defines PermissionedBurn. The pinned ELF does not recognize its initializer.
+    let err = raw_mint(
+        "permissioned-burn",
+        &[ExtensionType::PermissionedBurn],
+        &|m, p| vec![permissioned_burn::instruction::initialize(&tok, m, p).unwrap()],
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        ("initializer", Some(TokenError::InvalidInstruction as u32))
+    );
+
+    // ConfidentialTransferMint alone initializes. Nothing after initialization is observed.
+    raw_mint(
+        "ctm-alone",
+        &[ExtensionType::ConfidentialTransferMint],
+        &|m, p| vec![ctm(m, p)],
+    )
+    .unwrap();
+
+    // Interface rule: TransferFeeConfig with ConfidentialTransferMint needs the confidential fee config.
+    let err = raw_mint(
+        "ctm-with-fee",
+        &[
+            ExtensionType::TransferFeeConfig,
+            ExtensionType::ConfidentialTransferMint,
+        ],
+        &|m, p| {
+            vec![
+                transfer_fee::instruction::initialize_transfer_fee_config(
+                    &tok,
+                    m,
+                    Some(p),
+                    Some(p),
+                    100,
+                    50,
+                )
+                .unwrap(),
+                ctm(m, p),
+            ]
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err, ("initialize_mint2", Some(INVALID_COMBO)));
+
+    // Interface 3.1.2 requires ConfidentialMintBurn here. The pinned ELF accepts the mint
+    // without it, so interface and runtime disagree. Recorded as inconclusive, not prohibited.
+    raw_mint(
+        "ctm-with-non-transferable",
+        &[
+            ExtensionType::NonTransferable,
+            ExtensionType::ConfidentialTransferMint,
+        ],
+        &|m, p| {
+            vec![
+                ti::initialize_non_transferable_mint(&tok, m).unwrap(),
+                ctm(m, p),
+            ]
+        },
+    )
+    .unwrap();
+    assert!(
+        ExtensionType::check_for_invalid_mint_extension_combinations(&[
+            ExtensionType::NonTransferable,
+            ExtensionType::ConfidentialTransferMint,
+        ])
+        .is_err()
+    );
+}

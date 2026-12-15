@@ -130,3 +130,12 @@ and retains the small synthetic receipt and campaign JSON as
 capture, use V14 and retain the job and artifact identity. A green workflow
 reports execution for its own host and runtime. Cross-host parity requires
 verified matching captures. [Workflow](../.github/workflows/ci.yml) · [Local control expectations](specifications/property-evidence.md#local-controls-and-limits)
+
+## Token-2022 extension evidence scope
+
+The extension inventory, composition matrix and their dated evidence are in
+[Supported Token-2022 behavior](supported-extensions.md#version-platform-and-feature-scope-d10).
+Fixture-dependent extension tests (CPI forwarder, transfer hook and the round 3 composition) fail unless the SBF
+fixtures were built and verified as described above. A local run without them is not evidence for those rows.
+The pinned Token-2022 ELF predates `spl-token-2022-interface` 3.1.2, so interface rules newer than the ELF can
+disagree with the runtime. Treat each disagreement as inconclusive in the support page until an observation resolves it.

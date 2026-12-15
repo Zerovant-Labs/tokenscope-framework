@@ -28,6 +28,113 @@ the layouts and reachable paths it supports. [Invariant catalog](invariants.md) 
 
 See the individual sections for tested interactions and [coverage limits](#not-supported-no-claim-is-made).
 
+## Extension inventory (X25)
+
+Inventory date: 2026-12-15. Every row is keyed to this pinned identity. Another ELF,
+`spl-token-2022-interface` version or harness revision needs a new inventory.
+
+| Pinned item | Value |
+|---|---|
+| Program ID | `TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`, loaded as a loader-v3 program |
+| ELF | `mollusk-svm-programs-token-2022` 0.16.2, `src/elf/token_2022.so`, SHA-256 `b2a7ce1ea6dfbcbc5ccb0e7f48f7c61dced1a86582d1c7d2e059ac54ed612da4`. The crate header records mainnet-beta slot 347196212 |
+| Type numbering and combination rules | `spl-token-2022-interface` 3.1.2 `src/extension/mod.rs` (`ExtensionType`, `check_for_invalid_mint_extension_combinations`) |
+| Harness | `MintExt` builders in [`extensions.rs`](../crates/tokenscope-executor/src/extensions.rs) and the Framework tests named below |
+
+Dispositions are separate and do not combine into a score:
+
+| Disposition | Meaning here |
+|---|---|
+| Supported | A checked-in test exercises the stated behavior on the pinned ELF. Only the stated scope is supported. |
+| Unsupported | Framework has no builder or test and makes no claim. The pinned ELF may still process the extension. |
+| Prohibited | The interface source or an observed runtime rejection forbids the configuration. The source column says which. |
+| Untested | The type exists in the pinned interface and Framework has recorded no observation. |
+| Inconclusive | Observations exist but do not establish behavior, or sources disagree. |
+
+These dispositions are inventory labels. A scoped PROFILE-1 declaration, not this table,
+decides whether an issuer's assessment is verified, restricted, unsupported, untested,
+inconclusive or failed. [Profile specification](specifications/compatibility-profile.md)
+
+| ID | Extension | Side | Disposition | Scope and limits | Evidence |
+|---|---|---|---|---|---|
+| 1 | TransferFeeConfig | Mint | Supported | Fee arithmetic, authority, epoch delay, harvest, withdrawal | [transfer_fee.rs](../crates/tokenscope-executor/tests/transfer_fee.rs) |
+| 2 | TransferFeeAmount | Account | Supported | Withheld amount as derived account state | [transfer_fee.rs](../crates/tokenscope-executor/tests/transfer_fee.rs) |
+| 3 | MintCloseAuthority | Mint | Supported | An empty mint closes and a mint with supply does not. Authority rotation is untested | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| 4 | ConfidentialTransferMint | Mint | Unsupported | No builder and no behavior test. The pinned ELF accepts the initializer alone, which is the only observation | [Not supported](#not-supported-no-claim-is-made) |
+| 5 | ConfidentialTransferAccount | Account | Unsupported | No builder, no test | Same |
+| 6 | DefaultAccountState | Mint | Supported | Frozen and initialized defaults, update, thaw | [ext_default_state.rs](../crates/tokenscope-executor/tests/ext_default_state.rs) |
+| 7 | ImmutableOwner | Account | Supported | Observed only as the account extension that `NonTransferable` mints force | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| 8 | MemoTransfer | Account | Supported | Direct top-level ordering and rollback. A memo CPI at the transfer's stack height is untested | [ext_memo_transfer.rs](../crates/tokenscope-executor/tests/ext_memo_transfer.rs) |
+| 9 | NonTransferable | Mint | Supported | Creation and transfer rejection. Combination with transfer fees is accepted by the runtime | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| 10 | InterestBearingConfig | Mint | Supported | Creation and the prohibited combination only. Rate updates and accrual are untested | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| 11 | CpiGuard | Account | Supported | Direct, escrow and forwarder CPI paths | [ext_cpi_guard.rs](../crates/tokenscope-executor/tests/ext_cpi_guard.rs) |
+| 12 | PermanentDelegate | Mint | Supported | Transfers, burns and escrow custody assumption | [ext_delegates.rs](../crates/tokenscope-executor/tests/ext_delegates.rs) |
+| 13 | NonTransferableAccount | Account | Supported | Derived from the mint by the harness | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| 14 | TransferHook | Mint | Supported | Fixture hook only. Third-party hook programs are not exercised | [ext_transfer_hook.rs](../crates/tokenscope-executor/tests/ext_transfer_hook.rs) |
+| 15 | TransferHookAccount | Account | Supported | The `transferring` flag, observed through the fixture hook | [ext_transfer_hook.rs](../crates/tokenscope-executor/tests/ext_transfer_hook.rs) |
+| 16 | ConfidentialTransferFeeConfig | Mint | Unsupported | No builder, no test | [Not supported](#not-supported-no-claim-is-made) |
+| 17 | ConfidentialTransferFeeAmount | Account | Unsupported | No builder, no test | Same |
+| 18 | MetadataPointer | Mint | Supported | Pointer state and authority only | [ext_pointers.rs](../crates/tokenscope-executor/tests/ext_pointers.rs) |
+| 19 | TokenMetadata | Mint | Unsupported | The pointer target structure is not exercised | [Pointer scope](#pointer-extensions-metadatapointer-grouppointer-groupmemberpointer) |
+| 20 | GroupPointer | Mint | Supported | Pointer state and authority only | [ext_pointers.rs](../crates/tokenscope-executor/tests/ext_pointers.rs) |
+| 21 | TokenGroup | Mint | Unsupported | Group structure is not exercised | Same |
+| 22 | GroupMemberPointer | Mint | Supported | Pointer state and authority only | [ext_pointers.rs](../crates/tokenscope-executor/tests/ext_pointers.rs) |
+| 23 | TokenGroupMember | Mint | Unsupported | Member structure is not exercised | Same |
+| 24 | ConfidentialMintBurn | Mint | Unsupported | No builder, no test | [Not supported](#not-supported-no-claim-is-made) |
+| 25 | ScaledUiAmount | Mint | Supported | Creation and the prohibited combination only. UI-amount behavior is untested | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| 26 | Pausable | Mint | Supported | Transfer, mint and burn policy. Authority changes are untested | [ext_pausable.rs](../crates/tokenscope-executor/tests/ext_pausable.rs) |
+| 27 | PausableAccount | Account | Supported | Derived from the mint by the harness | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| 28 | PermissionedBurn | Mint | Unsupported | Defined by interface 3.1.2, but the pinned ELF rejects its initializer with `InvalidInstruction` (12). The ELF predates the interface | [probe](../crates/tokenscope-executor/tests/ext_compat.rs) |
+
+IDs follow `ExtensionType` order in the pinned interface. `Uninitialized`, `AccountPaddingTest`
+and `MintPaddingTest` are padding and test values, not issuer extensions, and are outside this inventory.
+
+### Prohibited configurations
+
+| Configuration | Basis |
+|---|---|
+| `ScaledUiAmount` with `InterestBearingConfig` | Observed: the pinned runtime rejects `InitializeMint2` with `InvalidExtensionCombination` (51), and the interface rule agrees. [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| `ConfidentialTransferFeeConfig` without both `TransferFeeConfig` and `ConfidentialTransferMint` | Interface rule only. Runtime rejection is untested |
+| `TransferFeeConfig` with `ConfidentialTransferMint` and no `ConfidentialTransferFeeConfig` | Observed: the pinned runtime rejects `InitializeMint2` with `InvalidExtensionCombination` (51), and the interface rule agrees. [probe](../crates/tokenscope-executor/tests/ext_compat.rs) |
+| `ConfidentialMintBurn` without `ConfidentialTransferMint` | Interface rule only. Runtime rejection is untested |
+
+Inconclusive: `NonTransferable` with `ConfidentialTransferMint` and no `ConfidentialMintBurn`. Interface 3.1.2
+forbids it, yet the pinned ELF accepts the mint. The sources disagree, so the pair is neither prohibited nor
+supported. Treat the interface as newer than the ELF and use the ELF's behavior only for this pinned identity.
+
+The docs example that `NonTransferable` with `TransferFeeConfig` is invalid does not match the interface rule or the
+pinned runtime. The runtime accepts the mint. Do not list that pair as prohibited.
+
+## Composition matrix (X26)
+
+Date: 2026-12-15. Pinned identity: the ELF and interface in the [inventory](#extension-inventory-x25).
+Control: `ScaledUiAmount` with `InterestBearingConfig`, the one pair expected to fail. The control
+also failed in the existing [single-case test](../crates/tokenscope-executor/tests/ext_compat.rs).
+Run `cargo test -p tokenscope-executor --test ext_compat x26`.
+
+| Combination set | Disposition | Evidence |
+|---|---|---|
+| All 66 pairs of the 12 builder-backed mint extensions (TransferFeeConfig, TransferHook, DefaultAccountState, Pausable, PermanentDelegate, NonTransferable, MintCloseAuthority, InterestBearingConfig, ScaledUiAmount, MetadataPointer, GroupPointer, GroupMemberPointer) | 65 accepted, each reporting exactly its two extensions. 1 rejected: `InterestBearingConfig` + `ScaledUiAmount` (`InvalidExtensionCombination`, 51). The runtime result equals the interface rule for every pair | `x26_pairwise_matrix_matches_the_interface_rule_on_the_pinned_runtime` |
+| `TransferFeeConfig` + `ConfidentialTransferMint` | Rejected at `InitializeMint2` (51). Prohibited | `x26_probes_without_builders_on_the_pinned_runtime` |
+| `NonTransferable` + `ConfidentialTransferMint` | Accepted by the ELF, forbidden by the interface. Inconclusive | Same |
+| `ConfidentialTransferMint` alone | Initializer accepted. No behavior observed | Same |
+| `PermissionedBurn` alone | Initializer rejected, `InvalidInstruction` (12) | Same |
+| Named combinations in [Extension compatibility](#extension-compatibility-and-configuration-failures) and the 5-extension, fee+hook+default-state+pausable+permanent-delegate mint | Accepted, extension set reported exactly | `valid_combinations_initialize_and_report_exactly_their_extensions` |
+
+Accepted means the mint initialized with the requested set. Acceptance does not show that transfers, fees, hooks or
+authorities behave correctly together. Behavior across a pair is supported only where a section above or the
+[composition tests](../crates/tokenscope-executor/tests/ext_compat.rs) say so (for example fee with pausable and
+hook, memo with CPI, and delegate CPI under CPI Guard).
+
+Untested: every combination of three or more extensions other than the named sets above, mint extensions with different authorities or non-default parameters,
+and all confidential extension combinations other than the two probes. The `round3` composition test needs the
+forwarder fixture. It requires `scripts/build-programs.sh` and was not run for this recording.
+
+### Not yet classified
+
+Any extension added to a newer interface or ELF has no row here. Treat it as untested until an inventory
+is recorded for that pinned identity. Combinations beyond the rows above and the [composition
+tests](../crates/tokenscope-executor/tests/ext_compat.rs) are untested.
+
 ## TransferFeeConfig
 
 Fee formula (from `spl-token-2022-interface` 3.1.2 source): `min(ceil(amount * bps / 10_000), maximum_fee)`,
@@ -240,6 +347,32 @@ change; repeated withdrawals are zero-amount no-ops; deposits and withdrawals at
 Confidential transfers and their fees, interest accrual and scaled-UI-amount behavior beyond mint
 creation, full TokenMetadata and TokenGroup account structures (pointers are supported), token-account
 close semantics beyond what is listed, and any extension interaction not named above.
+
+## Version, platform and feature scope (D10)
+
+Evidence date: 2026-12-15. Support statements in this page are valid only for the identity below. Another entry
+needs its own inventory, composition matrix and dated evidence, so these results do not carry over to it.
+
+| Scope item | Recorded value | Evidence state |
+|---|---|---|
+| Token-2022 ELF | `mollusk-svm-programs-token-2022` 0.16.2, SHA-256 `b2a7ce1e...612da4` | Pinned by `Cargo.lock` and `=0.16.2` requirements |
+| Interface rules | `spl-token-2022-interface` 3.1.2, which is newer than the ELF (see PermissionedBurn and the NonTransferable + ConfidentialTransferMint pair) | Pinned by `Cargo.lock` |
+| Execution engine | `mollusk-svm` 0.16.2, debug test profile, `mollusk-svm-programs-token-2022` feature `extensions` | Pinned |
+| Compiler | Rust 1.99.0 (`b940084d7`), [toolchain file](../rust-toolchain.toml) | Pinned |
+| macOS arm64 (Darwin) | Extension tests without SBF fixtures passed locally on 2026-12-15: `ext_compat` (11 of 12), `ext_cpi_guard`, `ext_default_state`, `ext_delegates`, `ext_memo_transfer`, `ext_multisig`, `ext_pausable`, `ext_pointers` | Observed locally |
+| macOS arm64, SBF-fixture tests | `ext_cpi_forwarder`, `ext_transfer_hook` and `round3_extensions_compose_pointers_fees_memo_and_cpi_guard` need the built fixtures and were not run locally because the fixtures were not built | Not measured on this host |
+| Linux x86-64 (Ubuntu 24.04) | The [CI workflow](../.github/workflows/ci.yml) builds the fixtures and runs `cargo test --locked --workspace`. Cite the workflow run of the exact revision before relying on it | Per run, not recorded here |
+| Other OS or architecture | None | Unmeasured |
+| `sbf-coverage` feature | Opt-in, exercised only by `ext_memo_transfer` in CI. Not part of the support statements | Out of scope |
+| Local Agave validator or mainnet | Not used for the extension rows | Out of scope |
+
+Rules:
+
+* A row in the [inventory](#extension-inventory-x25) is supported only with its listed scope on the identity above.
+* Statements about transfer hooks and CPI forwarding apply to the checked-in fixture programs, built by the pinned
+  [fixture workflow](toolchain.md#fixture-output-contract), and to no other program.
+* The inventory is not an issuer assessment. Declaring an issuer policy and scoped dispositions belongs to
+  [PROFILE-1](specifications/compatibility-profile.md).
 
 ## Version caveat
 
