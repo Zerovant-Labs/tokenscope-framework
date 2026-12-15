@@ -102,3 +102,34 @@ extension matrix and remaining assumptions, see the
   registry has six invariants, with 13 in the extended registry.
   `INV-PRIV-001` is registered separately. [Invariant catalog](invariants.md)
 - Use the [roadmap](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/roadmap.md) for future compatibility and execution work.
+
+## E13 validator fidelity control
+
+The owned control executed a System Program transfer of 1,000,000 lamports
+on Darwin arm64 in the pinned Mollusk 0.16.2 / Solana program runtime 4.3.2
+instruction model and on a temporary Agave test validator 3.1.11
+(`f3d3324c`, feature identity `4140108451`). The Mollusk session provisioned
+two system accounts and loaded the verified corrected escrow ELF as its
+primary fixture. The transfer selected the System Program.
+
+| Observation | Mollusk instruction model | Agave local validator |
+| --- | --- | --- |
+| Successful transfer | Sender loses 1,000,000 lamports and recipient gains 1,000,000. | Sender loses 1,005,000 lamports and recipient gains 1,000,000. Confirmed transaction metadata records a 5,000 lamport fee. |
+| Signer boundary | Removing the sender's signer flag reverts the instruction and preserves both raw snapshots. | Simulation with signature verification enabled and an invalid signature returns `SignatureFailure`. |
+| Blockhash boundary | The instruction adapter does not accept a transaction blockhash. | A validly signed message carrying an unknown blockhash returns `BlockhashNotFound`. |
+
+The validator used a temporary genesis ledger, synthetic system accounts,
+loopback RPC and an unfunded faucet with zero request allowances. The working
+sandbox initially prevented socket binding. The local control ran with
+authorized socket access, and its process and ledger were cleaned up
+afterward. Observations come from the confirmed transaction's balance metadata
+and the two simulation results. These observations cover the stated control
+and builds. Consensus, cluster behavior and other runtime/version pairs remain
+unmeasured. [Transaction pipeline](https://solana.com/developers/docs/core/transactions/transaction-pipeline) · [Fee semantics](https://solana.com/developers/docs/core/fees)
+
+The core acceptance test always exercises the Mollusk boundary. When
+`TOKENSCOPE_VALIDATOR_CONTROL` points to an owned validator receipt, it also
+checks the recorded comparison. The receipt is UTF-8 `key=value` lines for
+`validator`, `principal_lamports`, `recipient_credit`, `payer_debit`,
+`fee_lamports`, `invalid_signature`, and `unknown_blockhash`. The default
+Framework suite needs only its verified SBF fixtures.

@@ -1173,3 +1173,378 @@ fn campaign_cancellation_discards_partial_runs() {
     );
     assert_eq!(started.load(Ordering::Relaxed), 1);
 }
+
+mod deterministic_evidence {
+    use std::{collections::BTreeMap, fs, path::Path, process::Command};
+
+    use tokenscope_core::Engine;
+    use tokenscope_model::{Campaign, CorpusCase, Expectation, trace::evidence_sha256};
+
+    const LOCK: &str = include_str!("../../../Cargo.lock");
+    const CONTROLS: [(&str, &str); 2] = [
+        (
+            "corrected",
+            include_str!("../../../fixtures/corpus/rc_887f80cfe420065b.json"),
+        ),
+        (
+            "vulnerable",
+            include_str!("../../../fixtures/corpus/rc_57eb493188fffb5c.json"),
+        ),
+    ];
+
+    fn locked_version(crate_name: &str) -> &str {
+        let mut versions = LOCK.split("[[package]]").filter_map(|package| {
+            let mut lines = package.trim().lines();
+            if lines.next()? != format!("name = \"{crate_name}\"") {
+                return None;
+            }
+            lines
+                .next()?
+                .strip_prefix("version = \"")?
+                .strip_suffix('"')
+        });
+        let version = versions
+            .next()
+            .expect("runtime crate must occur in the lock");
+        assert!(
+            versions.next().is_none(),
+            "ambiguous runtime crate: {crate_name}"
+        );
+        version
+    }
+
+    fn compiler() -> String {
+        let rustc = Command::new("rustc").arg("-vV").output().unwrap();
+        assert!(rustc.status.success());
+        String::from_utf8(rustc.stdout).unwrap()
+    }
+
+    fn normalized(mut campaign: Campaign) -> String {
+        for run in &mut campaign.runs {
+            if let Some(environment) = run
+                .trace
+                .as_mut()
+                .and_then(|trace| trace.environment.as_mut())
+            {
+                environment.host_os.clear();
+                environment.host_arch.clear();
+            }
+        }
+        campaign.to_json()
+    }
+
+    #[test]
+    fn e11_controls_serialize_repeatably() {
+        let compiler = compiler();
+        let mut identity = format!(
+            "contract=1\nbuild_profile={}\nlock_sha256={}\n",
+            if cfg!(debug_assertions) {
+                "debug"
+            } else {
+                "release"
+            },
+            evidence_sha256(LOCK.as_bytes())
+        );
+        for line in compiler
+            .lines()
+            .filter(|line| line.starts_with("release: ") || line.starts_with("commit-hash: "))
+        {
+            identity.push_str(line);
+            identity.push('\n');
+        }
+        for name in [
+            "mollusk-svm",
+            "solana-program-runtime",
+            "solana-svm-feature-set",
+            "solana-sbpf",
+        ] {
+            identity.push_str(&format!("{name}={}\n", locked_version(name)));
+        }
+        let engine = Engine::new();
+        let mut artifacts = BTreeMap::new();
+        let mut results = String::new();
+        for (name, saved) in CONTROLS {
+            let control = CorpusCase::from_json(saved).unwrap();
+            let first = engine.run_campaign(
+                &control.scenario.target,
+                control.scenario.seed,
+                std::slice::from_ref(&control.scenario),
+            );
+            let second = engine.run_campaign(
+                &control.scenario.target,
+                control.scenario.seed,
+                std::slice::from_ref(&control.scenario),
+            );
+            let observed = Expectation::from_run(&first.runs[0]);
+            assert_eq!(observed, control.expect);
+            let raw = first.to_json();
+            assert!(
+                raw == second.to_json(),
+                "{name}: same-host campaign bytes changed"
+            );
+            let provenance = first.runs[0]
+                .trace
+                .as_ref()
+                .unwrap()
+                .provenance
+                .as_ref()
+                .unwrap();
+            assert!(!provenance.program_elf_sha256.is_empty());
+            identity.push_str(&format!(
+                "{name}.control={}\n{name}.scenario={}\n",
+                evidence_sha256(saved.as_bytes()),
+                first.runs[0].scenario_id
+            ));
+            for (program, digest) in &provenance.program_elf_sha256 {
+                identity.push_str(&format!("{name}.elf.{program}={digest}\n"));
+            }
+            let canonical = normalized(first);
+            results.push_str(&format!(
+                "{name}\texpected={:?}\tobserved={:?}\tcanonical_sha256={}\n",
+                control.expect.outcome,
+                observed.outcome,
+                evidence_sha256(canonical.as_bytes())
+            ));
+            artifacts.insert(format!("{name}.json"), raw);
+            artifacts.insert(format!("{name}.canonical.json"), canonical);
+        }
+
+        if let Some(output) = std::env::var_os("TOKENSCOPE_CONTROL_DIR") {
+            let output = Path::new(&output);
+            fs::create_dir_all(output).unwrap();
+            fs::write(output.join("identity.txt"), identity).unwrap();
+            fs::write(output.join("platform.txt"), compiler).unwrap();
+            fs::write(output.join("results.tsv"), results).unwrap();
+            for (name, json) in artifacts {
+                fs::write(output.join(name), json).unwrap();
+            }
+        }
+    }
+    fn capture_platform(directory: &Path) -> Result<(&'static str, &'static str), String> {
+        let platform =
+            fs::read_to_string(directory.join("platform.txt")).map_err(|e| e.to_string())?;
+        match platform
+            .lines()
+            .find_map(|line| line.strip_prefix("host: "))
+        {
+            Some("aarch64-apple-darwin") => Ok(("macos", "aarch64")),
+            Some("x86_64-unknown-linux-gnu") => Ok(("linux", "x86_64")),
+            _ => Err("no reviewed host identity in platform.txt".into()),
+        }
+    }
+
+    fn verify_control_dirs(left: &Path, right: &Path) -> Result<(), String> {
+        let read = |directory: &Path, name: &str| {
+            fs::read_to_string(directory.join(name)).map_err(|e| format!("{name}: {e}"))
+        };
+        if read(left, "identity.txt")? != read(right, "identity.txt")? {
+            return Err("compiler, runtime, control or loaded ELF identity mismatch".into());
+        }
+        let left_host = capture_platform(left)?;
+        let right_host = capture_platform(right)?;
+        for (name, _) in CONTROLS {
+            let raw_name = format!("{name}.json");
+            let normalized_name = format!("{name}.canonical.json");
+            let mut raw_outputs = Vec::new();
+            let mut canonical_outputs = Vec::new();
+            for (directory, (os, arch)) in [(left, left_host), (right, right_host)] {
+                let raw = read(directory, &raw_name)?;
+                let campaign = Campaign::from_json(&raw).map_err(|e| e.to_string())?;
+                if campaign.runs.is_empty()
+                    || campaign.runs.iter().any(|run| {
+                        run.trace
+                            .as_ref()
+                            .and_then(|trace| trace.environment.as_ref())
+                            .is_none_or(|environment| {
+                                environment.host_os != os || environment.host_arch != arch
+                            })
+                    })
+                {
+                    return Err(format!(
+                        "{name}: raw environment does not match host receipt"
+                    ));
+                }
+                let canonical = read(directory, &normalized_name)?;
+                if normalized(campaign) != canonical {
+                    return Err(format!(
+                        "{name}: canonical evidence does not match raw evidence"
+                    ));
+                }
+                raw_outputs.push(raw);
+                canonical_outputs.push(canonical);
+            }
+            if canonical_outputs[0] != canonical_outputs[1] {
+                return Err(format!(
+                    "{name}: serialized evidence differs beyond the host fields"
+                ));
+            }
+            if left_host == right_host && raw_outputs[0] != raw_outputs[1] {
+                return Err(format!(
+                    "{name}: raw bytes differ for the same host identity"
+                ));
+            }
+        }
+        if read(left, "results.tsv")? != read(right, "results.tsv")? {
+            return Err("recorded outcome or comparison digest differs".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn v14_verifies_saved_control_receipts() {
+        if let Some(reference) = std::env::var_os("TOKENSCOPE_CONTROL_REFERENCE") {
+            let current =
+                std::env::var_os("TOKENSCOPE_CONTROL_DIR").expect("set TOKENSCOPE_CONTROL_DIR");
+            verify_control_dirs(Path::new(&reference), Path::new(&current)).unwrap();
+        }
+
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        let raw = Campaign::from_json(include_str!(
+            "../../../fixtures/saved-evidence/campaign-v1.json"
+        ))
+        .unwrap();
+        for (directory, host, os, arch) in [
+            (left.path(), "aarch64-apple-darwin", "macos", "aarch64"),
+            (right.path(), "x86_64-unknown-linux-gnu", "linux", "x86_64"),
+        ] {
+            fs::write(directory.join("identity.txt"), "synthetic matching scope").unwrap();
+            fs::write(directory.join("platform.txt"), format!("host: {host}\n")).unwrap();
+            fs::write(directory.join("results.tsv"), "synthetic equal results").unwrap();
+            let mut campaign = raw.clone();
+            campaign.runs[0].trace.as_mut().unwrap().environment =
+                Some(tokenscope_model::trace::ExecutionEnvironment {
+                    schema_version: tokenscope_model::trace::PROVENANCE_VERSION,
+                    adapter_name: "synthetic".into(),
+                    adapter_version: "1".into(),
+                    framework_version: "1".into(),
+                    producer_revision: tokenscope_model::evidence_view::Evidence::Unknown,
+                    runtime: tokenscope_model::evidence_view::Evidence::Unavailable,
+                    host_os: os.into(),
+                    host_arch: arch.into(),
+                    max_scenario_actions: 64,
+                    profile: tokenscope_model::evidence_view::Evidence::Unknown,
+                    no_adapter_config: true,
+                });
+            for (name, _) in CONTROLS {
+                fs::write(directory.join(format!("{name}.json")), campaign.to_json()).unwrap();
+                fs::write(
+                    directory.join(format!("{name}.canonical.json")),
+                    normalized(campaign.clone()),
+                )
+                .unwrap();
+            }
+        }
+        verify_control_dirs(left.path(), right.path()).unwrap();
+        fs::write(right.path().join("identity.txt"), "different runtime").unwrap();
+        assert!(
+            verify_control_dirs(left.path(), right.path())
+                .unwrap_err()
+                .contains("identity mismatch")
+        );
+        fs::write(
+            right.path().join("identity.txt"),
+            "synthetic matching scope",
+        )
+        .unwrap();
+        fs::write(right.path().join("corrected.canonical.json"), "{}").unwrap();
+        assert!(
+            verify_control_dirs(left.path(), right.path())
+                .unwrap_err()
+                .contains("does not match raw evidence")
+        );
+    }
+}
+
+#[test]
+fn e13_instruction_and_validator_transfer_boundaries() {
+    use tokenscope_adapter::{
+        AccountSetupSpec, GenericSbfConfig, GenericSbfSession, SbfAccountMetaSpec, SbfCallSpec,
+        default_program_dir,
+    };
+
+    const PRINCIPAL: u64 = 1_000_000;
+    let account = |label: &str| AccountSetupSpec {
+        label: label.into(),
+        pubkey: None,
+        role: "user".into(),
+        kind: "system".into(),
+        mint: None,
+        owner_label: None,
+        associated: false,
+        initial_amount: None,
+        lamports: Some(10_000_000),
+        space: None,
+        data_hex: None,
+        pda_seeds: vec![],
+        pda_program_label: None,
+        u64_fields: vec![],
+        authority_offsets: vec![],
+    };
+    let mut session = GenericSbfSession::deploy(GenericSbfConfig {
+        target_id: "owned-system-transfer-control".into(),
+        program_id: None,
+        elf_path: default_program_dir().join("demo_escrow_corrected.so"),
+        extra_programs: vec![],
+        mints: vec![],
+        accounts: vec![account("sender"), account("recipient")],
+        setup_calls: vec![],
+    })
+    .unwrap();
+    let mut call = SbfCallSpec {
+        program_label: Some("system".into()),
+        // SystemInstruction::Transfer discriminant and little-endian lamports.
+        data_hex: "0200000040420f0000000000".into(),
+        accounts: vec![
+            SbfAccountMetaSpec {
+                label: "sender".into(),
+                pubkey: None,
+                is_signer: true,
+                is_writable: true,
+            },
+            SbfAccountMetaSpec {
+                label: "recipient".into(),
+                pubkey: None,
+                is_signer: false,
+                is_writable: true,
+            },
+        ],
+        caller_label: Some("sender".into()),
+        caller_role: Some("user".into()),
+        fn_name: Some("transfer".into()),
+    };
+    let accounts = session.resolved_accounts();
+    let executed = session.call(&call).unwrap();
+    assert_eq!(executed.status, "ok");
+    let balance = |snapshot: &tokenscope_model::RawSnapshot, label: &str| {
+        snapshot.by_address(&accounts[label]).unwrap().lamports
+    };
+    let sender_debit =
+        balance(&executed.raw_before, "sender") - balance(&executed.raw_after, "sender");
+    let recipient_credit =
+        balance(&executed.raw_after, "recipient") - balance(&executed.raw_before, "recipient");
+    assert_eq!((sender_debit, recipient_credit), (PRINCIPAL, PRINCIPAL));
+    call.accounts[0].is_signer = false;
+    let missing_signer = session.call(&call).unwrap();
+    assert_eq!(missing_signer.status, "reverted");
+    assert_eq!(missing_signer.raw_before, missing_signer.raw_after);
+
+    if let Some(receipt) = std::env::var_os("TOKENSCOPE_VALIDATOR_CONTROL") {
+        let evidence = std::fs::read_to_string(receipt).unwrap();
+        let fields: std::collections::BTreeMap<_, _> = evidence
+            .lines()
+            .map(|line| {
+                line.split_once('=')
+                    .expect("validator receipt key and value")
+            })
+            .collect();
+        assert!(fields["validator"].starts_with("solana-test-validator 3.1.11 "));
+        let amount = |key| fields[key].parse::<u64>().unwrap();
+        assert_eq!(amount("principal_lamports"), PRINCIPAL);
+        assert_eq!(amount("recipient_credit"), recipient_credit);
+        assert_eq!(amount("fee_lamports"), 5_000);
+        assert_eq!(amount("payer_debit"), sender_debit + amount("fee_lamports"));
+        assert_eq!(fields["invalid_signature"], "rejected");
+        assert_eq!(fields["unknown_blockhash"], "BlockhashNotFound");
+    }
+}

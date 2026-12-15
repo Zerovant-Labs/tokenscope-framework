@@ -74,3 +74,59 @@ tool versions. Their own installer diagnostics follow their separate lock
 graphs. Scope Framework host warnings to its checked-in `Cargo.lock`,
 detached fuzz and Anchor warnings to those locks, and composed product
 warnings to the Master lock. [Current host dispositions](dependency-review.md#r13--stable-host-warnings-and-tool-installation)
+
+## E11 deterministic evidence controls
+
+The two owned corpus controls have immutable input bytes and expected outcomes.
+`e11_controls_serialize_repeatably` runs each case twice and compares the
+complete serialized campaign bytes on one host. With
+`TOKENSCOPE_CONTROL_DIR` set it saves the raw and comparison JSON, exact
+compiler and host details, the Cargo lock digest, runtime package versions,
+scenario IDs, loaded ELF fingerprints and outcomes. The controls use the
+default local engine, with opt-in resource timing disabled.
+
+For comparison across hosts, the comparison JSON blanks only the recorded
+host OS and architecture inside the environment. The raw artifact retains
+these fields. A differing control, toolchain revision, lock, ELF digest or
+runtime version is a scope mismatch. Host identity explains an expected raw
+difference and remains available in the raw evidence and receipt.
+
+## V14 verification of saved controls
+
+Set `TOKENSCOPE_CONTROL_REFERENCE` and `TOKENSCOPE_CONTROL_DIR` to two captured
+E11 directories, then run `v14_verifies_saved_control_receipts` in the core
+acceptance suite. The verifier checks exact identity before comparing bytes,
+and derives comparison JSON again from the original campaign. A same-host
+pair must also match the complete raw bytes. The verifier accepts recorded
+macOS arm64 and Linux x86-64 host identities for this control.
+
+Two independent captures were compared locally on Darwin arm64. A synthetic
+pair tests the handling of host metadata and rejects counterexamples with
+mismatched runtime identity or modified comparison bytes. The synthetic pair
+is a verifier regression and carries no Linux execution evidence. The local
+Docker daemon was unavailable.
+
+## E12 runtime control matrix
+
+The pinned build is Rust 1.99.0 at
+`b940084d7eb6a299eb4bfeb8e34901bc051e7ac4`, Mollusk 0.16.2,
+Solana program runtime and SVM feature-set 4.3.2, and SBPF 0.23.0. The
+control used the default debug-profile engine and the locked graph at SHA-256
+`c61b81beb96f0809336b50bf4fd9b6c3238ea6c5bf13df22ed85c47d7e652e69`.
+The E11 receipt includes the exact scenario IDs and loaded ELF hashes for
+both controls.
+
+| Runtime and host | Owned control | Expected | Observed |
+| --- | --- | --- | --- |
+| Pinned graph, Darwin 27.3 arm64 | Corrected corpus case | Pass | Pass in both independent captures. Canonical SHA-256 `a65f3a26551010e64c77951fcdd4529649984a806ff298351c8e4ebfd01a02d4`. |
+| Pinned graph, Darwin 27.3 arm64 | Vulnerable corpus case | Invariant violation | Invariant violation in both independent captures. Canonical SHA-256 `e105bab7bb2984844a85cc70d848c974145132d592940165cf29ccbb7b0542f5`. |
+| Pinned graph, Ubuntu x86-64 | Corrected and vulnerable cases | Pass and invariant violation | Unmeasured in the local review. The hosted workflow retains the result and identity for each executed check. |
+| Other Mollusk, compiler or feature-set revisions | Corrected and vulnerable cases | Same declared case expectations | Unmeasured. |
+| Local Agave validator | Validator fidelity controls | Separate transaction-level expectations | See the E13 evidence when available. |
+
+Linux CI captures these controls during its existing workspace test command
+and retains the small synthetic receipt and campaign JSON as
+`framework-runtime-controls-linux-x86_64`. To compare with an independent
+capture, use V14 and retain the job and artifact identity. A green workflow
+reports execution for its own host and runtime. Cross-host parity requires
+verified matching captures. [Workflow](../.github/workflows/ci.yml) · [Local control expectations](specifications/property-evidence.md#local-controls-and-limits)
