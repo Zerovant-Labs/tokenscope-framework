@@ -25,19 +25,31 @@ external package entries. The stable host audit remains a separate gate.
 | Lock | Entries | Reviewed disposition |
 | --- | ---: | --- |
 | [Fuzz](../fuzz/Cargo.lock) | 357 | Detached harness and engine-enabled targets. Dalek 4.1.3 remains reported. The four unmaintained warnings match the host. Stable replay and the existing fuzz smoke have their own coverage. |
-| [Anchor demo](../demo/escrow-anchor/Cargo.lock) | 429 | Detached Anchor fixture and test inputs. Dalek 4.1.3 remains reported. The four shared unmaintained warnings and the Anchor-only `ansi_term` warning remain visible. |
+| [Anchor demo](../demo/escrow-anchor/Cargo.lock) | 429 | Detached Anchor fixture and test inputs. Dalek 4.1.3 and the scoped `ecdsa` 0.17.0 finding remain reported. The four shared unmaintained warnings and the Anchor-only `ansi_term` warning remain visible. |
 | [Escrow fixture](../programs/demo-escrow/Cargo.lock) | 25 | Native fixture lock, audited by the on-chain step. |
 | [Forwarder fixture](../programs/demo-forwarder/Cargo.lock) | 21 | Native fixture lock, audited by the on-chain step. |
 | [Hook fixture](../programs/demo-hook/Cargo.lock) | 21 | Native fixture lock, audited by the on-chain step. |
 | [Share-ledger fixture](../programs/demo-share-ledger/Cargo.lock) | 21 | Native fixture lock, audited by the on-chain step. R11 records a passing hosted check. |
 
-The detached step uses cargo-audit 0.23.0 and the advisory database fetched
-by the same audit job. It prints each report and accepts only a clean audit
-or the exact recorded Dalek finding on the two fingerprinted locks. Changed
-locks with a residual finding, additional vulnerabilities and audit failures
-require review. The existing repository crypto-bigint setting remains in
-effect and the R10 risk remains recorded. The stable-host Dalek override is
-local to the existing host step. [Framework audit workflow](../.github/workflows/ci.yml) · [Accepted R11 check](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/49263376311) · [Anchor-only warning](https://rustsec.org/advisories/RUSTSEC-2021-0139.html)
+The detached step uses cargo-audit 0.23.0 with advisory and registry index
+fetching enabled for each lock. It prints the audit reports, including
+available yank results, and accepts a clean audit or only the specifically
+reviewed findings for that lock digest. Changed locks with a residual
+finding, additional vulnerabilities and audit failures require review. The
+existing repository crypto-bigint setting remains in effect and the R10
+risk remains recorded. The stable-host Dalek override is local to the
+existing host step. [Framework audit workflow](../.github/workflows/ci.yml) · [Accepted R11 check](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/49263376311) · [Anchor-only warning](https://rustsec.org/advisories/RUSTSEC-2021-0139.html)
+
+The first hosted detached audit reported `RUSTSEC-2026-0675` in the Anchor
+lock. The advisory affects P-521 and other ECDSA curves with non-byte-aligned
+orders. An all-target locked reverse tree found one consumer of `ecdsa`
+0.17.0, `k256` 0.14.0, reached through the secp256k1 recovery syscall in
+the demo's LiteSVM development dependency. The locked graph contains no
+`p521` package. The reviewed disposition applies to this exact detached
+lock. RustCrypto fixed the issue in `ecdsa` 0.17.1. The dependency owner
+should evaluate a locked upgrade and rerun the Anchor fixture checks in a
+dependency change. Reassess immediately if the locked graph or curve usage
+changes. [First hosted report](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/49479422082) · [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0675.html) · [RustCrypto changelog](https://github.com/RustCrypto/signatures/blob/master/ecdsa/CHANGELOG.md#0171-2026-12-09)
 
 ## R13 · Stable host warnings and tool installation
 
