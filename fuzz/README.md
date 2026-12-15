@@ -92,3 +92,37 @@ Reading the results: the stable run shows that the parser body survives about a 
 SanitizerCoverage with debug assertions on. It does not show absence of memory errors that AddressSanitizer would catch.
 Safe Rust and the pinned parser dependencies reduce that class of defect, but this record does not measure it. Any
 sanitizer claim stays unverified until a supported configuration has run.
+
+## Sustained first-party run (V12)
+
+Date 2026-12-15. All eight wrappers in the table at the top, each for 60 s through `scripts/fuzz.sh` with
+`TOKENSCOPE_FUZZ_SEED=7`, in sequence on one host: aarch64-apple-darwin, rustc 1.99.0 (`b940084d7`) stable, detached
+`fuzz/Cargo.lock`, SanitizerCoverage without AddressSanitizer, `-max_len=65536`. The approved input corpus is the
+committed seed corpus under `fuzz/corpus/<target>/`, which the script only reads. `replay_scenario` ran with the built
+SBF fixtures and the `engine` feature.
+
+| Target | Seed files (digest prefix) | Executions | Edge cov (start -> end) | Corpus (start -> end) | Peak RSS | Crashes |
+|---|---|---:|---|---|---:|---:|
+| `parse_scenario` | 24 (`ca70148b62bb`) | 3,065,294 | 715 -> 2,167 | 23 -> 2,284 | 33 MB | 0 |
+| `parse_finding` | 8 (`24178da00b97`) | 2,869,333 | 510 -> 2,192 | 6 -> 2,369 | 34 MB | 0 |
+| `parse_campaign` | 1 (`58e1eac5986e`) | 2,345,940 | 1,341 -> 3,682 | 1 -> 2,528 | 58 MB | 0 |
+| `parse_corpus_case` | 2 (`d7feac84b00a`) | 3,098,395 | 481 -> 1,901 | 2 -> 2,270 | 33 MB | 0 |
+| `evaluate_trace` | 6 (`2341dc2667d0`) | 2,884,072 | 773 -> 2,304 | 5 -> 2,283 | 37 MB | 0 |
+| `shrink_scenario` | 24 (`ca70148b62bb`) | 3,087,696 | 553 -> 1,944 | 21 -> 2,265 | 33 MB | 0 |
+| `reference_model_scenario` | 24 (`ca70148b62bb`) | 3,100,558 | 426 -> 1,810 | 20 -> 2,189 | 33 MB | 0 |
+| `replay_scenario` | 6 (`f4990098a8a7`) | 736,831 | 3,583 -> 4,704 | 6 -> 1,445 | 48 MB | 0 |
+
+The `fuzz-config:` line of each run records the full corpus digest. A fixed seed repeats the mutation order, but a
+time-bounded run stops at a different execution count each time, so the figures describe this run and are not
+reproducible to the execution. Each run left `fuzz/artifacts/<target>/` without a crash file.
+
+Deterministic regression follow-up, with no libFuzzer or sanitizer involved: `cargo test -p tokenscope-fuzz-harness`
+(5 tests, all passed) runs every committed seed and regression input through the same target bodies. A future crash
+becomes a `regression-*.json` file in the target's corpus and a unit test, as for the earlier `evaluate_trace` finding.
+
+Scope and limits: 8 minutes of fuzzing, about 21 million executions in total, on first-party parser, shrinker,
+invariant and reference-model bodies plus the real-SVM replay body. The SVM replay body exercises only the checked-in
+fixture scenarios. It does not fuzz on-chain program code, reach SBF instruction-level coverage or use AddressSanitizer
+(see [Sanitizer verification](#sanitizer-verification-q18)). A run with no crash shows no finding in this bounded run and
+makes no claim that the components are free of defects. An earlier pass over six of the targets ran with an older
+script revision that lacked the seed and configuration record, so I discarded it and reran those targets.
