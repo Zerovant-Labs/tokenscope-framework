@@ -1582,3 +1582,197 @@ fn s02_reserve_ledger_reconciles_with_real_vault_balances_and_withheld_fees() {
         .sum();
     assert_eq!(held, supply, "no token left the observed accounts");
 }
+
+// ---------------------------------------------------------------------------------------------
+// framework-24 S04: numerical consistency. Exact integer fee and display models against the
+// pinned Token-2022 runtime. Rounding direction, caps, precision and units are asserted at their
+// boundaries, and the one place the runtime's f64 display departs from exact arithmetic is
+// recorded with its raw integer.
+// ---------------------------------------------------------------------------------------------
+
+use tokenscope_executor::{MintExt, MintPlan};
+use tokenscope_model::accounting::{Rounding, convert_decimals, scaled_display};
+
+#[test]
+fn s04_transfer_fee_model_matches_the_runtime_fee_check_at_every_boundary() {
+    let amounts: [u64; 12] = [
+        0,
+        1,
+        99,
+        100,
+        101,
+        9_999,
+        10_000,
+        10_001,
+        777,
+        1_000_000,
+        u64::MAX / 4,
+        u64::MAX / 2,
+    ];
+    for (bps, cap) in [
+        (1u16, u64::MAX),
+        (100, 5_000),
+        (250, 10_000),
+        (10_000, u64::MAX),
+        (3, 1),
+    ] {
+        let h = Harness::new();
+        let mint = h.create_mint("s04-fee", &fee_mint(bps, cap)).unwrap();
+        let (a, b) = (derive_address("s04-a"), derive_address("s04-b"));
+        let src = h.create_token_account("s04-src", &mint, &a).unwrap();
+        let dst = h.create_token_account("s04-dst", &mint, &b).unwrap();
+        h.mint_to(&mint, &src, u64::MAX).unwrap();
+        let mut moved: u128 = 0;
+        let mut withheld: u128 = 0;
+        for amount in amounts {
+            let fee = transfer_fee(amount, bps, cap);
+            let ok = h
+                .transfer_checked_with_fee_ix(&src, &mint, &dst, &a, amount, 6, fee)
+                .unwrap();
+            let before = h.token_account(&src).unwrap().amount;
+            if amount > before {
+                continue;
+            }
+            // The runtime rejects a fee one unit off in either direction with FeeMismatch. These
+            // probes run first, while the balance still covers the amount.
+            for wrong in [fee.checked_add(1), fee.checked_sub(1)]
+                .into_iter()
+                .flatten()
+            {
+                let bad = h
+                    .transfer_checked_with_fee_ix(&src, &mint, &dst, &a, amount, 6, wrong)
+                    .unwrap();
+                let rep = h.execute_logged(&bad);
+                assert_eq!(
+                    rep.error.as_deref(),
+                    Some(format!("Failure(Custom({}))", TokenError::FeeMismatch as u32).as_str()),
+                    "bps {bps} cap {cap} amount {amount} wrong {wrong}: {rep:?}"
+                );
+            }
+            // And it accepts exactly the modeled fee.
+            assert_eq!(
+                h.execute_logged(&ok).error,
+                None,
+                "bps {bps} cap {cap} amount {amount}"
+            );
+            moved += u128::from(amount - fee);
+            withheld += u128::from(fee);
+        }
+        // Exact conservation of the delivered and withheld quantities.
+        let d = h.token_account(&dst).unwrap();
+        assert_eq!(u128::from(d.amount), moved, "bps {bps} cap {cap}");
+        assert_eq!(
+            u128::from(d.withheld.unwrap()),
+            withheld,
+            "bps {bps} cap {cap}"
+        );
+    }
+}
+
+#[test]
+fn s04_scaled_display_matches_the_runtime_where_f64_is_exact_and_records_where_it_is_not() {
+    for (num, den, milli) in [
+        (3u128, 2u128, 1_500u32),
+        (9, 4, 2_250),
+        (999, 1_000, 999),
+        (1, 1, 1_000),
+    ] {
+        let h = Harness::new();
+        let mint = h
+            .create_mint_ext(
+                "s04-scaled",
+                &MintPlan::new(
+                    6,
+                    vec![MintExt::ScaledUiAmount {
+                        multiplier_milli: milli,
+                    }],
+                ),
+            )
+            .unwrap();
+        for raw in [
+            0u64,
+            1,
+            2,
+            3,
+            5,
+            999,
+            1_000,
+            1_001,
+            333_333,
+            1_000_000,
+            4_294_967_295,
+            1 << 40,
+        ] {
+            let model = scaled_display(raw, num, den, 6).unwrap();
+            assert_eq!(
+                h.runtime_ui_amount(&mint, raw).unwrap(),
+                model,
+                "multiplier {milli}/1000, raw {raw}"
+            );
+        }
+    }
+    // Recorded precision limit: at u64::MAX the runtime's f64 display differs from the exact
+    // integer result, while the raw integer stays exact. The exact result is the model's.
+    let h = Harness::new();
+    let mint = h
+        .create_mint_ext(
+            "s04-scaled-max",
+            &MintPlan::new(
+                6,
+                vec![MintExt::ScaledUiAmount {
+                    multiplier_milli: 1_500,
+                }],
+            ),
+        )
+        .unwrap();
+    let exact = scaled_display(u64::MAX, 3, 2, 6).unwrap();
+    assert_eq!(exact, "27670116110564.327422");
+    let runtime = h.runtime_ui_amount(&mint, u64::MAX).unwrap();
+    assert_ne!(
+        runtime, exact,
+        "the f64 display is not exact at u64::MAX: {runtime}"
+    );
+}
+
+#[test]
+fn s04_unit_conversion_is_consistent_between_model_and_runtime_decimals() {
+    // The same economic amount at 6 and 9 decimals: 1.234567 units.
+    let (six, nine) = (1_234_567u128, 1_234_567_000u128);
+    assert_eq!(convert_decimals(six, 6, 9, Rounding::Down), Ok(nine));
+    assert_eq!(convert_decimals(nine, 9, 6, Rounding::Down), Ok(six));
+    // The runtime refuses a transfer stated in the wrong precision: decimals must match the mint.
+    let h = Harness::new();
+    let mint = h.create_mint("s04-units", &plain_mint()).unwrap();
+    let (a, b) = (derive_address("s04-ua"), derive_address("s04-ub"));
+    let src = h.create_token_account("s04-usrc", &mint, &a).unwrap();
+    let dst = h.create_token_account("s04-udst", &mint, &b).unwrap();
+    h.mint_to(&mint, &src, 5_000_000).unwrap();
+    let transfer = |decimals: u8| {
+        token_ix::transfer_checked(
+            &spl_token_2022_interface::id(),
+            &src,
+            &mint,
+            &dst,
+            &a,
+            &[],
+            1_000,
+            decimals,
+        )
+        .unwrap()
+    };
+    let rep = h.execute_logged(&transfer(9));
+    assert_eq!(
+        rep.error.as_deref(),
+        Some(
+            format!(
+                "Failure(Custom({}))",
+                TokenError::MintDecimalsMismatch as u32
+            )
+            .as_str()
+        ),
+        "{rep:?}"
+    );
+    assert_eq!(h.token_account(&src).unwrap().amount, 5_000_000);
+    assert_eq!(h.execute_logged(&transfer(6)).error, None);
+    assert_eq!(h.token_account(&dst).unwrap().amount, 1_000);
+}

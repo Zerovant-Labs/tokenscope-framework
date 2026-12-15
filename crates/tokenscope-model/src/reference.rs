@@ -1375,6 +1375,48 @@ pub mod accounting {
         u64::try_from(raw.min(u128::from(maximum_fee))).unwrap_or(maximum_fee)
     }
 
+    /// A decimal string for `value / 10^decimals` with trailing zeros and a bare point trimmed.
+    pub fn format_units(value: u128, decimals: u8) -> String {
+        let scale = 10u128.pow(u32::from(decimals.min(38)));
+        let (whole, frac) = (value / scale, value % scale);
+        if decimals == 0 || frac == 0 {
+            return whole.to_string();
+        }
+        let digits = format!("{frac:0>width$}", width = usize::from(decimals));
+        format!("{whole}.{}", digits.trim_end_matches('0'))
+    }
+
+    /// Display amount for a scaled mint: `trunc(raw * numerator / denominator)` shown with
+    /// `decimals`. The multiplier `numerator / denominator` is exact, so there is no float error.
+    pub fn scaled_display(
+        raw: u64,
+        numerator: u128,
+        denominator: u128,
+        decimals: u8,
+    ) -> Result<String, AccountingError> {
+        let scaled = mul_div(u128::from(raw), numerator, denominator, Rounding::Down)?;
+        Ok(format_units(scaled, decimals))
+    }
+
+    /// Convert an amount between decimal precisions with explicit rounding when precision drops.
+    pub fn convert_decimals(
+        amount: u128,
+        from: u8,
+        to: u8,
+        rounding: Rounding,
+    ) -> Result<u128, AccountingError> {
+        if from.max(to) > 38 {
+            return Err(AccountingError::Invalid("decimals above 38"));
+        }
+        if to >= from {
+            amount
+                .checked_mul(10u128.pow(u32::from(to - from)))
+                .ok_or(AccountingError::Overflow)
+        } else {
+            mul_div(amount, 1, 10u128.pow(u32::from(from - to)), rounding)
+        }
+    }
+
     /// One asset's reserve ledger. Assumptions: the vault holds exactly the received amounts,
     /// the protocol charges `withdraw_fee_bps` (rounded up) on each withdrawal and leaves that fee
     /// in the vault as protocol revenue, and the token's own transfer fee is a separate cost
@@ -1628,5 +1670,92 @@ mod accounting_tests {
         gross.deposit("alice", 100).unwrap();
         assert_eq!(gross.reconcile().surplus, 0);
         assert_eq!(gross.reconcile_against(98).surplus, -2);
+    }
+}
+
+#[cfg(test)]
+mod numeric_tests {
+    use super::accounting::*;
+
+    #[test]
+    fn transfer_fee_rounds_up_caps_and_handles_zero_and_extremes() {
+        // ceil(1 * 1 / 10_000) = 1, so a one-unit transfer at 1 bp still pays one.
+        assert_eq!(transfer_fee(1, 1, u64::MAX), 1);
+        assert_eq!(transfer_fee(9_999, 1, u64::MAX), 1);
+        assert_eq!(transfer_fee(10_000, 1, u64::MAX), 1);
+        assert_eq!(transfer_fee(10_001, 1, u64::MAX), 2);
+        assert_eq!(transfer_fee(777, 250, u64::MAX), 20);
+        assert_eq!(transfer_fee(1_000_000, 250, 10_000), 10_000);
+        assert_eq!(transfer_fee(0, 250, 10), 0);
+        assert_eq!(transfer_fee(500, 0, 10), 0);
+        assert_eq!(transfer_fee(500, 10_000, u64::MAX), 500);
+        // The cap binds and the 128-bit path holds at u64::MAX.
+        assert_eq!(transfer_fee(u64::MAX, 100, 7), 7);
+        assert_eq!(
+            u128::from(transfer_fee(u64::MAX, 100, u64::MAX)),
+            mul_div(u128::from(u64::MAX), 100, 10_000, Rounding::Up).unwrap()
+        );
+    }
+
+    #[test]
+    fn format_units_and_scaled_display_are_exact_decimal_strings() {
+        assert_eq!(format_units(0, 6), "0");
+        assert_eq!(format_units(1, 6), "0.000001");
+        assert_eq!(format_units(1_500_000, 6), "1.5");
+        assert_eq!(format_units(123, 0), "123");
+        assert_eq!(format_units(u128::MAX, 0), u128::MAX.to_string());
+        // Multiplier 3/2: truncation toward zero at each half boundary.
+        let shown = |raw| scaled_display(raw, 3, 2, 6).unwrap();
+        assert_eq!(shown(1), "0.000001");
+        assert_eq!(shown(2), "0.000003");
+        assert_eq!(shown(3), "0.000004");
+        assert_eq!(shown(5), "0.000007");
+        assert_eq!(shown(333_333), "0.499999");
+        // Exact where an f64 display is not: u64::MAX * 3 / 2 truncated is 27670116110564327422.
+        assert_eq!(shown(u64::MAX), "27670116110564.327422");
+        assert_eq!(
+            scaled_display(1, 1, 0, 6),
+            Err(AccountingError::DivisionByZero)
+        );
+    }
+
+    #[test]
+    fn decimal_conversion_is_exact_upward_and_rounds_as_stated_downward() {
+        assert_eq!(
+            convert_decimals(1_234_567, 6, 9, Rounding::Down),
+            Ok(1_234_567_000)
+        );
+        // 9 -> 6: 1_234_567_500 / 1000 = 1_234_567.5
+        assert_eq!(
+            convert_decimals(1_234_567_500, 9, 6, Rounding::Down),
+            Ok(1_234_567)
+        );
+        assert_eq!(
+            convert_decimals(1_234_567_500, 9, 6, Rounding::Up),
+            Ok(1_234_568)
+        );
+        assert_eq!(
+            convert_decimals(1_234_567_500, 9, 6, Rounding::Nearest),
+            Ok(1_234_568)
+        );
+        assert_eq!(
+            convert_decimals(1_234_567_499, 9, 6, Rounding::Nearest),
+            Ok(1_234_567)
+        );
+        assert_eq!(convert_decimals(5, 6, 6, Rounding::Up), Ok(5));
+        assert_eq!(
+            convert_decimals(1, 0, 38, Rounding::Down),
+            Ok(10u128.pow(38))
+        );
+        assert_eq!(
+            convert_decimals(u128::MAX, 0, 1, Rounding::Down),
+            Err(AccountingError::Overflow)
+        );
+        assert!(convert_decimals(1, 0, 39, Rounding::Down).is_err());
+        // A down-then-up round trip never gains value.
+        for x in [0u128, 1, 999, 1_000, 1_001, 123_456_789] {
+            let down = convert_decimals(x, 9, 6, Rounding::Down).unwrap();
+            assert!(convert_decimals(down, 6, 9, Rounding::Down).unwrap() <= x);
+        }
     }
 }
