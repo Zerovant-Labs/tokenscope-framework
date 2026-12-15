@@ -73,3 +73,61 @@ host, not a regression gate.
 The evaluation covers owned local fixtures and controls. It does not assess external targets, and it does not
 discover vulnerabilities autonomously. Coverage and denominators are not established unless a record says so. No
 measured coverage figure is implied by this guide.
+
+## Accuracy evaluation of the divergence detector (Q24)
+
+Dataset: [`fixtures/evaluation/labels.json`](../../fixtures/evaluation/labels.json), `q24-escrow-conformance` revision 1,
+SHA-256 `453e2efa7079c64416575579658b9e2df6296110271259adaac22f7a2e26e187`. It is an owned, synthetic control corpus
+with no third-party or consented data. Each item stores its full scenario, the escrow it runs on, a label and a rationale.
+
+**Detector under evaluation.** A *divergence*: the real Mollusk escrow run differs from the independent
+`TokenReferenceModel` in any step's success or rejection status, any step's resulting snapshot, the initial snapshot or
+the atomic rollback of a failed step. A divergence predicts `deviates`. No divergence predicts `conforms`. The test is
+`q24_labeled_control_dataset_measures_the_divergence_detector` in
+[`reference_differential.rs`](../../crates/tokenscope-adapter/tests/reference_differential.rs).
+
+**Labels.** 36 scenarios run on both owned escrows, giving 72 items. An item is `deviates` only when it runs the vulnerable
+escrow and contains a deposit that should succeed on a mint whose fee for that amount is above zero, because that escrow
+credits the nominal amount instead of the amount received. Every other item is `conforms`, including all 36 corrected-escrow
+items. The rule and the scenario construction set the labels. No detector output set them.
+
+**Scope.** The two demo escrows, one mint per scenario, a transfer fee of 0 to 100%, and the Pausable, default-frozen,
+PermanentDelegate and TransferHook extensions, CPI Guard, freeze and thaw, delegates, and the five rejected-action kinds.
+Nothing else is covered.
+
+### Measured result
+
+Date 2026-12-15, macOS arm64, the pinned Token-2022 ELF.
+
+| | Labeled deviates | Labeled conforms | Total |
+|---|---:|---:|---:|
+| Predicted deviates | 17 (true positive) | 0 (false positive) | 17 |
+| Predicted conforms | 0 (false negative) | 55 (true negative) | 55 |
+| Denominator | 17 | 55 | 72 |
+
+| Rate | Observed | 95% Wilson interval |
+|---|---|---|
+| Sensitivity (true positives of labeled deviates) | 17 of 17 | 0.816 to 1.000 |
+| Specificity (true negatives of labeled conforms) | 55 of 55 | 0.935 to 1.000 |
+| False-positive rate | 0 of 55 | 0.000 to 0.065 |
+| False-negative rate | 0 of 17 | 0.000 to 0.184 |
+
+Zero observed errors do not make the error rate zero. With these denominators, the rates could still be as high as
+6.5% and 18.4%.
+
+**Controls.** Flipping every label turns all 72 items into errors, so the evaluation can fail. A reference check of the
+Wilson implementation passes on 0/55, 17/17 and 0/0.
+
+### Classification limits
+
+* The labels and the model both come from the same written specification, and one author labeled the items. This measures
+  agreement with the specification and is not independent adjudication of correctness.
+* Only one deviation class (nominal crediting under a fee) exists in the positives. The result says nothing about
+  other defect classes, other programs or target-agnostic generic checks.
+* Items are fixed and small. They are not a random sample of programs or scenarios, so the intervals describe these 72 items
+  only. They do not describe accuracy in general.
+* The evaluation measures the divergence detector. It does not measure invariant findings (`INV-*`) or the report's finding
+  classification. The adapter test crate has no dependency on the invariant registry, and adding one is outside this task's
+  file claim. Finding-level accuracy is unmeasured.
+* The corrected escrow is labeled `conforms` everywhere. A true defect in it on these scenarios would appear as a false
+  positive, so a zero count is evidence only for the listed scenarios.
