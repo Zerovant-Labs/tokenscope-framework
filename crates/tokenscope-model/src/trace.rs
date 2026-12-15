@@ -244,6 +244,108 @@ pub struct ExecutionProvenance {
     pub runtime_dependency_lock_sha256: String,
 }
 
+/// Version of the optional execution provenance extension.
+pub const PROVENANCE_VERSION: u32 = 1;
+
+/// SHA-256 of the original evidence bytes.
+pub fn evidence_sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Independently supplied identity of the effective execution runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeEnvironment {
+    /// Runtime name.
+    pub name: String,
+    /// Immutable runtime version.
+    pub version: String,
+    /// Explicit runtime features in sorted order. An empty set is observed.
+    pub features: Vec<String>,
+    /// Effective declared compute limit of a step, if known.
+    pub max_step_compute_units: Evidence<u64>,
+}
+
+/// Optional PROVENANCE-1 v1 supplement to legacy ELF/config/lock provenance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionEnvironment {
+    /// Version of these provenance fields.
+    pub schema_version: u32,
+    /// Framework adapter identity and version.
+    pub adapter_name: String,
+    /// Version supplied by the producer.
+    pub adapter_version: String,
+    /// Framework producer version.
+    pub framework_version: String,
+    /// Source revision supplied by the build, when available.
+    pub producer_revision: Evidence<String>,
+    /// Runtime identity and features supplied by the host.
+    pub runtime: Evidence<RuntimeEnvironment>,
+    /// Operating system of the producing host.
+    pub host_os: String,
+    /// Architecture of the producing host.
+    pub host_arch: String,
+    /// Framework scenario action limit.
+    pub max_scenario_actions: usize,
+    /// Profile declaration attached by the campaign engine, if recorded.
+    pub profile: Evidence<VersionedId>,
+    /// Whether the producer explicitly has no separate adapter config.
+    pub no_adapter_config: bool,
+}
+
+/// Comparison of an identity field. Two unknown values cannot establish equality.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentityMatch {
+    /// Both sources establish the same value.
+    Equal,
+    /// Both sources establish different values.
+    Different,
+    /// One or both values are unavailable.
+    Unavailable,
+}
+
+fn compare_known<T: Eq>(left: Option<T>, right: Option<T>) -> IdentityMatch {
+    match (left, right) {
+        (Some(left), Some(right)) if left == right => IdentityMatch::Equal,
+        (Some(_), Some(_)) => IdentityMatch::Different,
+        _ => IdentityMatch::Unavailable,
+    }
+}
+
+fn compare_evidence<T: Eq>(left: &Evidence<T>, right: &Evidence<T>) -> IdentityMatch {
+    match (left, right) {
+        (Evidence::Absent, Evidence::Absent) => IdentityMatch::Equal,
+        (Evidence::Absent, Evidence::Observed { .. })
+        | (Evidence::Observed { .. }, Evidence::Absent) => IdentityMatch::Different,
+        _ => compare_known(left.value(), right.value()),
+    }
+}
+
+fn sha256_identity(value: &str) -> Option<&str> {
+    (value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+    .then_some(value)
+}
+
+fn adapter_config_identity(trace: &ExecutionTrace) -> Evidence<&str> {
+    match trace
+        .provenance
+        .as_ref()
+        .and_then(|value| value.adapter_config_sha256.as_deref())
+    {
+        Some(value) => Evidence::optional(sha256_identity(value), Evidence::Unavailable),
+        None if trace.environment.as_ref().is_some_and(|env| {
+            env.schema_version == PROVENANCE_VERSION && env.no_adapter_config
+        }) =>
+        {
+            Evidence::Absent
+        }
+        _ => Evidence::Unavailable,
+    }
+}
+
 /// PROPERTY-1 v1 evidence for a declared requirement set, scoped to the enclosing trace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequiredPropertyEvidence {
@@ -1095,6 +1197,10 @@ pub struct ExecutionTrace {
     /// Execution fingerprints supplied by the adapter, absent from older traces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<ExecutionProvenance>,
+    /// Optional PROVENANCE-1 v1 execution environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<ExecutionEnvironment>,
+
     /// Whether the campaign engine recorded at least one held or violated invariant verdict.
     /// Absent when the engine did not record applicability, including in older traces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1122,6 +1228,7 @@ impl ExecutionTrace {
             raw_initial: None,
             observation_model: ObservationModel::Escrow,
             provenance: None,
+            environment: None,
             has_applicable_verdicts: None,
             required_property_evidence: None,
         }
@@ -1144,8 +1251,160 @@ impl ExecutionTrace {
             raw_initial: Some(raw_initial),
             observation_model: ObservationModel::Generic,
             provenance: None,
+            environment: None,
             has_applicable_verdicts: None,
             required_property_evidence: None,
+        }
+    }
+
+    /// Compare saved trace identities without executing or treating unknowns as matches.
+    pub fn identity_checks(&self, other: &Self) -> BTreeMap<&'static str, IdentityMatch> {
+        let hashes = |p: &ExecutionProvenance| {
+            !p.program_elf_sha256.is_empty()
+                && p.program_elf_sha256
+                    .values()
+                    .all(|value| sha256_identity(value).is_some())
+        };
+        let left = self.provenance.as_ref();
+        let right = other.provenance.as_ref();
+        let mut checks = BTreeMap::from([
+            (
+                "target",
+                compare_known(Some(&self.target), Some(&other.target)),
+            ),
+            (
+                "scenario_id",
+                compare_known(Some(&self.scenario_id), Some(&other.scenario_id)),
+            ),
+            (
+                "observation_model",
+                compare_known(Some(self.observation_model), Some(other.observation_model)),
+            ),
+            (
+                "program_elfs",
+                compare_known(
+                    left.filter(|p| hashes(p)).map(|p| &p.program_elf_sha256),
+                    right.filter(|p| hashes(p)).map(|p| &p.program_elf_sha256),
+                ),
+            ),
+            (
+                "scenario_config",
+                compare_known(
+                    left.and_then(|p| sha256_identity(&p.scenario_config_sha256)),
+                    right.and_then(|p| sha256_identity(&p.scenario_config_sha256)),
+                ),
+            ),
+            (
+                "runtime_lock",
+                compare_known(
+                    left.and_then(|p| sha256_identity(&p.runtime_dependency_lock_sha256)),
+                    right.and_then(|p| sha256_identity(&p.runtime_dependency_lock_sha256)),
+                ),
+            ),
+            (
+                "adapter_config",
+                compare_evidence(
+                    &adapter_config_identity(self),
+                    &adapter_config_identity(other),
+                ),
+            ),
+        ]);
+        let paired = self
+            .environment
+            .as_ref()
+            .zip(other.environment.as_ref())
+            .filter(|(left, right)| {
+                left.schema_version == PROVENANCE_VERSION
+                    && right.schema_version == PROVENANCE_VERSION
+            });
+        if let Some((left, right)) = paired {
+            let runtime = left.runtime.value().zip(right.runtime.value());
+            checks.extend([
+                (
+                    "producer",
+                    compare_known(
+                        Some((
+                            &left.framework_version,
+                            &left.adapter_name,
+                            &left.adapter_version,
+                        )),
+                        Some((
+                            &right.framework_version,
+                            &right.adapter_name,
+                            &right.adapter_version,
+                        )),
+                    ),
+                ),
+                (
+                    "producer_revision",
+                    compare_known(
+                        left.producer_revision.value(),
+                        right.producer_revision.value(),
+                    ),
+                ),
+                (
+                    "runtime",
+                    runtime.map_or(IdentityMatch::Unavailable, |(left, right)| {
+                        compare_known(
+                            Some((&left.name, &left.version, &left.features)),
+                            Some((&right.name, &right.version, &right.features)),
+                        )
+                    }),
+                ),
+                (
+                    "platform",
+                    compare_known(
+                        Some((&left.host_os, &left.host_arch)),
+                        Some((&right.host_os, &right.host_arch)),
+                    ),
+                ),
+                (
+                    "limits",
+                    runtime.map_or(IdentityMatch::Unavailable, |(l, r)| {
+                        if left.max_scenario_actions != right.max_scenario_actions {
+                            IdentityMatch::Different
+                        } else {
+                            compare_known(
+                                l.max_step_compute_units.value(),
+                                r.max_step_compute_units.value(),
+                            )
+                        }
+                    }),
+                ),
+                (
+                    "profile",
+                    compare_evidence(&self.profile_identity(), &other.profile_identity()),
+                ),
+            ]);
+        } else {
+            checks.extend(
+                [
+                    "producer",
+                    "producer_revision",
+                    "runtime",
+                    "platform",
+                    "limits",
+                    "profile",
+                ]
+                .map(|field| (field, IdentityMatch::Unavailable)),
+            );
+        }
+        checks
+    }
+
+    fn profile_identity(&self) -> Evidence<VersionedId> {
+        if let Some(ledger) = &self.required_property_evidence {
+            if ledger.observation_sha256 == self.observation_sha256() {
+                return Evidence::observed(VersionedId {
+                    id: ledger.profile_id.clone(),
+                    version: ledger.profile_version.clone(),
+                });
+            }
+            return Evidence::Unavailable;
+        }
+        match &self.environment {
+            Some(environment) if environment.profile == Evidence::Absent => Evidence::Absent,
+            _ => Evidence::Unknown,
         }
     }
 

@@ -65,3 +65,57 @@ fn escrow_campaign_records_the_loaded_elf_and_configuration_identity() {
             .is_none()
     );
 }
+
+#[test]
+fn adapter_records_environment_without_inventing_unknown_inputs() {
+    use tokenscope_adapter::{EscrowAdapter, EscrowFlavor, TargetAdapter};
+    use tokenscope_model::{ExecutionTrace, evidence_view::Evidence, trace::RuntimeEnvironment};
+
+    let adapter = EscrowAdapter::new(EscrowFlavor::Corrected);
+    let scenario = builtin_suite(FIXED).remove(0);
+    let legacy_path = adapter.run_with_provenance(&scenario).unwrap();
+    let environment = legacy_path.environment.as_ref().unwrap();
+    assert_eq!(environment.runtime, Evidence::Unavailable);
+    assert_eq!(environment.profile, Evidence::Unknown);
+    assert_eq!(environment.host_arch, std::env::consts::ARCH);
+    assert!(environment.no_adapter_config);
+    let context = RuntimeEnvironment {
+        name: "synthetic-runtime".into(),
+        version: "1".into(),
+        features: vec!["feature-b".into(), "feature-a".into()],
+        max_step_compute_units: Evidence::Unavailable,
+    };
+    tokenscope_adapter::set_runtime_environment(context.clone()).unwrap();
+    let recorded = adapter.run_with_provenance(&scenario).unwrap();
+    assert_eq!(
+        recorded
+            .environment
+            .as_ref()
+            .unwrap()
+            .runtime
+            .value()
+            .unwrap()
+            .features,
+        ["feature-a", "feature-b"]
+    );
+    assert_eq!(
+        ExecutionTrace::from_json(&recorded.to_json()).unwrap(),
+        recorded
+    );
+    assert!(
+        tokenscope_adapter::set_runtime_environment(RuntimeEnvironment {
+            version: "2".into(),
+            ..context
+        })
+        .is_err()
+    );
+    let legacy = include_str!("../../../fixtures/saved-evidence/campaign-v1.json");
+    assert!(
+        tokenscope_model::Campaign::from_json(legacy).unwrap().runs[0]
+            .trace
+            .as_ref()
+            .unwrap()
+            .environment
+            .is_none()
+    );
+}
