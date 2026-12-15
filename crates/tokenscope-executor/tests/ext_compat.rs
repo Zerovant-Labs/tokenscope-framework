@@ -661,6 +661,12 @@ fn plain_plan() -> MintPlan {
     MintPlan::new(6, vec![])
 }
 
+use spl_token_2022_interface::{
+    error::TokenError, instruction::AuthorityType, state::Account as TokenAccount,
+};
+
+const IMMUTABLE_OWNER: u32 = TokenError::ImmutableOwner as u32;
+
 // ---- X15 NonTransferable -----------------------------------------------------------------------
 
 #[test]
@@ -724,4 +730,125 @@ fn x15_non_transferable_cannot_be_added_after_the_mint_is_initialized() {
         "late initialization must fail: {rep:?}"
     );
     assert!(h.mint_extension_types(&mint).unwrap().is_empty());
+}
+
+// ---- X16 ImmutableOwner ------------------------------------------------------------------------
+
+/// A token account for `mint` owned by `owner`, optionally with `ImmutableOwner` initialized
+/// before `InitializeAccount3`, which is the order the runtime requires.
+fn account_with_owner_policy(
+    h: &Harness,
+    label: &str,
+    mint: &Pubkey,
+    owner: &Pubkey,
+    immutable: bool,
+) -> Pubkey {
+    let types: Vec<ExtensionType> = if immutable {
+        vec![ExtensionType::ImmutableOwner]
+    } else {
+        vec![]
+    };
+    let space = ExtensionType::try_calculate_account_len::<TokenAccount>(&types).unwrap();
+    let address = h.create_owned_account(label, space, &tok()).unwrap();
+    if immutable {
+        let ix = ti::initialize_immutable_owner(&tok(), &address).unwrap();
+        assert_eq!(h.execute_logged(&ix).error, None);
+    }
+    let ix = ti::initialize_account3(&tok(), &address, mint, owner).unwrap();
+    assert_eq!(h.execute_logged(&ix).error, None);
+    address
+}
+
+#[test]
+fn x16_immutable_owner_rejects_owner_change_and_the_mutable_control_accepts_it() {
+    let h = Harness::new();
+    let mint = h.create_mint_ext("m", &plain_plan()).unwrap();
+    let (alice, carol) = (derive_address("alice"), derive_address("carol"));
+    let fixed = account_with_owner_policy(&h, "fixed", &mint, &alice, true);
+    let mutable = account_with_owner_policy(&h, "mutable", &mint, &alice, false);
+    assert_eq!(
+        h.token_account_extension_types(&fixed).unwrap(),
+        vec![ExtensionType::ImmutableOwner]
+    );
+    assert!(
+        h.token_account_extension_types(&mutable)
+            .unwrap()
+            .is_empty()
+    );
+
+    let change = |account: &Pubkey, from: &Pubkey, to: &Pubkey| {
+        ti::set_authority(
+            &tok(),
+            account,
+            Some(to),
+            AuthorityType::AccountOwner,
+            from,
+            &[],
+        )
+        .unwrap()
+    };
+
+    // Expected denial on the immutable account, with the account bytes unchanged.
+    let before = h.raw_account(&fixed).unwrap();
+    let rep = h.execute_logged(&change(&fixed, &alice, &carol));
+    assert_eq!(code(&rep), Some(IMMUTABLE_OWNER), "{rep:?}");
+    assert_eq!(h.raw_account(&fixed).unwrap(), before);
+    assert_eq!(h.token_account(&fixed).unwrap().owner, alice);
+
+    // Control: the identical instruction on the mutable account succeeds and the owner changes.
+    let rep = h.execute_logged(&change(&mutable, &alice, &carol));
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(h.token_account(&mutable).unwrap().owner, carol);
+    // The previous owner no longer has authority over the mutable account.
+    let rep = h.execute_logged(&change(&mutable, &alice, &alice));
+    assert_eq!(code(&rep), Some(OWNER_MISMATCH), "{rep:?}");
+}
+
+#[test]
+fn x16_immutable_owner_does_not_block_other_authority_changes_and_cannot_be_added_late() {
+    let h = Harness::new();
+    let mint = h.create_mint_ext("m", &plain_plan()).unwrap();
+    let (alice, dave) = (derive_address("alice"), derive_address("dave"));
+    let fixed = account_with_owner_policy(&h, "fixed", &mint, &alice, true);
+    // The account close authority remains settable on an immutable-owner account.
+    let rep = h.execute_logged(
+        &ti::set_authority(
+            &tok(),
+            &fixed,
+            Some(&dave),
+            AuthorityType::CloseAccount,
+            &alice,
+            &[],
+        )
+        .unwrap(),
+    );
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(h.token_account(&fixed).unwrap().owner, alice);
+
+    // A plain account cannot gain ImmutableOwner after InitializeAccount3.
+    let plain = account_with_owner_policy(&h, "plain", &mint, &alice, false);
+    let rep = h.execute_logged(&ti::initialize_immutable_owner(&tok(), &plain).unwrap());
+    assert!(
+        rep.error.is_some(),
+        "late ImmutableOwner must fail: {rep:?}"
+    );
+    assert!(h.token_account_extension_types(&plain).unwrap().is_empty());
+}
+
+#[test]
+fn x16_accounts_of_a_non_transferable_mint_carry_immutable_owner_and_reject_owner_change() {
+    let e = env(&MintPlan::new(6, vec![MintExt::NonTransferable]));
+    let rep = e.h.execute_logged(
+        &ti::set_authority(
+            &tok(),
+            &e.a,
+            Some(&e.bob),
+            AuthorityType::AccountOwner,
+            &e.alice,
+            &[],
+        )
+        .unwrap(),
+    );
+    assert_eq!(code(&rep), Some(IMMUTABLE_OWNER), "{rep:?}");
+    assert_eq!(e.h.token_account(&e.a).unwrap().owner, e.alice);
 }
