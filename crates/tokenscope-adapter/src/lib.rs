@@ -21,7 +21,32 @@ pub use generic_sbf::{
 };
 use std::sync::OnceLock;
 use tokenscope_executor::ExecError;
+use tokenscope_model::evidence_view::Evidence;
+use tokenscope_model::trace::{ExecutionEnvironment, PROVENANCE_VERSION, RuntimeEnvironment};
 use tokenscope_model::{ExecutionTrace, Scenario};
+
+static RUNTIME_ENVIRONMENT: OnceLock<RuntimeEnvironment> = OnceLock::new();
+
+/// Supply the host's effective runtime identity once, before producing evidence.
+/// Identical re-registration is allowed.
+pub fn set_runtime_environment(mut environment: RuntimeEnvironment) -> Result<(), &'static str> {
+    if environment.name.trim().is_empty()
+        || environment.version.trim().is_empty()
+        || environment
+            .features
+            .iter()
+            .any(|feature| feature.trim().is_empty())
+    {
+        return Err("runtime name, version and feature names must be nonempty");
+    }
+    environment.features.sort();
+    environment.features.dedup();
+    if RUNTIME_ENVIRONMENT.get_or_init(|| environment.clone()) == &environment {
+        Ok(())
+    } else {
+        Err("a different runtime environment has already been set")
+    }
+}
 
 static RUNTIME_DEPENDENCY_LOCK_SHA256: OnceLock<&'static str> = OnceLock::new();
 
@@ -92,6 +117,39 @@ pub trait TargetAdapter: Send + Sync {
     /// Execute the scenario and produce an execution trace with before/after snapshots.
     fn run(&self, scenario: &Scenario) -> Result<ExecutionTrace, ExecError>;
 
+    /// Execute and capture the available PROVENANCE-1 environment.
+    fn run_with_provenance(&self, scenario: &Scenario) -> Result<ExecutionTrace, ExecError> {
+        let mut trace = self.run(scenario)?;
+        if trace.environment.is_none() {
+            let version = self.version();
+            trace.environment = Some(ExecutionEnvironment {
+                schema_version: PROVENANCE_VERSION,
+                adapter_name: version.name,
+                adapter_version: version.version,
+                framework_version: env!("CARGO_PKG_VERSION").into(),
+                producer_revision: Evidence::optional(
+                    option_env!("TOKENSCOPE_FRAMEWORK_REVISION").map(str::to_owned),
+                    Evidence::Unknown,
+                ),
+                runtime: Evidence::optional(
+                    RUNTIME_ENVIRONMENT.get().cloned(),
+                    Evidence::Unavailable,
+                ),
+                host_os: std::env::consts::OS.into(),
+                host_arch: std::env::consts::ARCH.into(),
+                max_scenario_actions: tokenscope_model::MAX_ACTIONS,
+                profile: Evidence::Unknown,
+                no_adapter_config: self.has_no_separate_adapter_config(),
+            });
+        }
+        Ok(trace)
+    }
+
+    /// Whether absence of a separate adapter configuration is established.
+    fn has_no_separate_adapter_config(&self) -> bool {
+        false
+    }
+
     /// Adapter version and metadata. Override to provide real values.
     fn version(&self) -> AdapterVersion {
         AdapterVersion {
@@ -119,6 +177,10 @@ pub trait TargetAdapter: Send + Sync {
 }
 
 impl TargetAdapter for EscrowAdapter {
+    fn has_no_separate_adapter_config(&self) -> bool {
+        true
+    }
+
     fn target_id(&self) -> &str {
         self.flavor().target_id()
     }
