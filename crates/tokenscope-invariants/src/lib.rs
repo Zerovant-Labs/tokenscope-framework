@@ -274,6 +274,141 @@ pub fn privilege_invariant() -> impl Invariant {
     PrivilegeInvariant
 }
 
+/// Token supply and holder balances stay consistent through lifecycle steps.
+pub const LIFE_001: InvariantDef = InvariantDef {
+    id: "INV-LIFE-001",
+    name: "Declared token supply is conserved across lifecycle steps",
+    description: "For an asset the scenario declares fully tracked, an accepted step changes supply by exactly the change in tracked balances plus withheld fees, no tracked quantity goes negative, and a failed step changes none of them.",
+    preconditions: &[
+        "the trace uses the generic observation model with StepObservation captured",
+        "the asset is declared complete in the LifecycleScope",
+        "the step has at least one balance, supply or fee flow for that asset",
+    ],
+    expected: "sum(balance delta) + sum(fee delta) == sum(supply delta) on accepted steps, and every delta is zero on failed steps",
+    exceptions: &[
+        "assets not declared complete, because untracked holders make the sum unobservable",
+        "steps with no flow for a declared asset",
+    ],
+    level: InvariantLevel::Token2022,
+};
+
+/// The assets whose every holder the scenario tracks. Only these assets are checked by
+/// [`lifecycle_invariant`]. Any other asset is not applicable, which is not evidence of safety.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LifecycleScope {
+    complete_assets: BTreeSet<String>,
+}
+
+impl LifecycleScope {
+    /// Declare the fully tracked assets.
+    pub fn new<S: Into<String>>(complete_assets: impl IntoIterator<Item = S>) -> Self {
+        Self {
+            complete_assets: complete_assets.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    fn declares(&self, asset: &str) -> bool {
+        self.complete_assets.contains(asset)
+    }
+}
+
+struct LifecycleInvariant {
+    scope: LifecycleScope,
+}
+
+impl LifecycleInvariant {
+    fn declared_flows<'a>(
+        &self,
+        obs: &'a StepObservation,
+    ) -> Vec<&'a tokenscope_model::ObservedValueFlow> {
+        obs.value_flows
+            .iter()
+            .filter(|f| {
+                self.scope.declares(&f.asset)
+                    && matches!(f.kind.as_str(), "balance" | "supply" | "fee")
+            })
+            .collect()
+    }
+}
+
+impl Invariant for LifecycleInvariant {
+    fn def(&self) -> InvariantDef {
+        LIFE_001
+    }
+
+    fn is_applicable(&self, trace: &ExecutionTrace) -> bool {
+        trace.observation_model == ObservationModel::Generic
+            && trace.steps.iter().any(|s| {
+                s.observation
+                    .as_ref()
+                    .is_some_and(|o| !self.declared_flows(o).is_empty())
+            })
+    }
+
+    fn evaluate(&self, step: &StepRecord) -> Verdict {
+        let Some(obs) = &step.observation else {
+            return Verdict::NotApplicable;
+        };
+        let flows = self.declared_flows(obs);
+        if flows.is_empty() {
+            return Verdict::NotApplicable;
+        }
+        if let Some(f) = flows.iter().find(|f| f.after < 0 || f.before < 0) {
+            return Verdict::Violated {
+                observed: format!(
+                    "{} `{}` of asset `{}` was negative ({} -> {})",
+                    f.kind, f.account, f.asset, f.before, f.after
+                ),
+            };
+        }
+        if let Some(f) = flows.iter().find(|f| f.delta != f.after - f.before) {
+            return Verdict::Violated {
+                observed: format!(
+                    "flow `{}` of asset `{}` reports delta {} but {} -> {}",
+                    f.account, f.asset, f.delta, f.before, f.after
+                ),
+            };
+        }
+        if step.status != StepStatus::Ok {
+            return match flows.iter().find(|f| f.delta != 0) {
+                Some(f) => Verdict::Violated {
+                    observed: format!(
+                        "failed step changed {} `{}` of asset `{}` by {}",
+                        f.kind, f.account, f.asset, f.delta
+                    ),
+                },
+                None => Verdict::Held,
+            };
+        }
+        let assets: BTreeSet<&str> = flows.iter().map(|f| f.asset.as_str()).collect();
+        for asset in assets {
+            let sum = |kinds: &[&str]| -> i128 {
+                flows
+                    .iter()
+                    .filter(|f| f.asset == asset && kinds.contains(&f.kind.as_str()))
+                    .map(|f| f.delta)
+                    .sum()
+            };
+            let held = sum(&["balance", "fee"]);
+            let supply = sum(&["supply"]);
+            if held != supply {
+                return Verdict::Violated {
+                    observed: format!(
+                        "asset `{asset}`: tracked balances plus fees changed by {held} but supply changed by {supply}"
+                    ),
+                };
+            }
+        }
+        Verdict::Held
+    }
+}
+
+/// Opt-in lifecycle invariant for the assets in `scope`. It is not part of the default or
+/// extended registries, so registering it is a deliberate scenario decision.
+pub fn lifecycle_invariant(scope: LifecycleScope) -> impl Invariant {
+    LifecycleInvariant { scope }
+}
+
 /// All invariants implemented by this crate (core set).
 pub fn catalog() -> [InvariantDef; 6] {
     [ACCT_001, SOLV_001, ATOM_001, CONS_001, AUTH_001, CUST_001]

@@ -1711,3 +1711,153 @@ mod property_catalog_tests {
         );
     }
 }
+
+fn life_flow(
+    asset: &str,
+    account: &str,
+    kind: &str,
+    before: i128,
+    after: i128,
+) -> ObservedValueFlow {
+    flow(asset, account, "holder", kind, before, after)
+}
+
+fn life_step(index: usize, ok: bool, flows: Vec<ObservedValueFlow>) -> StepRecord {
+    let raw = raw_snap("00", 100);
+    generic_step(
+        index,
+        Action::generic(0),
+        ok,
+        Some(raw.clone()),
+        Some(raw),
+        Some(StepObservation {
+            value_flows: flows,
+            ..StepObservation::default()
+        }),
+    )
+}
+
+fn life_verdict(scope: &[&str], step: StepRecord) -> Verdict {
+    let mut reg = InvariantRegistry::empty();
+    reg.register(lifecycle_invariant(LifecycleScope::new(
+        scope.iter().copied(),
+    )));
+    reg.evaluate(&generic_trace(vec![step], vec![]))[0]
+        .verdict
+        .clone()
+}
+
+#[test]
+fn life_001_holds_for_mint_fee_transfer_and_burn_on_a_declared_asset() {
+    let mint = life_step(
+        0,
+        true,
+        vec![
+            life_flow("USD", "alice", "balance", 0, 1_000),
+            life_flow("USD", "mint", "supply", 0, 1_000),
+        ],
+    );
+    assert_eq!(life_verdict(&["USD"], mint), Verdict::Held);
+    // 100 moved with a 10 fee withheld: 90 arrives, supply is unchanged.
+    let fee_transfer = life_step(
+        1,
+        true,
+        vec![
+            life_flow("USD", "alice", "balance", 1_000, 900),
+            life_flow("USD", "bob", "balance", 0, 90),
+            life_flow("USD", "bob", "fee", 0, 10),
+            life_flow("USD", "mint", "supply", 1_000, 1_000),
+        ],
+    );
+    assert_eq!(life_verdict(&["USD"], fee_transfer), Verdict::Held);
+    let burn = life_step(
+        2,
+        true,
+        vec![
+            life_flow("USD", "bob", "balance", 90, 40),
+            life_flow("USD", "mint", "supply", 1_000, 950),
+        ],
+    );
+    assert_eq!(life_verdict(&["USD"], burn), Verdict::Held);
+}
+
+#[test]
+fn life_001_detects_inflation_leaks_negative_quantities_and_failed_step_changes() {
+    let inflate = life_step(
+        0,
+        true,
+        vec![
+            life_flow("USD", "alice", "balance", 0, 11),
+            life_flow("USD", "mint", "supply", 0, 10),
+        ],
+    );
+    assert!(matches!(
+        life_verdict(&["USD"], inflate),
+        Verdict::Violated { .. }
+    ));
+    // A transfer whose fee is not accounted for loses one unit.
+    let leak = life_step(
+        1,
+        true,
+        vec![
+            life_flow("USD", "alice", "balance", 100, 0),
+            life_flow("USD", "bob", "balance", 0, 99),
+        ],
+    );
+    assert!(matches!(
+        life_verdict(&["USD"], leak),
+        Verdict::Violated { .. }
+    ));
+    let negative = life_step(2, true, vec![life_flow("USD", "alice", "balance", 1, -1)]);
+    assert!(matches!(
+        life_verdict(&["USD"], negative),
+        Verdict::Violated { .. }
+    ));
+    let inconsistent = life_step(
+        3,
+        true,
+        vec![ObservedValueFlow {
+            delta: 5,
+            ..life_flow("USD", "alice", "balance", 1, 2)
+        }],
+    );
+    assert!(matches!(
+        life_verdict(&["USD"], inconsistent),
+        Verdict::Violated { .. }
+    ));
+    let failed_changed = life_step(4, false, vec![life_flow("USD", "alice", "balance", 5, 4)]);
+    assert!(matches!(
+        life_verdict(&["USD"], failed_changed),
+        Verdict::Violated { .. }
+    ));
+    let failed_clean = life_step(5, false, vec![life_flow("USD", "alice", "balance", 5, 5)]);
+    assert_eq!(life_verdict(&["USD"], failed_clean), Verdict::Held);
+}
+
+#[test]
+fn life_001_is_not_applicable_outside_its_declared_scope() {
+    let inflate = || {
+        life_step(
+            0,
+            true,
+            vec![
+                life_flow("USD", "alice", "balance", 0, 11),
+                life_flow("USD", "mint", "supply", 0, 10),
+            ],
+        )
+    };
+    // An asset the scenario did not declare complete is never judged, even when it would fail.
+    assert_eq!(life_verdict(&["EUR"], inflate()), Verdict::NotApplicable);
+    assert_eq!(life_verdict(&[], inflate()), Verdict::NotApplicable);
+    // A step with no observation, and an escrow-model trace, are not applicable.
+    let bare = generic_step(0, Action::generic(0), true, None, None, None);
+    assert_eq!(life_verdict(&["USD"], bare), Verdict::NotApplicable);
+    let mut reg = InvariantRegistry::empty();
+    reg.register(lifecycle_invariant(LifecycleScope::new(["USD"])));
+    let escrow = trace(vec![vulnerable_deposit()]);
+    assert!(reg.applicable_catalog(&escrow).is_empty());
+    assert_eq!(reg.evaluate(&escrow)[0].verdict, Verdict::NotApplicable);
+    // Not part of the default or extended registries.
+    assert_eq!(InvariantRegistry::default().len(), 6);
+    assert_eq!(InvariantRegistry::with_extended_invariants().len(), 13);
+}
