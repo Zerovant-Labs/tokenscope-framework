@@ -1311,3 +1311,166 @@ fn x19_negative_rate_and_the_precision_limit_of_large_raw_amounts() {
         Some(ui.as_str())
     );
 }
+
+// ---- X20 ScaledUiAmount ------------------------------------------------------------------------
+
+use spl_token_2022_interface::extension::scaled_ui_amount::instruction as scaled_ix;
+
+fn scaled_env(multiplier_milli: u32) -> Env {
+    env(&MintPlan::new(
+        6,
+        vec![MintExt::ScaledUiAmount { multiplier_milli }],
+    ))
+}
+
+#[test]
+fn x20_raw_to_display_conversion_truncates_toward_zero_at_each_rounding_boundary() {
+    // Multiplier 1.5 at 6 decimals: display = trunc(raw * 1.5) / 10^6.
+    let e = scaled_env(1500);
+    let cfg = e.h.mint_scaled_ui_config(&e.mint).unwrap().unwrap();
+    assert_eq!((cfg.multiplier, cfg.new_multiplier), (1.5, 1.5));
+    assert_eq!(cfg.authority, Some(e.h.payer()));
+    let cases: [(u64, &str); 8] = [
+        (0, "0"),
+        (1, "0.000001"),       // 1.5 truncates to 1
+        (2, "0.000003"),       // exactly 3
+        (3, "0.000004"),       // 4.5 truncates to 4, not 5
+        (5, "0.000007"),       // 7.5 truncates to 7
+        (333_333, "0.499999"), // 499_999.5 truncates to 499_999
+        (1_000_000, "1.5"),
+        (u64::from(u32::MAX), "6442.450942"), // 4_294_967_295 * 1.5 = 6_442_450_942.5
+    ];
+    for (raw, want) in cases {
+        assert_eq!(
+            e.h.runtime_ui_amount(&e.mint, raw).unwrap(),
+            want,
+            "raw {raw}"
+        );
+        assert_eq!(
+            e.h.interface_ui_amount(&e.mint, raw, 6, 0)
+                .unwrap()
+                .as_deref(),
+            Some(want),
+            "interface, raw {raw}"
+        );
+    }
+    // Below one raw unit the display is zero: multiplier 0.999 turns raw 1 into 0.
+    let low = scaled_env(999);
+    assert_eq!(low.h.runtime_ui_amount(&low.mint, 1).unwrap(), "0");
+    assert_eq!(
+        low.h.runtime_ui_amount(&low.mint, 1000).unwrap(),
+        "0.000999"
+    );
+}
+
+#[test]
+fn x20_reverse_conversion_is_not_an_inverse_and_raw_transfers_ignore_the_multiplier() {
+    let e = scaled_env(1500);
+    // raw 3 displays as 0.000004; converting that display back yields trunc(4 / 1.5) = 2.
+    assert_eq!(e.h.runtime_ui_amount(&e.mint, 3).unwrap(), "0.000004");
+    assert_eq!(e.h.runtime_raw_amount(&e.mint, "0.000004").unwrap(), 2);
+    assert_eq!(e.h.runtime_raw_amount(&e.mint, "1.5").unwrap(), 1_000_000);
+
+    // Instructions take raw amounts: transferring raw 1_000_000 moves exactly 1_000_000.
+    e.h.mint_to(&e.mint, &e.a, 2_000_000).unwrap();
+    assert_eq!(e.transfer(&e.a, &e.b, &e.alice, 1_000_000).error, None);
+    assert_eq!((e.amount(&e.a), e.amount(&e.b)), (1_000_000, 1_000_000));
+    assert_eq!(e.h.mint_supply(&e.mint).unwrap(), 2_000_000);
+}
+
+#[test]
+fn x20_scale_change_applies_at_its_effective_timestamp_and_raw_values_stay_unchanged() {
+    let mut e = scaled_env(1500);
+    e.h.mint_to(&e.mint, &e.a, 1_000_001).unwrap();
+    let effective = 1_000;
+    let update =
+        scaled_ix::update_multiplier(&tok(), &e.mint, &e.h.payer(), &[], 2.25, effective).unwrap();
+    assert_eq!(e.h.execute_logged(&update).error, None);
+    let cfg = e.h.mint_scaled_ui_config(&e.mint).unwrap().unwrap();
+    assert_eq!(
+        (
+            cfg.multiplier,
+            cfg.new_multiplier,
+            cfg.new_multiplier_effective_timestamp
+        ),
+        (1.5, 2.25, effective)
+    );
+    // (clock, expected display of raw 1_000_001): 1_000_001 * 1.5 = 1_500_001.5 -> 1.500001,
+    // 1_000_001 * 2.25 = 2_250_002.25 -> 2.250002. The new value is inclusive at the boundary.
+    for (clock, want) in [
+        (0, "1.500001"),
+        (effective - 1, "1.500001"),
+        (effective, "2.250002"),
+        (effective + 1, "2.250002"),
+    ] {
+        set_clock(&mut e.h, clock);
+        assert_eq!(
+            e.h.runtime_ui_amount(&e.mint, 1_000_001).unwrap(),
+            want,
+            "clock {clock}"
+        );
+        assert_eq!(
+            e.h.interface_ui_amount(&e.mint, 1_000_001, 6, clock)
+                .unwrap()
+                .as_deref(),
+            Some(want)
+        );
+        assert_eq!(
+            (e.amount(&e.a), e.h.mint_supply(&e.mint).unwrap()),
+            (1_000_001, 1_000_001)
+        );
+    }
+}
+
+#[test]
+fn x20_multiplier_update_denials_and_invalid_initial_multipliers() {
+    let e = scaled_env(1500);
+    // Expected denial: a key that is not the multiplier authority.
+    let bad = scaled_ix::update_multiplier(&tok(), &e.mint, &e.bob, &[], 3.0, 10).unwrap();
+    let rep = e.h.execute_logged(&bad);
+    assert_eq!(code(&rep), Some(OWNER_MISMATCH), "{rep:?}");
+    assert_eq!(
+        e.h.mint_scaled_ui_config(&e.mint)
+            .unwrap()
+            .unwrap()
+            .new_multiplier,
+        1.5
+    );
+    // An unsigned correct authority is denied.
+    let mut unsigned =
+        scaled_ix::update_multiplier(&tok(), &e.mint, &e.h.payer(), &[], 3.0, 10).unwrap();
+    unsigned.accounts[1].is_signer = false;
+    let rep = e.h.execute_logged(&unsigned);
+    assert_eq!(
+        rep.error.as_deref(),
+        Some("Failure(MissingRequiredSignature)"),
+        "{rep:?}"
+    );
+
+    // A zero multiplier is not accepted at initialization or at update.
+    let h = Harness::new();
+    let zero = h.create_mint_ext(
+        "zero",
+        &MintPlan::new(
+            6,
+            vec![MintExt::ScaledUiAmount {
+                multiplier_milli: 0,
+            }],
+        ),
+    );
+    assert!(
+        zero.is_err(),
+        "zero multiplier must be rejected at initialization"
+    );
+    let zero_update =
+        scaled_ix::update_multiplier(&tok(), &e.mint, &e.h.payer(), &[], 0.0, 10).unwrap();
+    let rep = e.h.execute_logged(&zero_update);
+    assert!(rep.error.is_some(), "zero multiplier update: {rep:?}");
+    assert_eq!(
+        e.h.mint_scaled_ui_config(&e.mint)
+            .unwrap()
+            .unwrap()
+            .new_multiplier,
+        1.5
+    );
+}
