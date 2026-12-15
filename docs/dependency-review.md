@@ -16,3 +16,25 @@ audit under the repository configuration reports the Dalek advisory and four
 unmaintained warnings. The host lock SHA-256 is
 `c61b81beb96f0809336b50bf4fd9b6c3238ea6c5bf13df22ed85c47d7e652e69`.
 The stable-host exception remains owned by the existing workflow. [Dalek advisory](https://rustsec.org/advisories/RUSTSEC-2026-0620.html) · [crypto-bigint advisory](https://rustsec.org/advisories/RUSTSEC-2026-0387.html) · [Audit configuration](../.cargo/audit.toml) · [Stable host check](../.github/workflows/ci.yml)
+
+## R12 · Detached dependency scopes
+
+Framework owns the following detached locks. Counts include workspace and
+external package entries. The stable host audit remains a separate gate.
+
+| Lock | Entries | Reviewed disposition |
+| --- | ---: | --- |
+| [Fuzz](../fuzz/Cargo.lock) | 357 | Detached harness and engine-enabled targets. Dalek 4.1.3 remains reported. The four unmaintained warnings match the host. Stable replay and the existing fuzz smoke have their own coverage. |
+| [Anchor demo](../demo/escrow-anchor/Cargo.lock) | 429 | Detached Anchor fixture and test inputs. Dalek 4.1.3 remains reported. The four shared unmaintained warnings and the Anchor-only `ansi_term` warning remain visible. |
+| [Escrow fixture](../programs/demo-escrow/Cargo.lock) | 25 | Native fixture lock, audited by the on-chain step. |
+| [Forwarder fixture](../programs/demo-forwarder/Cargo.lock) | 21 | Native fixture lock, audited by the on-chain step. |
+| [Hook fixture](../programs/demo-hook/Cargo.lock) | 21 | Native fixture lock, audited by the on-chain step. |
+| [Share-ledger fixture](../programs/demo-share-ledger/Cargo.lock) | 21 | Native fixture lock, audited by the on-chain step. R11 records a passing hosted check. |
+
+The detached step uses cargo-audit 0.23.0 and the advisory database fetched
+by the same audit job. It prints each report and accepts only a clean audit
+or the exact recorded Dalek finding on the two fingerprinted locks. Changed
+locks with a residual finding, additional vulnerabilities and audit failures
+require review. The existing repository crypto-bigint setting remains in
+effect and the R10 risk remains recorded. The stable-host Dalek override is
+local to the existing host step. [Framework audit workflow](../.github/workflows/ci.yml) · [Accepted R11 check](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/49263376311) · [Anchor-only warning](https://rustsec.org/advisories/RUSTSEC-2021-0139.html)
