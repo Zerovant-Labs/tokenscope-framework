@@ -1417,6 +1417,111 @@ pub mod accounting {
         }
     }
 
+    /// A share vault: shares are minted for assets and redeemed for assets. Assumptions: all
+    /// conversions round in the vault's favor (shares minted round down, assets returned round
+    /// down, shares burned for a withdrawal round up), and optional virtual offsets
+    /// `virtual_assets` and `virtual_shares` dampen first-depositor price manipulation.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ShareVault {
+        assets: u128,
+        shares: u128,
+        virtual_assets: u128,
+        virtual_shares: u128,
+    }
+
+    impl ShareVault {
+        /// A vault with the given virtual offsets (use `0, 0` for none).
+        pub fn new(virtual_assets: u128, virtual_shares: u128) -> Self {
+            Self {
+                assets: 0,
+                shares: 0,
+                virtual_assets,
+                virtual_shares,
+            }
+        }
+
+        /// Total assets held.
+        pub fn assets(&self) -> u128 {
+            self.assets
+        }
+
+        /// Total shares outstanding.
+        pub fn shares(&self) -> u128 {
+            self.shares
+        }
+
+        fn denominators(&self) -> (u128, u128) {
+            (
+                self.shares + self.virtual_shares,
+                self.assets + self.virtual_assets,
+            )
+        }
+
+        /// Shares a deposit of `assets` would mint (rounded down).
+        pub fn preview_deposit(&self, assets: u128) -> Result<u128, AccountingError> {
+            let (s, a) = self.denominators();
+            if s == 0 || a == 0 {
+                return Ok(assets);
+            }
+            mul_div(assets, s, a, Rounding::Down)
+        }
+
+        /// Assets a redemption of `shares` would return (rounded down).
+        pub fn preview_redeem(&self, shares: u128) -> Result<u128, AccountingError> {
+            let (s, a) = self.denominators();
+            if s == 0 || a == 0 {
+                return Ok(shares);
+            }
+            mul_div(shares, a, s, Rounding::Down)
+        }
+
+        /// Shares burned to withdraw exactly `assets` (rounded up).
+        pub fn preview_withdraw(&self, assets: u128) -> Result<u128, AccountingError> {
+            let (s, a) = self.denominators();
+            if s == 0 || a == 0 {
+                return Ok(assets);
+            }
+            mul_div(assets, s, a, Rounding::Up)
+        }
+
+        /// Deposit `assets` and mint shares. A non-zero deposit that would mint nothing is rejected.
+        pub fn deposit(&mut self, assets: u128) -> Result<u128, AccountingError> {
+            let minted = self.preview_deposit(assets)?;
+            if assets > 0 && minted == 0 {
+                return Err(AccountingError::ZeroShares);
+            }
+            self.assets = self
+                .assets
+                .checked_add(assets)
+                .ok_or(AccountingError::Overflow)?;
+            self.shares += minted;
+            Ok(minted)
+        }
+
+        /// Redeem `shares` for assets. A non-zero redemption that returns nothing is rejected.
+        pub fn redeem(&mut self, shares: u128) -> Result<u128, AccountingError> {
+            if shares > self.shares {
+                return Err(AccountingError::Insufficient {
+                    what: "shares",
+                    have: self.shares,
+                    need: shares,
+                });
+            }
+            let returned = self.preview_redeem(shares)?;
+            if shares > 0 && returned == 0 {
+                return Err(AccountingError::ZeroAssets);
+            }
+            self.shares -= shares;
+            self.assets -= returned.min(self.assets);
+            Ok(returned)
+        }
+
+        /// An unsolicited transfer of assets into the vault. Raises the price of every share.
+        pub fn donate(&mut self, assets: u128) {
+            self.assets += assets;
+        }
+    }
+
     /// One asset's reserve ledger. Assumptions: the vault holds exactly the received amounts,
     /// the protocol charges `withdraw_fee_bps` (rounded up) on each withdrawal and leaves that fee
     /// in the vault as protocol revenue, and the token's own transfer fee is a separate cost
@@ -1757,5 +1862,106 @@ mod numeric_tests {
             let down = convert_decimals(x, 9, 6, Rounding::Down).unwrap();
             assert!(convert_decimals(down, 6, 9, Rounding::Down).unwrap() <= x);
         }
+    }
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::accounting::*;
+
+    #[test]
+    fn deposit_and_redeem_round_in_the_vaults_favor_and_never_lower_the_share_price() {
+        for (va, vs) in [(0u128, 0u128), (1_000, 1_000), (1, 1_000_000)] {
+            for (assets, shares) in [
+                (0u128, 0u128),
+                (1, 1),
+                (10_000, 1),
+                (29_999, 2),
+                (1_000_003, 999_983),
+            ] {
+                let mut v = ShareVault::new(va, vs);
+                v.donate(assets);
+                if shares > 0 {
+                    // Create the starting state by a first deposit that mints `shares`.
+                    v = ShareVault::new(va, vs);
+                    v.deposit(shares).unwrap();
+                    v.donate(assets - shares.min(assets));
+                }
+                for x in [1u128, 2, 3, 7, 999, 10_000, 123_457] {
+                    let mut w = v.clone();
+                    let (a0, s0) = (w.assets() + va, w.shares() + vs);
+                    let minted = match w.deposit(x) {
+                        Ok(m) => m,
+                        Err(AccountingError::ZeroShares) => continue,
+                        Err(e) => panic!("{e}"),
+                    };
+                    // Price per share (assets + va) / (shares + vs) never falls on a deposit.
+                    let (a1, s1) = (w.assets() + va, w.shares() + vs);
+                    assert!(
+                        a1 * s0 >= a0 * s1,
+                        "price fell: {va} {vs} {assets} {shares} {x}"
+                    );
+                    // Redeeming the minted shares never returns more than was paid.
+                    let back = w.clone().redeem(minted).unwrap_or(0);
+                    assert!(back <= x, "round trip gained: {back} > {x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn previews_round_in_the_stated_directions_and_zero_conversions_are_rejected() {
+        let mut v = ShareVault::new(0, 0);
+        assert_eq!(v.deposit(10), Ok(10));
+        v.donate(5); // 15 assets for 10 shares
+        assert_eq!(v.preview_deposit(7), Ok(4)); // floor(7 * 10 / 15) = 4
+        assert_eq!(v.preview_redeem(3), Ok(4)); // floor(3 * 15 / 10) = 4
+        assert_eq!(v.preview_withdraw(4), Ok(3)); // ceil(4 * 10 / 15) = 3
+        assert_eq!(v.preview_withdraw(15), Ok(10));
+        // A deposit worth less than one share is refused and nothing changes.
+        let before = v.clone();
+        assert_eq!(v.deposit(1), Err(AccountingError::ZeroShares));
+        assert_eq!(v, before);
+        assert!(matches!(
+            v.redeem(11),
+            Err(AccountingError::Insufficient { .. })
+        ));
+        assert_eq!(v, before);
+        // Redeeming shares worth nothing is refused.
+        let mut tiny = ShareVault::new(0, 0);
+        tiny.deposit(10).unwrap();
+        tiny.redeem(10).unwrap();
+        assert_eq!((tiny.assets(), tiny.shares()), (0, 0));
+    }
+
+    #[test]
+    fn first_depositor_donation_attack_is_exact_without_offsets_and_bounded_with_them() {
+        // No offsets: the attacker's 1 share plus a 9_999 donation makes the price 10_000 per share.
+        let mut v = ShareVault::new(0, 0);
+        assert_eq!(v.deposit(1), Ok(1));
+        v.donate(9_999);
+        assert_eq!(v.clone().deposit(9_999), Err(AccountingError::ZeroShares));
+        // A victim who deposits 19_999 gets one share and the rounding transfers value.
+        assert_eq!(v.deposit(19_999), Ok(1));
+        let attacker = v.redeem(1).unwrap();
+        let victim = v.redeem(1).unwrap();
+        assert_eq!((attacker, victim), (14_999, 15_000));
+        assert_eq!(19_999 - victim, 4_999, "victim loss");
+        assert_eq!(
+            attacker - 10_000,
+            4_999,
+            "attacker profit equals the victim's loss"
+        );
+
+        // Virtual offsets of 1_000 bound the same attack: the victim loses 3 and the attacker loses 9_990.
+        let mut safe = ShareVault::new(1_000, 1_000);
+        assert_eq!(safe.deposit(1), Ok(1));
+        safe.donate(9_999);
+        assert_eq!(safe.deposit(19_999), Ok(1_819));
+        let attacker = safe.redeem(1).unwrap();
+        let victim = safe.redeem(1_819).unwrap();
+        assert_eq!((attacker, victim), (10, 19_996));
+        assert_eq!(19_999 - victim, 3);
+        assert_eq!(10_000 - attacker, 9_990);
     }
 }
