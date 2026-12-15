@@ -9,8 +9,8 @@ use solana_pubkey::Pubkey;
 use spl_token_2022_interface::{
     extension::{
         BaseStateWithExtensions, ExtensionType, default_account_state, group_member_pointer,
-        group_pointer, interest_bearing_mint, metadata_pointer, pausable, scaled_ui_amount,
-        transfer_fee, transfer_hook,
+        group_pointer, interest_bearing_mint, metadata_pointer, mint_close_authority, pausable,
+        scaled_ui_amount, transfer_fee, transfer_hook,
     },
     instruction as token_ix,
     state::{AccountState, Mint},
@@ -308,5 +308,28 @@ impl Harness {
                 .ok()
                 .map(|config| Option::<Pubkey>::from(config.authority))
         })
+    }
+}
+
+/// Decoders for the account-lifecycle controls that X15 to X18 verify.
+impl Harness {
+    /// The `MintCloseAuthority` extension's authority. The outer `None` means no extension. The
+    /// inner `None` means the authority was cleared.
+    pub fn mint_close_authority(&self, mint: &Pubkey) -> Result<Option<Option<Pubkey>>, ExecError> {
+        self.decode_mint(mint, |state| {
+            state
+                .get_extension::<mint_close_authority::MintCloseAuthority>()
+                .ok()
+                .map(|extension| Option::<Pubkey>::from(extension.close_authority))
+        })
+    }
+
+    /// Lamports held by `address`, or `None` when the account no longer exists. A closed account
+    /// is reported as absent whether the store removed it or left a zero-lamport husk.
+    pub fn lamports_of(&self, address: &Pubkey) -> Option<u64> {
+        self.raw_account(address)
+            .ok()
+            .map(|account| account.lamports)
+            .filter(|lamports| *lamports > 0)
     }
 }

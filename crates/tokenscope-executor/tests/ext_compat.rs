@@ -651,3 +651,509 @@ fn x26_probes_without_builders_on_the_pinned_runtime() {
         .is_err()
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// framework-20: account lifecycle controls (X15 to X18). Every fixture is synthetic and every
+// expectation was observed on the pinned Token-2022 ELF.
+// ---------------------------------------------------------------------------------------------
+
+fn plain_plan() -> MintPlan {
+    MintPlan::new(6, vec![])
+}
+
+use spl_token_2022_interface::{
+    error::TokenError, instruction::AuthorityType, state::Account as TokenAccount,
+};
+
+const IMMUTABLE_OWNER: u32 = TokenError::ImmutableOwner as u32;
+
+// ---- X15 NonTransferable -----------------------------------------------------------------------
+
+#[test]
+fn x15_non_transferable_mint_permits_initialization_and_minting_but_rejects_transfer() {
+    let e = env(&MintPlan::new(6, vec![MintExt::NonTransferable]));
+    assert_eq!(
+        sorted(e.h.mint_extension_types(&e.mint).unwrap()),
+        sorted(vec![ExtensionType::NonTransferable])
+    );
+    // Permitted: minting to an owner's account and holding the balance.
+    e.h.mint_to(&e.mint, &e.a, 10).unwrap();
+    assert_eq!((e.amount(&e.a), e.amount(&e.b)), (10, 0));
+    assert_eq!(e.h.mint_supply(&e.mint).unwrap(), 10);
+
+    // Expected denial: TransferChecked, with exact account bytes unchanged afterwards.
+    let a_before = e.h.raw_account(&e.a).unwrap();
+    let b_before = e.h.raw_account(&e.b).unwrap();
+    let rep = e.transfer(&e.a, &e.b, &e.alice, 1);
+    assert_eq!(code(&rep), Some(NON_TRANSFERABLE), "{rep:?}");
+    assert_eq!(e.h.raw_account(&e.a).unwrap(), a_before);
+    assert_eq!(e.h.raw_account(&e.b).unwrap(), b_before);
+    assert_eq!(e.h.mint_supply(&e.mint).unwrap(), 10);
+
+    // The denial does not depend on the amount: zero and the whole balance are both rejected.
+    for amount in [0, 10] {
+        let rep = e.transfer(&e.a, &e.b, &e.alice, amount);
+        assert_eq!(
+            code(&rep),
+            Some(NON_TRANSFERABLE),
+            "amount {amount}: {rep:?}"
+        );
+    }
+    assert_eq!((e.amount(&e.a), e.amount(&e.b)), (10, 0));
+}
+
+#[test]
+fn x15_non_transferable_balances_can_still_be_burned_and_the_control_mint_transfers() {
+    let e = env(&MintPlan::new(6, vec![MintExt::NonTransferable]));
+    e.h.mint_to(&e.mint, &e.a, 10).unwrap();
+    // Observed: burning is not blocked by NonTransferable.
+    let burn = ti::burn_checked(&tok(), &e.a, &e.mint, &e.alice, &[], 4, 6).unwrap();
+    assert_eq!(e.h.execute_logged(&burn).error, None);
+    assert_eq!(e.amount(&e.a), 6);
+    assert_eq!(e.h.mint_supply(&e.mint).unwrap(), 6);
+
+    // Control: the same sequence on a mint without the extension transfers normally.
+    let c = env(&plain_plan());
+    c.h.mint_to(&c.mint, &c.a, 10).unwrap();
+    let rep = c.transfer(&c.a, &c.b, &c.alice, 3);
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!((c.amount(&c.a), c.amount(&c.b)), (7, 3));
+}
+
+#[test]
+fn x15_non_transferable_cannot_be_added_after_the_mint_is_initialized() {
+    let h = Harness::new();
+    let mint = h.create_mint_ext("m", &plain_plan()).unwrap();
+    let rep = h.execute_logged(&ti::initialize_non_transferable_mint(&tok(), &mint).unwrap());
+    assert!(
+        rep.error.is_some(),
+        "late initialization must fail: {rep:?}"
+    );
+    assert!(h.mint_extension_types(&mint).unwrap().is_empty());
+}
+
+// ---- X16 ImmutableOwner ------------------------------------------------------------------------
+
+/// A token account for `mint` owned by `owner`, optionally with `ImmutableOwner` initialized
+/// before `InitializeAccount3`, which is the order the runtime requires.
+fn account_with_owner_policy(
+    h: &Harness,
+    label: &str,
+    mint: &Pubkey,
+    owner: &Pubkey,
+    immutable: bool,
+) -> Pubkey {
+    let types: Vec<ExtensionType> = if immutable {
+        vec![ExtensionType::ImmutableOwner]
+    } else {
+        vec![]
+    };
+    let space = ExtensionType::try_calculate_account_len::<TokenAccount>(&types).unwrap();
+    let address = h.create_owned_account(label, space, &tok()).unwrap();
+    if immutable {
+        let ix = ti::initialize_immutable_owner(&tok(), &address).unwrap();
+        assert_eq!(h.execute_logged(&ix).error, None);
+    }
+    let ix = ti::initialize_account3(&tok(), &address, mint, owner).unwrap();
+    assert_eq!(h.execute_logged(&ix).error, None);
+    address
+}
+
+#[test]
+fn x16_immutable_owner_rejects_owner_change_and_the_mutable_control_accepts_it() {
+    let h = Harness::new();
+    let mint = h.create_mint_ext("m", &plain_plan()).unwrap();
+    let (alice, carol) = (derive_address("alice"), derive_address("carol"));
+    let fixed = account_with_owner_policy(&h, "fixed", &mint, &alice, true);
+    let mutable = account_with_owner_policy(&h, "mutable", &mint, &alice, false);
+    assert_eq!(
+        h.token_account_extension_types(&fixed).unwrap(),
+        vec![ExtensionType::ImmutableOwner]
+    );
+    assert!(
+        h.token_account_extension_types(&mutable)
+            .unwrap()
+            .is_empty()
+    );
+
+    let change = |account: &Pubkey, from: &Pubkey, to: &Pubkey| {
+        ti::set_authority(
+            &tok(),
+            account,
+            Some(to),
+            AuthorityType::AccountOwner,
+            from,
+            &[],
+        )
+        .unwrap()
+    };
+
+    // Expected denial on the immutable account, with the account bytes unchanged.
+    let before = h.raw_account(&fixed).unwrap();
+    let rep = h.execute_logged(&change(&fixed, &alice, &carol));
+    assert_eq!(code(&rep), Some(IMMUTABLE_OWNER), "{rep:?}");
+    assert_eq!(h.raw_account(&fixed).unwrap(), before);
+    assert_eq!(h.token_account(&fixed).unwrap().owner, alice);
+
+    // Control: the identical instruction on the mutable account succeeds and the owner changes.
+    let rep = h.execute_logged(&change(&mutable, &alice, &carol));
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(h.token_account(&mutable).unwrap().owner, carol);
+    // The previous owner no longer has authority over the mutable account.
+    let rep = h.execute_logged(&change(&mutable, &alice, &alice));
+    assert_eq!(code(&rep), Some(OWNER_MISMATCH), "{rep:?}");
+}
+
+#[test]
+fn x16_immutable_owner_does_not_block_other_authority_changes_and_cannot_be_added_late() {
+    let h = Harness::new();
+    let mint = h.create_mint_ext("m", &plain_plan()).unwrap();
+    let (alice, dave) = (derive_address("alice"), derive_address("dave"));
+    let fixed = account_with_owner_policy(&h, "fixed", &mint, &alice, true);
+    // The account close authority remains settable on an immutable-owner account.
+    let rep = h.execute_logged(
+        &ti::set_authority(
+            &tok(),
+            &fixed,
+            Some(&dave),
+            AuthorityType::CloseAccount,
+            &alice,
+            &[],
+        )
+        .unwrap(),
+    );
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(h.token_account(&fixed).unwrap().owner, alice);
+
+    // A plain account cannot gain ImmutableOwner after InitializeAccount3.
+    let plain = account_with_owner_policy(&h, "plain", &mint, &alice, false);
+    let rep = h.execute_logged(&ti::initialize_immutable_owner(&tok(), &plain).unwrap());
+    assert!(
+        rep.error.is_some(),
+        "late ImmutableOwner must fail: {rep:?}"
+    );
+    assert!(h.token_account_extension_types(&plain).unwrap().is_empty());
+}
+
+#[test]
+fn x16_accounts_of_a_non_transferable_mint_carry_immutable_owner_and_reject_owner_change() {
+    let e = env(&MintPlan::new(6, vec![MintExt::NonTransferable]));
+    let rep = e.h.execute_logged(
+        &ti::set_authority(
+            &tok(),
+            &e.a,
+            Some(&e.bob),
+            AuthorityType::AccountOwner,
+            &e.alice,
+            &[],
+        )
+        .unwrap(),
+    );
+    assert_eq!(code(&rep), Some(IMMUTABLE_OWNER), "{rep:?}");
+    assert_eq!(e.h.token_account(&e.a).unwrap().owner, e.alice);
+}
+
+// ---- X17 MintCloseAuthority --------------------------------------------------------------------
+
+use solana_instruction::Instruction;
+
+const MINT_HAS_SUPPLY: u32 = TokenError::MintHasSupply as u32;
+
+fn close_mint_ix(mint: &Pubkey, dest: &Pubkey, authority: &Pubkey) -> Instruction {
+    ti::close_account(&tok(), mint, dest, authority, &[]).unwrap()
+}
+
+#[test]
+fn x17_close_authority_lifecycle_denials_balance_precondition_and_successful_closure() {
+    let h = Harness::new();
+    let (dest, alice, mallory) = (
+        derive_address("dest"),
+        derive_address("alice"),
+        derive_address("mallory"),
+    );
+    let mint = h
+        .create_mint_ext("m", &MintPlan::new(6, vec![MintExt::MintCloseAuthority]))
+        .unwrap();
+    assert_eq!(
+        h.mint_close_authority(&mint).unwrap(),
+        Some(Some(h.payer()))
+    );
+    let account = h.create_token_account("a", &mint, &alice).unwrap();
+    h.mint_to(&mint, &account, 5).unwrap();
+
+    // Balance precondition: supply above zero denies closure even for the right authority.
+    let mint_before = h.raw_account(&mint).unwrap();
+    let rep = h.execute_logged(&close_mint_ix(&mint, &dest, &h.payer()));
+    assert_eq!(code(&rep), Some(MINT_HAS_SUPPLY), "{rep:?}");
+    assert_eq!(h.raw_account(&mint).unwrap(), mint_before);
+    assert_eq!(h.lamports_of(&dest), None);
+
+    // Burn the whole supply (exact quantity 5).
+    let burn = ti::burn_checked(&tok(), &account, &mint, &alice, &[], 5, 6).unwrap();
+    assert_eq!(h.execute_logged(&burn).error, None);
+    assert_eq!(h.mint_supply(&mint).unwrap(), 0);
+
+    // Authorization: a different key is denied.
+    // An unsigned correct authority is denied too.
+    let drained = h.raw_account(&mint).unwrap();
+    let rep = h.execute_logged(&close_mint_ix(&mint, &dest, &mallory));
+    assert_eq!(code(&rep), Some(OWNER_MISMATCH), "{rep:?}");
+    let mut unsigned = close_mint_ix(&mint, &dest, &h.payer());
+    unsigned.accounts[2].is_signer = false;
+    let rep = h.execute_logged(&unsigned);
+    assert_eq!(
+        rep.error.as_deref(),
+        Some("Failure(MissingRequiredSignature)"),
+        "{rep:?}"
+    );
+    assert_eq!(h.raw_account(&mint).unwrap(), drained);
+
+    // Successful closure: the whole rent balance moves to the destination, exactly.
+    let mint_lamports = h.lamports_of(&mint).unwrap();
+    let rep = h.execute_logged(&close_mint_ix(&mint, &dest, &h.payer()));
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(h.lamports_of(&mint), None);
+    assert_eq!(h.lamports_of(&dest), Some(mint_lamports));
+    assert!(
+        h.mint_supply(&mint).is_err(),
+        "closed mint no longer decodes"
+    );
+}
+
+#[test]
+fn x17_close_authority_rotation_and_clearing_and_the_no_extension_control() {
+    let h = Harness::new();
+    let (dest, carol) = (derive_address("dest"), derive_address("carol"));
+    let mint = h
+        .create_mint_ext("m", &MintPlan::new(6, vec![MintExt::MintCloseAuthority]))
+        .unwrap();
+    let rotate = |from: &Pubkey, to: Option<&Pubkey>| {
+        ti::set_authority(&tok(), &mint, to, AuthorityType::CloseMint, from, &[]).unwrap()
+    };
+    // Rotate to carol: the previous authority is denied and carol is accepted.
+    assert_eq!(
+        h.execute_logged(&rotate(&h.payer(), Some(&carol))).error,
+        None
+    );
+    assert_eq!(h.mint_close_authority(&mint).unwrap(), Some(Some(carol)));
+    let rep = h.execute_logged(&close_mint_ix(&mint, &dest, &h.payer()));
+    assert_eq!(code(&rep), Some(OWNER_MISMATCH), "{rep:?}");
+    assert!(h.lamports_of(&mint).is_some());
+
+    // Clearing the authority makes the mint permanently unclosable.
+    assert_eq!(h.execute_logged(&rotate(&carol, None)).error, None);
+    assert_eq!(h.mint_close_authority(&mint).unwrap(), Some(None));
+    for who in [carol, h.payer()] {
+        let rep = h.execute_logged(&close_mint_ix(&mint, &dest, &who));
+        assert!(
+            rep.error.is_some(),
+            "cleared authority must not close: {rep:?}"
+        );
+    }
+    assert!(h.lamports_of(&mint).is_some());
+
+    // Control: a mint without the extension cannot be closed even when empty.
+    let plain = h.create_mint_ext("plain", &plain_plan()).unwrap();
+    assert_eq!(h.mint_close_authority(&plain).unwrap(), None);
+    let rep = h.execute_logged(&close_mint_ix(&plain, &dest, &h.payer()));
+    assert!(rep.error.is_some(), "no extension, no closure: {rep:?}");
+    assert!(h.lamports_of(&plain).is_some());
+}
+
+// ---- X18 Account closure and reallocation ------------------------------------------------------
+
+const NON_NATIVE_HAS_BALANCE: u32 = TokenError::NonNativeHasBalance as u32;
+const WITHHELD_FEES: u32 = TokenError::AccountHasWithheldTransferFees as u32;
+
+/// Lamports of every tracked address (`None` = absent), in order.
+fn lamport_view(h: &Harness, tracked: &[Pubkey]) -> Vec<Option<u64>> {
+    tracked.iter().map(|a| h.lamports_of(a)).collect()
+}
+
+fn lamport_total(view: &[Option<u64>]) -> u64 {
+    view.iter().map(|l| l.unwrap_or(0)).sum()
+}
+
+#[test]
+fn x18_closing_a_token_account_conserves_lamports_and_requires_a_zero_balance() {
+    let e = env(&plain_plan());
+    let dest = derive_address("dest");
+    let tracked = [e.a, e.b, dest];
+    e.h.mint_to(&e.mint, &e.a, 7).unwrap();
+
+    // Rollback: a funded account refuses to close and nothing changes.
+    let before = lamport_view(&e.h, &tracked);
+    let a_bytes = e.h.raw_account(&e.a).unwrap();
+    let close =
+        |acct: &Pubkey, auth: &Pubkey| ti::close_account(&tok(), acct, &dest, auth, &[]).unwrap();
+    let rep = e.h.execute_logged(&close(&e.a, &e.alice));
+    assert_eq!(code(&rep), Some(NON_NATIVE_HAS_BALANCE), "{rep:?}");
+    assert_eq!(lamport_view(&e.h, &tracked), before);
+    assert_eq!(e.h.raw_account(&e.a).unwrap(), a_bytes);
+    assert_eq!((e.amount(&e.a), e.h.mint_supply(&e.mint).unwrap()), (7, 7));
+
+    // Authorization: someone other than the owner is denied on the empty account.
+    let rep = e.h.execute_logged(&close(&e.b, &e.alice));
+    assert_eq!(code(&rep), Some(OWNER_MISMATCH), "{rep:?}");
+    assert_eq!(lamport_view(&e.h, &tracked), before);
+
+    // Closure of an empty account moves exactly its lamports and conserves the total.
+    let b_lamports = before[1].unwrap();
+    let rep = e.h.execute_logged(&close(&e.b, &e.bob));
+    assert_eq!(rep.error, None, "{rep:?}");
+    let after = lamport_view(&e.h, &tracked);
+    assert_eq!(after, vec![before[0], None, Some(b_lamports)]);
+    assert_eq!(lamport_total(&after), lamport_total(&before));
+    // Token quantities are untouched by closing an empty account.
+    assert_eq!((e.amount(&e.a), e.h.mint_supply(&e.mint).unwrap()), (7, 7));
+}
+
+#[test]
+fn x18_a_close_authority_replaces_the_owner_for_closing_that_account() {
+    let e = env(&plain_plan());
+    let (dest, dave) = (derive_address("dest"), derive_address("dave"));
+    let set = ti::set_authority(
+        &tok(),
+        &e.b,
+        Some(&dave),
+        AuthorityType::CloseAccount,
+        &e.bob,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(e.h.execute_logged(&set).error, None);
+    let close = |auth: &Pubkey| ti::close_account(&tok(), &e.b, &dest, auth, &[]).unwrap();
+    // Observed: once a close authority is set, the owner can no longer close the account.
+    let rep = e.h.execute_logged(&close(&e.bob));
+    assert_eq!(code(&rep), Some(OWNER_MISMATCH), "{rep:?}");
+    let lamports = e.h.lamports_of(&e.b).unwrap();
+    assert_eq!(e.h.execute_logged(&close(&dave)).error, None);
+    assert_eq!(e.h.lamports_of(&e.b), None);
+    assert_eq!(e.h.lamports_of(&dest), Some(lamports));
+}
+
+#[test]
+fn x18_withheld_transfer_fees_block_closure_until_harvested() {
+    let e = env(&MintPlan::new(
+        6,
+        vec![MintExt::TransferFee {
+            basis_points: 1000,
+            maximum_fee: 1000,
+        }],
+    ));
+    let dest = derive_address("dest");
+    e.h.mint_to(&e.mint, &e.a, 100).unwrap();
+    let ix =
+        e.h.transfer_checked_with_fee_ix(&e.a, &e.mint, &e.b, &e.alice, 100, 6, 10)
+            .unwrap();
+    assert_eq!(e.h.execute_logged(&ix).error, None);
+    // 10 percent of 100 is withheld on the destination account; 90 arrives.
+    let view = e.h.token_account(&e.b).unwrap();
+    assert_eq!((view.amount, view.withheld), (90, Some(10)));
+    // Empty the account so only the withheld fee stands in the way of closing it.
+    let burn = ti::burn_checked(&tok(), &e.b, &e.mint, &e.bob, &[], 90, 6).unwrap();
+    assert_eq!(e.h.execute_logged(&burn).error, None);
+
+    let tracked = [e.b, dest];
+    let before = lamport_view(&e.h, &tracked);
+    let close = ti::close_account(&tok(), &e.b, &dest, &e.bob, &[]).unwrap();
+    let rep = e.h.execute_logged(&close);
+    assert_eq!(code(&rep), Some(WITHHELD_FEES), "{rep:?}");
+    assert_eq!(lamport_view(&e.h, &tracked), before);
+    assert_eq!(e.h.token_account(&e.b).unwrap().withheld, Some(10));
+
+    // Harvest moves the exact 10 to the mint, after which the account closes.
+    let harvest = e.h.harvest_withheld_to_mint_ix(&e.mint, &[&e.b]).unwrap();
+    assert_eq!(e.h.execute_logged(&harvest).error, None);
+    assert_eq!(e.h.mint_withheld(&e.mint).unwrap(), Some(10));
+    let lamports = e.h.lamports_of(&e.b).unwrap();
+    assert_eq!(e.h.execute_logged(&close).error, None);
+    assert_eq!(e.h.lamports_of(&e.b), None);
+    assert_eq!(e.h.lamports_of(&dest), Some(lamports));
+    // Supply is 100 minted - 90 burned = 10, all of it withheld on the mint.
+    assert_eq!(e.h.mint_supply(&e.mint).unwrap(), 10);
+}
+
+#[test]
+fn x18_reallocation_grows_exactly_the_requested_extension_and_keeps_balances() {
+    let e = env(&plain_plan());
+    e.h.mint_to(&e.mint, &e.a, 12).unwrap();
+    let tracked = [e.a, e.h.payer()];
+    let before_len = e.h.raw_account(&e.a).unwrap().data.len();
+    let before = lamport_view(&e.h, &tracked);
+    let realloc = ti::reallocate(
+        &tok(),
+        &e.a,
+        &e.h.payer(),
+        &e.alice,
+        &[],
+        &[ExtensionType::MemoTransfer],
+    )
+    .unwrap();
+    let rep = e.h.execute_logged(&realloc);
+    assert_eq!(rep.error, None, "{rep:?}");
+    let after = lamport_view(&e.h, &tracked);
+    let want_len =
+        ExtensionType::try_calculate_account_len::<TokenAccount>(&[ExtensionType::MemoTransfer])
+            .unwrap();
+    let grown = e.h.raw_account(&e.a).unwrap();
+    assert_eq!((before_len, grown.data.len()), (165, want_len));
+    // Observed: Reallocate only grows the space. The extension stays uninitialized until enabled.
+    assert!(e.h.token_account_extension_types(&e.a).unwrap().is_empty());
+    assert_eq!(e.h.token_memo_transfer(&e.a).unwrap(), None);
+    // The payer funds exactly the rent difference and the total is conserved.
+    let rent_delta = e.h.rent_exempt_balance(want_len) - e.h.rent_exempt_balance(before_len);
+    assert_eq!(after[0].unwrap() - before[0].unwrap(), rent_delta);
+    assert_eq!(before[1].unwrap() - after[1].unwrap(), rent_delta);
+    assert_eq!(lamport_total(&after), lamport_total(&before));
+    // Token quantities are unchanged and the new space accepts the extension it was sized for.
+    assert_eq!(
+        (e.amount(&e.a), e.h.mint_supply(&e.mint).unwrap()),
+        (12, 12)
+    );
+    let enable = spl_token_2022_interface::extension::memo_transfer::instruction::enable_required_transfer_memos(
+        &tok(),
+        &e.a,
+        &e.alice,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(e.h.execute_logged(&enable).error, None);
+    assert_eq!(e.h.token_memo_transfer(&e.a).unwrap(), Some(true));
+    assert_eq!(e.h.raw_account(&e.a).unwrap().data.len(), want_len);
+}
+
+#[test]
+fn x18_reallocation_denials_and_a_rolled_back_transaction_leave_state_unchanged() {
+    let e = env(&plain_plan());
+    e.h.mint_to(&e.mint, &e.a, 12).unwrap();
+    let tracked = [e.a, e.h.payer()];
+    let before_bytes = e.h.raw_account(&e.a).unwrap();
+    let before = lamport_view(&e.h, &tracked);
+    let realloc = |owner: &Pubkey, types: &[ExtensionType]| {
+        ti::reallocate(&tok(), &e.a, &e.h.payer(), owner, &[], types).unwrap()
+    };
+
+    // Not the owner: denied.
+    let rep =
+        e.h.execute_logged(&realloc(&e.bob, &[ExtensionType::MemoTransfer]));
+    assert_eq!(code(&rep), Some(OWNER_MISMATCH), "{rep:?}");
+    // A mint-only extension cannot be allocated on a token account.
+    let rep =
+        e.h.execute_logged(&realloc(&e.alice, &[ExtensionType::MintCloseAuthority]));
+    assert!(rep.error.is_some(), "mint extension on account: {rep:?}");
+    assert_eq!(e.h.raw_account(&e.a).unwrap(), before_bytes);
+    assert_eq!(lamport_view(&e.h, &tracked), before);
+
+    // Atomic rollback: a valid reallocation followed by a failing transfer undoes both.
+    let overdraw =
+        e.h.transfer_checked_ix(&e.a, &e.mint, &e.b, &e.alice, 13, 6)
+            .unwrap();
+    let rep = e
+        .h
+        .execute_transaction_logged(&[realloc(&e.alice, &[ExtensionType::MemoTransfer]), overdraw]);
+    assert!(rep.error.is_some(), "{rep:?}");
+    assert_eq!(e.h.raw_account(&e.a).unwrap(), before_bytes);
+    assert_eq!(lamport_view(&e.h, &tracked), before);
+    assert_eq!((e.amount(&e.a), e.amount(&e.b)), (12, 0));
+}
