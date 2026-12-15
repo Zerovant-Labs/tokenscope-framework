@@ -1205,6 +1205,87 @@ pub struct ResourceObservation {
     pub output_bytes: Evidence<u64>,
 }
 
+/// Version of the OBSERVATION-1 instruction coverage record.
+pub const INSTRUCTION_COVERAGE_VERSION: u32 = 1;
+
+/// Executed instruction indices for one loaded program binary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedBinaryLocations {
+    /// Base58 program ID that executed.
+    pub program_id: String,
+    /// Lowercase SHA-256 of the loaded ELF.
+    pub elf_sha256: String,
+    /// Strictly ascending instruction indices in the executable text.
+    pub instruction_indices: Vec<u64>,
+}
+
+/// Observed executed instruction locations. No denominator is established: the record does
+/// not state how many instructions exist or what fraction ran. Absence of this record on a
+/// trace means collection was unavailable, not that nothing executed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstructionCoverageObservation {
+    /// Record schema version.
+    pub schema_version: u32,
+    /// Runtime that produced the observation, when the collector can identify it.
+    pub runtime: Evidence<String>,
+    /// Maximum number of unique locations the collector retained.
+    pub location_limit: u64,
+    /// At least one additional unique location was omitted because of the limit.
+    pub truncated: bool,
+    /// Observed locations by program binary, sorted by program ID and digest.
+    pub binaries: Vec<ObservedBinaryLocations>,
+}
+
+impl InstructionCoverageObservation {
+    /// Check version, digests, ordering and the retention bound.
+    pub fn validate(&self) -> Result<(), crate::ModelError> {
+        let bad = |m: &str| Err(crate::ModelError::Malformed(m.into()));
+        if self.schema_version != INSTRUCTION_COVERAGE_VERSION {
+            return Err(crate::ModelError::UnsupportedSchema {
+                found: self.schema_version,
+                supported: INSTRUCTION_COVERAGE_VERSION,
+            });
+        }
+        let mut total: u64 = 0;
+        let mut previous: Option<(&str, &str)> = None;
+        for binary in &self.binaries {
+            let key = (binary.program_id.as_str(), binary.elf_sha256.as_str());
+            if binary.program_id.trim().is_empty()
+                || binary.elf_sha256.len() != 64
+                || !binary
+                    .elf_sha256
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return bad("coverage binaries need a program ID and a lowercase SHA-256");
+            }
+            if previous.is_some_and(|p| p >= key) {
+                return bad("coverage binaries must be unique and sorted");
+            }
+            previous = Some(key);
+            if binary.instruction_indices.windows(2).any(|w| w[0] >= w[1]) {
+                return bad("instruction indices must be strictly ascending");
+            }
+            total += binary.instruction_indices.len() as u64;
+        }
+        if total > self.location_limit {
+            return bad("coverage retains more locations than its limit");
+        }
+        if self.truncated && total != self.location_limit {
+            return bad("a truncated coverage record must be at its limit");
+        }
+        Ok(())
+    }
+
+    /// Number of retained unique locations.
+    pub fn location_count(&self) -> u64 {
+        self.binaries
+            .iter()
+            .map(|b| b.instruction_indices.len() as u64)
+            .sum()
+    }
+}
+
 /// Complete observation of one scenario run (setup succeeded).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionTrace {
@@ -1235,6 +1316,9 @@ pub struct ExecutionTrace {
     /// Opt-in resource observation for this trace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<ResourceObservation>,
+    /// Opt-in executed instruction locations. Absent means unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction_coverage: Option<InstructionCoverageObservation>,
 
     /// Whether the campaign engine recorded at least one held or violated invariant verdict.
     /// Absent when the engine did not record applicability, including in older traces.
@@ -1265,6 +1349,7 @@ impl ExecutionTrace {
             provenance: None,
             environment: None,
             resources: None,
+            instruction_coverage: None,
             has_applicable_verdicts: None,
             required_property_evidence: None,
         }
@@ -1289,6 +1374,7 @@ impl ExecutionTrace {
             provenance: None,
             environment: None,
             resources: None,
+            instruction_coverage: None,
             has_applicable_verdicts: None,
             required_property_evidence: None,
         }
@@ -1486,6 +1572,9 @@ impl ExecutionTrace {
                 found: t.schema_version,
                 supported: SCHEMA_VERSION,
             });
+        }
+        if let Some(coverage) = &t.instruction_coverage {
+            coverage.validate()?;
         }
         Ok(t)
     }

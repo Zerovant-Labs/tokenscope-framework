@@ -561,3 +561,52 @@ fn sbf_instruction_locations_are_opt_in_deterministic_and_bounded() {
     assert_eq!(capped.locations.len(), 1);
     assert!(capped.truncated);
 }
+
+/// Q14: owned controls carry locations, truncation and binary identity into the trace record.
+#[cfg(feature = "sbf-coverage")]
+#[test]
+fn sbf_instruction_locations_convert_to_the_trace_observation() {
+    use sha2::{Digest, Sha256};
+    use std::num::NonZeroUsize;
+    use tokenscope_executor::demo_hook_program_id;
+    use tokenscope_model::evidence_view::Evidence;
+
+    let hook = common::fixture_path("demo_hook.so")
+        .canonicalize()
+        .expect("demo_hook.so must be built via scripts/build-programs.sh")
+        .with_extension("");
+    let run = |limit: usize| {
+        let mut harness = Harness::new_with_sbf_coverage(
+            &demo_hook_program_id(),
+            hook.to_str().unwrap(),
+            NonZeroUsize::new(limit).unwrap(),
+        );
+        harness.load_memo_programs();
+        harness.execute(&memo_ix("a")).unwrap();
+        harness.sbf_coverage().unwrap()
+    };
+    let runtime = || Evidence::observed("mollusk-svm 0.16.2; sbpf 0.23.0".to_string());
+
+    let full = run(8_192);
+    let observation = full.to_observation(runtime());
+    observation.validate().unwrap();
+    assert!(!observation.truncated);
+    assert_eq!(observation.location_limit, 8_192);
+    assert_eq!(observation.location_count(), full.locations.len() as u64);
+    let memo_hash = format!("{:x}", Sha256::digest(mollusk_svm_programs_memo::memo::ELF));
+    assert_eq!(observation.binaries.len(), 1);
+    assert_eq!(
+        observation.binaries[0].program_id,
+        mollusk_svm_programs_memo::memo::ID.to_string()
+    );
+    assert_eq!(observation.binaries[0].elf_sha256, memo_hash);
+    assert_eq!(run(8_192).to_observation(runtime()), observation);
+
+    let capped = run(1).to_observation(runtime());
+    capped.validate().unwrap();
+    assert!(capped.truncated);
+    assert_eq!(capped.location_count(), 1);
+
+    // A harness without collection has no coverage to convert: the record stays absent.
+    assert!(Harness::new().sbf_coverage().is_none());
+}
