@@ -3,8 +3,9 @@
 //! * `GroupPointer`
 //! * `GroupMemberPointer`
 //!
-//! Scope boundary: pointer extensions store an address pointer and update authority;
-//! they do not require or manipulate TokenMetadata or TokenGroup account data.
+//! Scope boundary: the pointer tests store an address pointer and update authority and do not
+//! manipulate TokenMetadata or TokenGroup account data. The X21 and X22 sections at the end of
+//! the file cover the metadata and group records themselves, separately from pointer resolution.
 //!
 //! Verified semantics:
 //! * Pointer initialization with authority and target address (or None).
@@ -815,4 +816,243 @@ fn pointer_authorities_rotate_renounce_and_support_multisig() {
             "post-renounce pointer update must fail with NoAuthorityExists: {rep:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// X21 TokenMetadata. The pinned Token-2022 program stores the record in the mint's TLV data and
+// reallocates the mint. The mint must already hold the lamports for its new size: the harness
+// treats an under-funded realloc as a rent-state panic, so these tests fund growth first and the
+// unfunded case is not exercised as a denial.
+// ---------------------------------------------------------------------------------------------
+
+use tokenscope_executor::Harness;
+
+const META_INCORRECT_MINT_AUTHORITY: u32 = 901_952_959;
+const META_INCORRECT_UPDATE_AUTHORITY: u32 = 901_952_960;
+const META_IMMUTABLE: u32 = 901_952_961;
+const META_KEY_NOT_FOUND: u32 = 901_952_962;
+const ALREADY_INITIALIZED: u32 = TokenError::ExtensionAlreadyInitialized as u32;
+const NAME: u8 = 0;
+const SYMBOL: u8 = 1;
+const URI: u8 = 2;
+
+/// A mint whose `MetadataPointer` is controlled by the payer and points at the mint itself.
+fn metadata_mint(h: &Harness, label: &str) -> Pubkey {
+    let me = derive_address(&format!("mint/{label}"));
+    h.create_mint_ext(
+        label,
+        &MintPlan::new(
+            6,
+            vec![MintExt::MetadataPointer {
+                authority: Some(h.payer()),
+                metadata_address: Some(me),
+            }],
+        ),
+    )
+    .unwrap()
+}
+
+/// Fund `mint` for `extra` more bytes than it holds now.
+fn fund_growth(h: &Harness, mint: &Pubkey, extra: usize) {
+    let len = h.raw_account(mint).unwrap().data.len();
+    let ix = h.top_up_rent_ix(mint, len + extra);
+    assert_eq!(h.execute_logged(&ix).error, None);
+}
+
+fn initialized(h: &Harness, label: &str, update_authority: &Pubkey) -> Pubkey {
+    let mint = metadata_mint(h, label);
+    fund_growth(h, &mint, 400);
+    let ix = h.token_metadata_initialize_ix(
+        &mint,
+        update_authority,
+        &h.payer(),
+        "Alpha",
+        "ALP",
+        "https://example.invalid/alpha.json",
+    );
+    assert_eq!(h.execute_logged(&ix).error, None);
+    mint
+}
+
+#[test]
+fn x21_metadata_contents_and_update_authority_are_independent_of_the_pointer() {
+    let h = Harness::new();
+    let (alice, bob) = (derive_address("alice"), derive_address("bob"));
+    let mint = initialized(&h, "meta", &alice);
+
+    let view = h.mint_token_metadata(&mint).unwrap().unwrap();
+    assert_eq!(view.update_authority, Some(alice));
+    assert_eq!(view.mint, mint);
+    assert_eq!(
+        (view.name.as_str(), view.symbol.as_str(), view.uri.as_str()),
+        ("Alpha", "ALP", "https://example.invalid/alpha.json")
+    );
+    assert!(view.additional.is_empty());
+    assert_eq!(
+        h.mint_metadata_pointer(&mint).unwrap(),
+        pv(Some(h.payer()), Some(mint))
+    );
+
+    // Expected denial: the pointer authority and mint authority (the payer) cannot edit metadata.
+    let before = h.raw_account(&mint).unwrap();
+    let rep =
+        h.execute_logged(&h.token_metadata_update_builtin_ix(&mint, &h.payer(), NAME, "Evil"));
+    assert_eq!(code(&rep), Some(META_INCORRECT_UPDATE_AUTHORITY), "{rep:?}");
+    assert_eq!(h.raw_account(&mint).unwrap(), before);
+
+    // Supported update by the metadata update authority; the record grows by exactly 4 bytes.
+    let len = before.data.len();
+    let rep =
+        h.execute_logged(&h.token_metadata_update_builtin_ix(&mint, &alice, NAME, "Alpha One"));
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(
+        h.mint_token_metadata(&mint).unwrap().unwrap().name,
+        "Alpha One"
+    );
+    assert_eq!(h.raw_account(&mint).unwrap().data.len(), len + 4);
+    let rep = h.execute_logged(&h.token_metadata_update_builtin_ix(&mint, &alice, SYMBOL, "A1"));
+    assert_eq!(rep.error, None, "{rep:?}");
+    let rep = h.execute_logged(&h.token_metadata_update_builtin_ix(&mint, &alice, URI, "u"));
+    assert_eq!(rep.error, None, "{rep:?}");
+    let view = h.mint_token_metadata(&mint).unwrap().unwrap();
+    assert_eq!((view.symbol.as_str(), view.uri.as_str()), ("A1", "u"));
+
+    // Moving the pointer does not move or disturb the stored record or its authority.
+    let elsewhere = derive_address("elsewhere");
+    let rep = h.execute_logged(
+        &h.update_metadata_pointer_ix(&mint, &h.payer(), Some(elsewhere))
+            .unwrap(),
+    );
+    assert_eq!(rep.error, None, "{rep:?}");
+    let after_move = h.mint_token_metadata(&mint).unwrap().unwrap();
+    assert_eq!(after_move, view);
+    // Rotating the metadata authority does not touch the pointer authority.
+    let rotate = h.token_metadata_update_authority_ix(&mint, &alice, Some(&bob));
+    assert_eq!(h.execute_logged(&rotate).error, None);
+    assert_eq!(
+        h.mint_token_metadata(&mint)
+            .unwrap()
+            .unwrap()
+            .update_authority,
+        Some(bob)
+    );
+    assert_eq!(
+        h.mint_metadata_pointer(&mint).unwrap(),
+        pv(Some(h.payer()), Some(elsewhere))
+    );
+    // The former authority is now denied and the new one accepted.
+    let rep = h.execute_logged(&h.token_metadata_update_builtin_ix(&mint, &alice, NAME, "X"));
+    assert_eq!(code(&rep), Some(META_INCORRECT_UPDATE_AUTHORITY), "{rep:?}");
+    let rep = h.execute_logged(&h.token_metadata_update_builtin_ix(&mint, &bob, NAME, "Bob"));
+    assert_eq!(rep.error, None, "{rep:?}");
+    // Rotating by the wrong key is denied.
+    let rep = h.execute_logged(&h.token_metadata_update_authority_ix(&mint, &alice, Some(&alice)));
+    assert_eq!(code(&rep), Some(META_INCORRECT_UPDATE_AUTHORITY), "{rep:?}");
+}
+
+#[test]
+fn x21_additional_metadata_keys_are_added_replaced_and_removed_in_order() {
+    let h = Harness::new();
+    let alice = derive_address("alice");
+    let mint = initialized(&h, "meta", &alice);
+    let kv = |h: &Harness| h.mint_token_metadata(&mint).unwrap().unwrap().additional;
+    for (k, v) in [("rank", "1"), ("tier", "gold")] {
+        let rep = h.execute_logged(&h.token_metadata_update_key_ix(&mint, &alice, k, v));
+        assert_eq!(rep.error, None, "{k}: {rep:?}");
+    }
+    let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+    assert_eq!(kv(&h), vec![pair("rank", "1"), pair("tier", "gold")]);
+    // Replace keeps position.
+    let rep = h.execute_logged(&h.token_metadata_update_key_ix(&mint, &alice, "rank", "2"));
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(kv(&h), vec![pair("rank", "2"), pair("tier", "gold")]);
+    // Removing a missing key is denied unless idempotent; the idempotent call changes nothing.
+    let before = h.raw_account(&mint).unwrap();
+    let rep = h.execute_logged(&h.token_metadata_remove_key_ix(&mint, &alice, "absent", false));
+    assert_eq!(code(&rep), Some(META_KEY_NOT_FOUND), "{rep:?}");
+    assert_eq!(h.raw_account(&mint).unwrap(), before);
+    let rep = h.execute_logged(&h.token_metadata_remove_key_ix(&mint, &alice, "absent", true));
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(h.raw_account(&mint).unwrap(), before);
+    // Removal needs the update authority and then drops exactly that pair.
+    let rep = h.execute_logged(&h.token_metadata_remove_key_ix(&mint, &h.payer(), "rank", false));
+    assert_eq!(code(&rep), Some(META_INCORRECT_UPDATE_AUTHORITY), "{rep:?}");
+    let rep = h.execute_logged(&h.token_metadata_remove_key_ix(&mint, &alice, "rank", false));
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(kv(&h), vec![pair("tier", "gold")]);
+    // An unsigned update authority is denied.
+    let mut unsigned = h.token_metadata_update_builtin_ix(&mint, &alice, NAME, "Nope");
+    unsigned.accounts[1].is_signer = false;
+    let rep = h.execute_logged(&unsigned);
+    assert_eq!(
+        rep.error.as_deref(),
+        Some("Failure(MissingRequiredSignature)"),
+        "{rep:?}"
+    );
+    assert_eq!(h.mint_token_metadata(&mint).unwrap().unwrap().name, "Alpha");
+}
+
+#[test]
+fn x21_initialization_denials_and_immutable_metadata() {
+    let h = Harness::new();
+    let (alice, mallory) = (derive_address("alice"), derive_address("mallory"));
+
+    // A mint authority other than the signer is denied and leaves no record.
+    let mint = metadata_mint(&h, "wrong-auth");
+    fund_growth(&h, &mint, 400);
+    let before = h.raw_account(&mint).unwrap();
+    let rep =
+        h.execute_logged(&h.token_metadata_initialize_ix(&mint, &alice, &mallory, "N", "S", "U"));
+    assert_eq!(code(&rep), Some(META_INCORRECT_MINT_AUTHORITY), "{rep:?}");
+    assert_eq!(h.raw_account(&mint).unwrap(), before);
+    assert_eq!(h.mint_token_metadata(&mint).unwrap(), None);
+
+    // A mint without a MetadataPointer cannot hold metadata.
+    let bare = h
+        .create_mint_ext("bare", &MintPlan::new(6, vec![]))
+        .unwrap();
+    fund_growth(&h, &bare, 400);
+    let before = h.raw_account(&bare).unwrap();
+    let rep =
+        h.execute_logged(&h.token_metadata_initialize_ix(&bare, &alice, &h.payer(), "N", "S", "U"));
+    assert_eq!(
+        code(&rep),
+        Some(TokenError::InvalidExtensionCombination as u32),
+        "{rep:?}"
+    );
+    assert_eq!(h.raw_account(&bare).unwrap(), before);
+
+    // A second Initialize is denied and the first record stands.
+    let mint = initialized(&h, "twice", &alice);
+    let rep = h.execute_logged(&h.token_metadata_initialize_ix(
+        &mint,
+        &mallory,
+        &h.payer(),
+        "B",
+        "B",
+        "B",
+    ));
+    assert_eq!(code(&rep), Some(ALREADY_INITIALIZED), "{rep:?}");
+    assert_eq!(h.mint_token_metadata(&mint).unwrap().unwrap().name, "Alpha");
+
+    // Clearing the update authority freezes the record and every later edit is denied.
+    let rep = h.execute_logged(&h.token_metadata_update_authority_ix(&mint, &alice, None));
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(
+        h.mint_token_metadata(&mint)
+            .unwrap()
+            .unwrap()
+            .update_authority,
+        None
+    );
+    let frozen = h.raw_account(&mint).unwrap();
+    for ix in [
+        h.token_metadata_update_builtin_ix(&mint, &alice, NAME, "X"),
+        h.token_metadata_update_key_ix(&mint, &alice, "k", "v"),
+        h.token_metadata_update_authority_ix(&mint, &alice, Some(&alice)),
+    ] {
+        let rep = h.execute_logged(&ix);
+        assert_eq!(code(&rep), Some(META_IMMUTABLE), "{rep:?}");
+    }
+    assert_eq!(h.raw_account(&mint).unwrap(), frozen);
 }

@@ -4,7 +4,8 @@
 //! decision (valid combinations, initialization order, required account space) comes from the real
 //! Token-2022 program when the instructions run.
 
-use solana_instruction::Instruction;
+use sha2::{Digest, Sha256};
+use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 use spl_token_2022_interface::{
     extension::{
@@ -80,6 +81,12 @@ pub enum MintExt {
         /// Address holding the member.
         member_address: Option<Pubkey>,
     },
+    /// Space for a fixed-size `TokenGroup`. There is no initializer before `InitializeMint2`.
+    /// The group is initialized afterwards with `token_group_initialize_ix`.
+    ReserveTokenGroup,
+    /// Space for a fixed-size `TokenGroupMember`, initialized afterwards with
+    /// `token_group_initialize_member_ix`.
+    ReserveTokenGroupMember,
 }
 
 impl MintExt {
@@ -98,12 +105,15 @@ impl MintExt {
             Self::MetadataPointer { .. } => ExtensionType::MetadataPointer,
             Self::GroupPointer { .. } => ExtensionType::GroupPointer,
             Self::GroupMemberPointer { .. } => ExtensionType::GroupMemberPointer,
+            Self::ReserveTokenGroup => ExtensionType::TokenGroup,
+            Self::ReserveTokenGroupMember => ExtensionType::TokenGroupMember,
         }
     }
 
-    fn init_ix(&self, mint: &Pubkey, payer: &Pubkey) -> Result<Instruction, ExecError> {
+    fn init_ix(&self, mint: &Pubkey, payer: &Pubkey) -> Result<Option<Instruction>, ExecError> {
         let token = spl_token_2022_interface::id();
         let ix = match self {
+            Self::ReserveTokenGroup | Self::ReserveTokenGroupMember => return Ok(None),
             Self::TransferFee {
                 basis_points,
                 maximum_fee,
@@ -172,7 +182,7 @@ impl MintExt {
                 *member_address,
             ),
         };
-        ix.map_err(|e| ExecError::Setup {
+        ix.map(Some).map_err(|e| ExecError::Setup {
             step: "extension-init-ix".into(),
             detail: e.to_string(),
         })
@@ -231,7 +241,7 @@ impl Harness {
             &token,
         )];
         for ext in &plan.extensions {
-            ixs.push(ext.init_ix(&mint, &payer)?);
+            ixs.extend(ext.init_ix(&mint, &payer)?);
         }
         let freeze = plan.freeze_authority.then_some(&payer);
         ixs.push(
@@ -469,5 +479,377 @@ impl Harness {
                 .ok()
                 .and_then(|c| c.amount_to_ui_amount(raw, decimals, unix_timestamp))
         })
+    }
+}
+
+/// Decoded `TokenMetadata` stored on the mint account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenMetadataView {
+    /// Update authority, or `None` when the metadata is immutable.
+    pub update_authority: Option<Pubkey>,
+    /// The mint the metadata describes.
+    pub mint: Pubkey,
+    /// Token name.
+    pub name: String,
+    /// Token symbol.
+    pub symbol: String,
+    /// Metadata URI.
+    pub uri: String,
+    /// Additional key and value pairs in insertion order.
+    pub additional: Vec<(String, String)>,
+}
+
+/// Decoded `TokenGroup` stored on the mint account. Sizes are exact integers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenGroupView {
+    /// Update authority, or `None` when the group is immutable.
+    pub update_authority: Option<Pubkey>,
+    /// The mint that is the group.
+    pub mint: Pubkey,
+    /// Current member count.
+    pub size: u64,
+    /// Maximum member count.
+    pub max_size: u64,
+}
+
+/// Decoded `TokenGroupMember` stored on the mint account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenGroupMemberView {
+    /// The member mint.
+    pub mint: Pubkey,
+    /// The group mint.
+    pub group: Pubkey,
+    /// Sequence number assigned at membership.
+    pub member_number: u64,
+}
+
+fn interface_discriminator(namespace: &str) -> [u8; 8] {
+    let digest = Sha256::digest(namespace.as_bytes());
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&digest[..8]);
+    out
+}
+
+fn borsh_string(buf: &mut Vec<u8>, value: &str) {
+    buf.extend_from_slice(&(value.len() as u32).to_le_bytes());
+    buf.extend_from_slice(value.as_bytes());
+}
+
+fn read_borsh_string(data: &[u8], at: &mut usize) -> Option<String> {
+    let len = u32::from_le_bytes(data.get(*at..*at + 4)?.try_into().ok()?) as usize;
+    *at += 4;
+    let bytes = data.get(*at..*at + len)?;
+    *at += len;
+    String::from_utf8(bytes.to_vec()).ok()
+}
+
+fn optional_key(bytes: &[u8]) -> Option<Pubkey> {
+    let key = Pubkey::try_from(bytes).ok()?;
+    (key != Pubkey::default()).then_some(key)
+}
+
+/// Offset of the first TLV entry on a mint: the base account padded to 165 bytes plus the
+/// account-type byte.
+const TLV_START: usize = 166;
+
+/// Value bytes of the first TLV entry of `extension` on raw mint data.
+fn tlv_value(data: &[u8], extension: ExtensionType) -> Option<&[u8]> {
+    let want = u16::from(extension);
+    let mut at = TLV_START;
+    while at + 4 <= data.len() {
+        let kind = u16::from_le_bytes(data[at..at + 2].try_into().ok()?);
+        let len = u16::from_le_bytes(data[at + 2..at + 4].try_into().ok()?) as usize;
+        let value = data.get(at + 4..at + 4 + len)?;
+        if kind == want {
+            return Some(value);
+        }
+        if kind == 0 {
+            return None;
+        }
+        at += 4 + len;
+    }
+    None
+}
+
+/// Builders and decoders for `TokenMetadata`, `TokenGroup` and `TokenGroupMember`. The Token-2022
+/// program processes these interface instructions. They are encoded here from the published
+/// interface wire format, and the real program accepts or rejects every one.
+impl Harness {
+    fn metadata_ix(&self, namespace: &str, accounts: Vec<AccountMeta>, body: &[u8]) -> Instruction {
+        let mut data = interface_discriminator(namespace).to_vec();
+        data.extend_from_slice(body);
+        Instruction {
+            program_id: spl_token_2022_interface::id(),
+            accounts,
+            data,
+        }
+    }
+
+    /// `TokenMetadata::Initialize` with the mint as the metadata account.
+    pub fn token_metadata_initialize_ix(
+        &self,
+        mint: &Pubkey,
+        update_authority: &Pubkey,
+        mint_authority: &Pubkey,
+        name: &str,
+        symbol: &str,
+        uri: &str,
+    ) -> Instruction {
+        let mut body = Vec::new();
+        borsh_string(&mut body, name);
+        borsh_string(&mut body, symbol);
+        borsh_string(&mut body, uri);
+        self.metadata_ix(
+            "spl_token_metadata_interface:initialize_account",
+            vec![
+                AccountMeta::new(*mint, false),
+                AccountMeta::new_readonly(*update_authority, false),
+                AccountMeta::new_readonly(*mint, false),
+                AccountMeta::new_readonly(*mint_authority, true),
+            ],
+            &body,
+        )
+    }
+
+    /// `TokenMetadata::UpdateField` for a built-in field: `0` name, `1` symbol, `2` URI.
+    pub fn token_metadata_update_builtin_ix(
+        &self,
+        mint: &Pubkey,
+        authority: &Pubkey,
+        field: u8,
+        value: &str,
+    ) -> Instruction {
+        let mut body = vec![field];
+        borsh_string(&mut body, value);
+        self.update_field_ix(mint, authority, &body)
+    }
+
+    /// `TokenMetadata::UpdateField` for a custom key in the additional metadata list.
+    pub fn token_metadata_update_key_ix(
+        &self,
+        mint: &Pubkey,
+        authority: &Pubkey,
+        key: &str,
+        value: &str,
+    ) -> Instruction {
+        let mut body = vec![3];
+        borsh_string(&mut body, key);
+        borsh_string(&mut body, value);
+        self.update_field_ix(mint, authority, &body)
+    }
+
+    fn update_field_ix(&self, mint: &Pubkey, authority: &Pubkey, body: &[u8]) -> Instruction {
+        self.metadata_ix(
+            "spl_token_metadata_interface:updating_field",
+            vec![
+                AccountMeta::new(*mint, false),
+                AccountMeta::new_readonly(*authority, true),
+            ],
+            body,
+        )
+    }
+
+    /// `TokenMetadata::RemoveKey`.
+    pub fn token_metadata_remove_key_ix(
+        &self,
+        mint: &Pubkey,
+        authority: &Pubkey,
+        key: &str,
+        idempotent: bool,
+    ) -> Instruction {
+        let mut body = vec![u8::from(idempotent)];
+        borsh_string(&mut body, key);
+        self.metadata_ix(
+            "spl_token_metadata_interface:remove_key_ix",
+            vec![
+                AccountMeta::new(*mint, false),
+                AccountMeta::new_readonly(*authority, true),
+            ],
+            &body,
+        )
+    }
+
+    /// `TokenMetadata::UpdateAuthority`. `None` makes the metadata immutable.
+    pub fn token_metadata_update_authority_ix(
+        &self,
+        mint: &Pubkey,
+        current: &Pubkey,
+        new: Option<&Pubkey>,
+    ) -> Instruction {
+        let body = new.copied().unwrap_or_default().to_bytes();
+        self.metadata_ix(
+            "spl_token_metadata_interface:update_the_authority",
+            vec![
+                AccountMeta::new(*mint, false),
+                AccountMeta::new_readonly(*current, true),
+            ],
+            &body,
+        )
+    }
+
+    /// The `TokenMetadata` stored on `mint`, or `None` when there is none.
+    pub fn mint_token_metadata(
+        &self,
+        mint: &Pubkey,
+    ) -> Result<Option<TokenMetadataView>, ExecError> {
+        let data = self.raw_account(mint)?.data;
+        let Some(v) = tlv_value(&data, ExtensionType::TokenMetadata) else {
+            return Ok(None);
+        };
+        let decode = || -> Option<TokenMetadataView> {
+            let mut at = 64;
+            let name = read_borsh_string(v, &mut at)?;
+            let symbol = read_borsh_string(v, &mut at)?;
+            let uri = read_borsh_string(v, &mut at)?;
+            let count = u32::from_le_bytes(v.get(at..at + 4)?.try_into().ok()?);
+            at += 4;
+            let mut additional = Vec::new();
+            for _ in 0..count {
+                let key = read_borsh_string(v, &mut at)?;
+                let value = read_borsh_string(v, &mut at)?;
+                additional.push((key, value));
+            }
+            Some(TokenMetadataView {
+                update_authority: optional_key(v.get(..32)?),
+                mint: Pubkey::try_from(v.get(32..64)?).ok()?,
+                name,
+                symbol,
+                uri,
+                additional,
+            })
+        };
+        decode().map(Some).ok_or_else(|| ExecError::Decode {
+            account: mint.to_string(),
+            detail: "malformed TokenMetadata".into(),
+        })
+    }
+
+    /// `TokenGroup::InitializeGroup` with the mint as the group account.
+    pub fn token_group_initialize_ix(
+        &self,
+        mint: &Pubkey,
+        mint_authority: &Pubkey,
+        update_authority: Option<&Pubkey>,
+        max_size: u64,
+    ) -> Instruction {
+        let mut body = update_authority
+            .copied()
+            .unwrap_or_default()
+            .to_bytes()
+            .to_vec();
+        body.extend_from_slice(&max_size.to_le_bytes());
+        self.metadata_ix(
+            "spl_token_group_interface:initialize_token_group",
+            vec![
+                AccountMeta::new(*mint, false),
+                AccountMeta::new_readonly(*mint, false),
+                AccountMeta::new_readonly(*mint_authority, true),
+            ],
+            &body,
+        )
+    }
+
+    /// `TokenGroup::UpdateGroupMaxSize`.
+    pub fn token_group_update_max_size_ix(
+        &self,
+        group: &Pubkey,
+        update_authority: &Pubkey,
+        max_size: u64,
+    ) -> Instruction {
+        self.metadata_ix(
+            "spl_token_group_interface:update_group_max_size",
+            vec![
+                AccountMeta::new(*group, false),
+                AccountMeta::new_readonly(*update_authority, true),
+            ],
+            &max_size.to_le_bytes(),
+        )
+    }
+
+    /// `TokenGroup::UpdateGroupAuthority`. `None` makes the group immutable.
+    pub fn token_group_update_authority_ix(
+        &self,
+        group: &Pubkey,
+        current: &Pubkey,
+        new: Option<&Pubkey>,
+    ) -> Instruction {
+        self.metadata_ix(
+            "spl_token_group_interface:update_authority",
+            vec![
+                AccountMeta::new(*group, false),
+                AccountMeta::new_readonly(*current, true),
+            ],
+            &new.copied().unwrap_or_default().to_bytes(),
+        )
+    }
+
+    /// `TokenGroup::InitializeMember` with the member mint as the member account.
+    pub fn token_group_initialize_member_ix(
+        &self,
+        member_mint: &Pubkey,
+        member_mint_authority: &Pubkey,
+        group: &Pubkey,
+        group_update_authority: &Pubkey,
+    ) -> Instruction {
+        self.metadata_ix(
+            "spl_token_group_interface:initialize_member",
+            vec![
+                AccountMeta::new(*member_mint, false),
+                AccountMeta::new_readonly(*member_mint, false),
+                AccountMeta::new_readonly(*member_mint_authority, true),
+                AccountMeta::new(*group, false),
+                AccountMeta::new_readonly(*group_update_authority, true),
+            ],
+            &[],
+        )
+    }
+
+    /// The `TokenGroup` stored on `mint`, or `None` when there is none.
+    pub fn mint_token_group(&self, mint: &Pubkey) -> Result<Option<TokenGroupView>, ExecError> {
+        let data = self.raw_account(mint)?.data;
+        let Some(v) = tlv_value(&data, ExtensionType::TokenGroup) else {
+            return Ok(None);
+        };
+        let decode = || -> Option<TokenGroupView> {
+            Some(TokenGroupView {
+                update_authority: optional_key(v.get(..32)?),
+                mint: Pubkey::try_from(v.get(32..64)?).ok()?,
+                size: u64::from_le_bytes(v.get(64..72)?.try_into().ok()?),
+                max_size: u64::from_le_bytes(v.get(72..80)?.try_into().ok()?),
+            })
+        };
+        decode().map(Some).ok_or_else(|| ExecError::Decode {
+            account: mint.to_string(),
+            detail: "malformed TokenGroup".into(),
+        })
+    }
+
+    /// The `TokenGroupMember` stored on `mint`, or `None` when there is none.
+    pub fn mint_token_group_member(
+        &self,
+        mint: &Pubkey,
+    ) -> Result<Option<TokenGroupMemberView>, ExecError> {
+        let data = self.raw_account(mint)?.data;
+        let Some(v) = tlv_value(&data, ExtensionType::TokenGroupMember) else {
+            return Ok(None);
+        };
+        let decode = || -> Option<TokenGroupMemberView> {
+            Some(TokenGroupMemberView {
+                mint: Pubkey::try_from(v.get(..32)?).ok()?,
+                group: Pubkey::try_from(v.get(32..64)?).ok()?,
+                member_number: u64::from_le_bytes(v.get(64..72)?.try_into().ok()?),
+            })
+        };
+        decode().map(Some).ok_or_else(|| ExecError::Decode {
+            account: mint.to_string(),
+            detail: "malformed TokenGroupMember".into(),
+        })
+    }
+
+    /// Add lamports from the payer so `address` is rent exempt at `new_len` bytes.
+    pub fn top_up_rent_ix(&self, address: &Pubkey, new_len: usize) -> Instruction {
+        let have = self.lamports_of(address).unwrap_or(0);
+        let need = self.rent_exempt_balance(new_len).saturating_sub(have);
+        solana_system_interface::instruction::transfer(&self.payer(), address, need)
     }
 }
