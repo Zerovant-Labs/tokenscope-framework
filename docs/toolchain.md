@@ -105,3 +105,28 @@ pair tests the handling of host metadata and rejects counterexamples with
 mismatched runtime identity or modified comparison bytes. The synthetic pair
 is a verifier regression and carries no Linux execution evidence. The local
 Docker daemon was unavailable.
+
+## E12 runtime control matrix
+
+The pinned build is Rust 1.99.0 at
+`b940084d7eb6a299eb4bfeb8e34901bc051e7ac4`, Mollusk 0.16.2,
+Solana program runtime and SVM feature-set 4.3.2, and SBPF 0.23.0. The
+control used the default debug-profile engine and the locked graph at SHA-256
+`c61b81beb96f0809336b50bf4fd9b6c3238ea6c5bf13df22ed85c47d7e652e69`.
+The E11 receipt includes the exact scenario IDs and loaded ELF hashes for
+both controls.
+
+| Runtime and host | Owned control | Expected | Observed |
+| --- | --- | --- | --- |
+| Pinned graph, Darwin 27.3 arm64 | Corrected corpus case | Pass | Pass in both independent captures. Canonical SHA-256 `a65f3a26551010e64c77951fcdd4529649984a806ff298351c8e4ebfd01a02d4`. |
+| Pinned graph, Darwin 27.3 arm64 | Vulnerable corpus case | Invariant violation | Invariant violation in both independent captures. Canonical SHA-256 `e105bab7bb2984844a85cc70d848c974145132d592940165cf29ccbb7b0542f5`. |
+| Pinned graph, Ubuntu x86-64 | Corrected and vulnerable cases | Pass and invariant violation | Unmeasured in the local review. The hosted workflow retains the result and identity for each executed check. |
+| Other Mollusk, compiler or feature-set revisions | Corrected and vulnerable cases | Same declared case expectations | Unmeasured. |
+| Local Agave validator | Validator fidelity controls | Separate transaction-level expectations | See the E13 evidence when available. |
+
+Linux CI captures these controls during its existing workspace test command
+and retains the small synthetic receipt and campaign JSON as
+`framework-runtime-controls-linux-x86_64`. To compare with an independent
+capture, use V14 and retain the job and artifact identity. A green workflow
+reports execution for its own host and runtime. Cross-host parity requires
+verified matching captures. [Workflow](../.github/workflows/ci.yml) · [Local control expectations](specifications/property-evidence.md#local-controls-and-limits)
