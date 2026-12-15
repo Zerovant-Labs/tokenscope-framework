@@ -675,6 +675,128 @@ pub fn issuer_policy_conformance(
     out
 }
 
+/// Reserves keep covering liabilities and accrued protocol fees.
+pub const RECON_001: InvariantDef = InvariantDef {
+    id: "INV-RECON-001",
+    name: "Reserves are not drawn below liabilities plus protocol fees",
+    description: "For an asset the scenario declares fully tracked, an accepted step must not reduce surplus: the change in reserve is at least the change in liabilities plus accrued protocol fees. A failed step changes none of them.",
+    preconditions: &[
+        "the trace uses the generic observation model with StepObservation captured",
+        "the asset is declared complete in the ReconciliationScope",
+        "the step has a reserve, liability or protocol_fee flow for that asset",
+    ],
+    expected: "delta(reserve) >= delta(liability) + delta(protocol_fee) on accepted steps, and every delta is zero on failed steps",
+    exceptions: &[
+        "surplus may rise, for example through an unsolicited donation or rounding in the reserve's favor",
+        "assets not declared complete",
+    ],
+    level: InvariantLevel::TargetSpecific,
+};
+
+/// The assets whose reserves, liabilities and protocol fees the scenario tracks completely.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReconciliationScope {
+    complete_assets: BTreeSet<String>,
+}
+
+impl ReconciliationScope {
+    /// Declare the fully tracked assets.
+    pub fn new<S: Into<String>>(complete_assets: impl IntoIterator<Item = S>) -> Self {
+        Self {
+            complete_assets: complete_assets.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+struct ReconciliationInvariant {
+    scope: ReconciliationScope,
+}
+
+impl ReconciliationInvariant {
+    fn flows<'a>(&self, obs: &'a StepObservation) -> Vec<&'a tokenscope_model::ObservedValueFlow> {
+        obs.value_flows
+            .iter()
+            .filter(|f| {
+                self.scope.complete_assets.contains(&f.asset)
+                    && matches!(f.kind.as_str(), "reserve" | "liability" | "protocol_fee")
+            })
+            .collect()
+    }
+}
+
+impl Invariant for ReconciliationInvariant {
+    fn def(&self) -> InvariantDef {
+        RECON_001
+    }
+
+    fn is_applicable(&self, trace: &ExecutionTrace) -> bool {
+        trace.observation_model == ObservationModel::Generic
+            && trace.steps.iter().any(|s| {
+                s.observation
+                    .as_ref()
+                    .is_some_and(|o| !self.flows(o).is_empty())
+            })
+    }
+
+    fn evaluate(&self, step: &StepRecord) -> Verdict {
+        let Some(obs) = &step.observation else {
+            return Verdict::NotApplicable;
+        };
+        let flows = self.flows(obs);
+        if flows.is_empty() {
+            return Verdict::NotApplicable;
+        }
+        if let Some(f) = flows.iter().find(|f| f.before < 0 || f.after < 0) {
+            return Verdict::Violated {
+                observed: format!(
+                    "{} `{}` of asset `{}` was negative ({} -> {})",
+                    f.kind, f.account, f.asset, f.before, f.after
+                ),
+            };
+        }
+        if step.status != StepStatus::Ok {
+            return match flows.iter().find(|f| f.after != f.before) {
+                Some(f) => Verdict::Violated {
+                    observed: format!(
+                        "failed step changed {} `{}` of asset `{}` by {}",
+                        f.kind,
+                        f.account,
+                        f.asset,
+                        f.after - f.before
+                    ),
+                },
+                None => Verdict::Held,
+            };
+        }
+        let assets: BTreeSet<&str> = flows.iter().map(|f| f.asset.as_str()).collect();
+        for asset in assets {
+            let sum = |kind: &str| -> i128 {
+                flows
+                    .iter()
+                    .filter(|f| f.asset == asset && f.kind == kind)
+                    .map(|f| f.after - f.before)
+                    .sum()
+            };
+            let (reserve, claims) = (sum("reserve"), sum("liability") + sum("protocol_fee"));
+            if reserve < claims {
+                return Verdict::Violated {
+                    observed: format!(
+                        "asset `{asset}`: reserve changed by {reserve} but liabilities plus protocol fees changed by {claims}, a surplus loss of {}",
+                        claims - reserve
+                    ),
+                };
+            }
+        }
+        Verdict::Held
+    }
+}
+
+/// Opt-in reconciliation invariant for the assets in `scope`. It is not in the default or
+/// extended registries.
+pub fn reconciliation_invariant(scope: ReconciliationScope) -> impl Invariant {
+    ReconciliationInvariant { scope }
+}
+
 /// All invariants implemented by this crate (core set).
 pub fn catalog() -> [InvariantDef; 6] {
     [ACCT_001, SOLV_001, ATOM_001, CONS_001, AUTH_001, CUST_001]
@@ -2144,3 +2266,131 @@ pub fn findings_with_catalog(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod recon_tests {
+    use super::*;
+    use tokenscope_model::{
+        AccountRef, Action, ObservedValueFlow, RawSnapshot, Snapshot, StepObservation,
+    };
+
+    fn flow(kind: &str, asset: &str, before: i128, after: i128) -> ObservedValueFlow {
+        ObservedValueFlow {
+            asset: asset.into(),
+            account: format!("{kind}-acct"),
+            role: kind.into(),
+            owner: String::new(),
+            before,
+            after,
+            delta: after - before,
+            kind: kind.into(),
+        }
+    }
+
+    fn verdict(scope: &[&str], ok: bool, flows: Vec<ObservedValueFlow>) -> Verdict {
+        let raw = RawSnapshot::default();
+        let step = StepRecord {
+            index: 0,
+            action: Action::generic(0),
+            before: Snapshot::default(),
+            after: Snapshot::default(),
+            status: if ok {
+                StepStatus::Ok
+            } else {
+                StepStatus::Failed { error: "e".into() }
+            },
+            logs: vec![],
+            compute_units: 1,
+            raw_before: Some(raw.clone()),
+            raw_after: Some(raw.clone()),
+            observation: Some(StepObservation {
+                value_flows: flows,
+                ..StepObservation::default()
+            }),
+        };
+        let mut trace = ExecutionTrace::new_generic(
+            "sc_recon".into(),
+            "synthetic".into(),
+            raw,
+            Vec::<AccountRef>::new(),
+        );
+        trace.steps = vec![step];
+        let mut reg = InvariantRegistry::empty();
+        reg.register(reconciliation_invariant(ReconciliationScope::new(
+            scope.iter().copied(),
+        )));
+        reg.evaluate(&trace)[0].verdict.clone()
+    }
+
+    #[test]
+    fn deposit_withdraw_and_fee_steps_that_preserve_or_raise_surplus_hold() {
+        // Deposit 9_750 credited exactly.
+        let deposit = vec![
+            flow("reserve", "USD", 0, 9_750),
+            flow("liability", "USD", 0, 9_750),
+        ];
+        assert_eq!(verdict(&["USD"], true, deposit), Verdict::Held);
+        // Withdraw 5_000: 4_985 leaves, 15 stays as protocol fee.
+        let withdraw = vec![
+            flow("reserve", "USD", 9_750, 4_765),
+            flow("liability", "USD", 9_750, 4_750),
+            flow("protocol_fee", "USD", 0, 15),
+        ];
+        assert_eq!(verdict(&["USD"], true, withdraw), Verdict::Held);
+        // A donation raises surplus and is allowed.
+        let donation = vec![flow("reserve", "USD", 4_765, 5_252)];
+        assert_eq!(verdict(&["USD"], true, donation), Verdict::Held);
+    }
+
+    #[test]
+    fn a_shortfall_negative_quantity_or_failed_step_change_is_a_violation() {
+        // Credited 10_000 but only 9_750 arrived: a surplus loss of exactly 250.
+        let gross = vec![
+            flow("reserve", "USD", 0, 9_750),
+            flow("liability", "USD", 0, 10_000),
+        ];
+        match verdict(&["USD"], true, gross) {
+            Verdict::Violated { observed } => {
+                assert!(observed.contains("surplus loss of 250"), "{observed}")
+            }
+            other => panic!("{other:?}"),
+        }
+        // A reserve drain with no change in claims is a loss of exactly 60.
+        let drain = vec![flow("reserve", "USD", 100, 40)];
+        match verdict(&["USD"], true, drain) {
+            Verdict::Violated { observed } => {
+                assert!(observed.contains("surplus loss of 60"), "{observed}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn scope_failed_steps_and_negatives_are_judged_as_declared() {
+        let loss = vec![
+            flow("reserve", "USD", 100, 90),
+            flow("liability", "USD", 100, 100),
+        ];
+        // The reserve fell with no matching claim change, which lowers surplus by 10.
+        assert!(matches!(
+            verdict(&["USD"], true, loss.clone()),
+            Verdict::Violated { .. }
+        ));
+        assert_eq!(
+            verdict(&["EUR"], true, loss.clone()),
+            Verdict::NotApplicable
+        );
+        assert!(matches!(
+            verdict(&["USD"], false, loss),
+            Verdict::Violated { .. }
+        ));
+        let clean = vec![flow("reserve", "USD", 5, 5)];
+        assert_eq!(verdict(&["USD"], false, clean), Verdict::Held);
+        let negative = vec![flow("reserve", "USD", 1, -1)];
+        assert!(matches!(
+            verdict(&["USD"], true, negative),
+            Verdict::Violated { .. }
+        ));
+        assert_eq!(InvariantRegistry::default().len(), 6);
+    }
+}

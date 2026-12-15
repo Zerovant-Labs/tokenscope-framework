@@ -1453,3 +1453,480 @@ fn q24_wilson_interval_matches_reference_values() {
     );
     assert!(wilson_95(0, 0).is_none());
 }
+
+// ---------------------------------------------------------------------------------------------
+// framework-24 S02: financial reconciliation. The independent `ReserveLedger` predicts vault
+// assets, withheld token fees and every liability. A real Token-2022 mint with a transfer fee
+// supplies the observed vault. Synthetic economic model: the vault credits what it receives,
+// charges 30 bps (rounded up) on withdrawal and keeps that fee as protocol revenue. This is a
+// synthetic accounting check, not a certification of any production protocol.
+// ---------------------------------------------------------------------------------------------
+
+use tokenscope_model::accounting::{ReserveLedger, transfer_fee};
+
+const TOKEN_FEE_BPS: u16 = 250;
+const TOKEN_FEE_MAX: u64 = 10_000;
+
+fn token_fee(gross: u64) -> u64 {
+    transfer_fee(gross, TOKEN_FEE_BPS, TOKEN_FEE_MAX)
+}
+
+#[test]
+fn s02_reserve_ledger_reconciles_with_real_vault_balances_and_withheld_fees() {
+    let h = Harness::new();
+    let mint = h
+        .create_mint("s02-mint", &fee_mint(TOKEN_FEE_BPS, TOKEN_FEE_MAX))
+        .unwrap();
+    let vault_owner = derive_address("s02-vault-owner");
+    let vault = h
+        .create_token_account("s02-vault", &mint, &vault_owner)
+        .unwrap();
+    let alice_owner = derive_address("s02-alice");
+    let bob_owner = derive_address("s02-bob");
+    let fees_owner = derive_address("s02-fees");
+    let alice = h
+        .create_token_account("s02-alice-acct", &mint, &alice_owner)
+        .unwrap();
+    let bob = h
+        .create_token_account("s02-bob-acct", &mint, &bob_owner)
+        .unwrap();
+    let fees = h
+        .create_token_account("s02-fees-acct", &mint, &fees_owner)
+        .unwrap();
+    h.mint_to(&mint, &alice, 100_000).unwrap();
+    h.mint_to(&mint, &bob, 50_000).unwrap();
+    let supply = 150_000u64;
+
+    // Send `gross` with the exact fee the model computes. Returns the amount received.
+    let send = |from: &Pubkey, to: &Pubkey, auth: &Pubkey, gross: u64| -> u64 {
+        let fee = token_fee(gross);
+        let ix = h
+            .transfer_checked_with_fee_ix(from, &mint, to, auth, gross, 6, fee)
+            .unwrap();
+        assert_eq!(h.execute_logged(&ix).error, None, "send {gross}");
+        gross - fee
+    };
+    let mut ledger = ReserveLedger::new(30).unwrap();
+    let mut vault_fees_in = 0u64;
+    let check = |ledger: &ReserveLedger, vault_fees_in: u64, label: &str| {
+        let v = h.token_account(&vault).unwrap();
+        let r = ledger.reconcile_against(u128::from(v.amount));
+        assert_eq!(
+            r,
+            ledger.reconcile(),
+            "{label}: ledger assets equal the vault balance"
+        );
+        assert_eq!(
+            v.withheld,
+            Some(vault_fees_in),
+            "{label}: withheld on the vault"
+        );
+        assert!(r.surplus >= 0, "{label}: solvent");
+    };
+
+    // Deposits: 10_000 sent delivers 9_750 (250 bps = 250), 777 delivers 757 (ceil(19.425) = 20).
+    let got = send(&alice, &vault, &alice_owner, 10_000);
+    assert_eq!(got, 9_750);
+    vault_fees_in += token_fee(10_000);
+    ledger.deposit("alice", u128::from(got)).unwrap();
+    let got = send(&bob, &vault, &bob_owner, 777);
+    assert_eq!(got, 757);
+    vault_fees_in += token_fee(777);
+    ledger.deposit("bob", u128::from(got)).unwrap();
+    check(&ledger, vault_fees_in, "deposits");
+
+    // Withdrawal of 5_000 liability: 15 protocol fee stays, 4_985 leaves the vault.
+    let (payout, protocol_fee) = ledger.withdraw("alice", 5_000).unwrap();
+    assert_eq!((payout, protocol_fee), (4_985, 15));
+    let received = send(&vault, &alice, &vault_owner, u64::try_from(payout).unwrap());
+    assert_eq!(received, 4_985 - token_fee(4_985));
+    check(&ledger, vault_fees_in, "withdrawal");
+
+    // Settlement moves liability only. The chain is untouched.
+    let before = h.token_account(&vault).unwrap();
+    ledger.settle("alice", "bob", 1_000).unwrap();
+    assert_eq!(h.token_account(&vault).unwrap(), before);
+    check(&ledger, vault_fees_in, "settlement");
+
+    // Fee collection pays 15 out of the vault to the protocol account.
+    ledger.collect_fees(15).unwrap();
+    send(&vault, &fees, &vault_owner, 15);
+    check(&ledger, vault_fees_in, "fee collection");
+
+    // An unsolicited donation raises surplus by exactly what arrived.
+    let got = send(&bob, &vault, &bob_owner, 1_000);
+    vault_fees_in += token_fee(1_000);
+    ledger.donate(u128::from(got));
+    check(&ledger, vault_fees_in, "donation");
+    assert_eq!(ledger.reconcile().surplus, i128::from(got));
+
+    // Expected denial: an overdraw is refused by the model and nothing moves on chain.
+    let snapshot = h.token_account(&vault).unwrap();
+    assert!(ledger.withdraw("bob", 1_000_000).is_err());
+    assert_eq!(h.token_account(&vault).unwrap(), snapshot);
+
+    // Control: a ledger that credited the nominal amount instead of what arrived is short by
+    // exactly the withheld fee on its first deposit, and the comparison with the vault shows it.
+    let mut naive = ReserveLedger::new(30).unwrap();
+    naive.deposit("alice", 10_000).unwrap();
+    let observed = 9_750u128;
+    assert_eq!(naive.reconcile_against(observed).surplus, -250);
+
+    // Token conservation: supply equals every balance plus every fee withheld inside an account.
+    let held: u64 = [alice, bob, vault, fees]
+        .iter()
+        .map(|a| {
+            let v = h.token_account(a).unwrap();
+            v.amount + v.withheld.unwrap_or(0)
+        })
+        .sum();
+    assert_eq!(held, supply, "no token left the observed accounts");
+}
+
+// ---------------------------------------------------------------------------------------------
+// framework-24 S04: numerical consistency. Exact integer fee and display models against the
+// pinned Token-2022 runtime. Rounding direction, caps, precision and units are asserted at their
+// boundaries, and the one place the runtime's f64 display departs from exact arithmetic is
+// recorded with its raw integer.
+// ---------------------------------------------------------------------------------------------
+
+use tokenscope_executor::{MintExt, MintPlan};
+use tokenscope_model::accounting::{Rounding, convert_decimals, scaled_display};
+
+#[test]
+fn s04_transfer_fee_model_matches_the_runtime_fee_check_at_every_boundary() {
+    let amounts: [u64; 12] = [
+        0,
+        1,
+        99,
+        100,
+        101,
+        9_999,
+        10_000,
+        10_001,
+        777,
+        1_000_000,
+        u64::MAX / 4,
+        u64::MAX / 2,
+    ];
+    for (bps, cap) in [
+        (1u16, u64::MAX),
+        (100, 5_000),
+        (250, 10_000),
+        (10_000, u64::MAX),
+        (3, 1),
+    ] {
+        let h = Harness::new();
+        let mint = h.create_mint("s04-fee", &fee_mint(bps, cap)).unwrap();
+        let (a, b) = (derive_address("s04-a"), derive_address("s04-b"));
+        let src = h.create_token_account("s04-src", &mint, &a).unwrap();
+        let dst = h.create_token_account("s04-dst", &mint, &b).unwrap();
+        h.mint_to(&mint, &src, u64::MAX).unwrap();
+        let mut moved: u128 = 0;
+        let mut withheld: u128 = 0;
+        for amount in amounts {
+            let fee = transfer_fee(amount, bps, cap);
+            let ok = h
+                .transfer_checked_with_fee_ix(&src, &mint, &dst, &a, amount, 6, fee)
+                .unwrap();
+            let before = h.token_account(&src).unwrap().amount;
+            if amount > before {
+                continue;
+            }
+            // The runtime rejects a fee one unit off in either direction with FeeMismatch. These
+            // probes run first, while the balance still covers the amount.
+            for wrong in [fee.checked_add(1), fee.checked_sub(1)]
+                .into_iter()
+                .flatten()
+            {
+                let bad = h
+                    .transfer_checked_with_fee_ix(&src, &mint, &dst, &a, amount, 6, wrong)
+                    .unwrap();
+                let rep = h.execute_logged(&bad);
+                assert_eq!(
+                    rep.error.as_deref(),
+                    Some(format!("Failure(Custom({}))", TokenError::FeeMismatch as u32).as_str()),
+                    "bps {bps} cap {cap} amount {amount} wrong {wrong}: {rep:?}"
+                );
+            }
+            // And it accepts exactly the modeled fee.
+            assert_eq!(
+                h.execute_logged(&ok).error,
+                None,
+                "bps {bps} cap {cap} amount {amount}"
+            );
+            moved += u128::from(amount - fee);
+            withheld += u128::from(fee);
+        }
+        // Exact conservation of the delivered and withheld quantities.
+        let d = h.token_account(&dst).unwrap();
+        assert_eq!(u128::from(d.amount), moved, "bps {bps} cap {cap}");
+        assert_eq!(
+            u128::from(d.withheld.unwrap()),
+            withheld,
+            "bps {bps} cap {cap}"
+        );
+    }
+}
+
+#[test]
+fn s04_scaled_display_matches_the_runtime_where_f64_is_exact_and_records_where_it_is_not() {
+    for (num, den, milli) in [
+        (3u128, 2u128, 1_500u32),
+        (9, 4, 2_250),
+        (999, 1_000, 999),
+        (1, 1, 1_000),
+    ] {
+        let h = Harness::new();
+        let mint = h
+            .create_mint_ext(
+                "s04-scaled",
+                &MintPlan::new(
+                    6,
+                    vec![MintExt::ScaledUiAmount {
+                        multiplier_milli: milli,
+                    }],
+                ),
+            )
+            .unwrap();
+        for raw in [
+            0u64,
+            1,
+            2,
+            3,
+            5,
+            999,
+            1_000,
+            1_001,
+            333_333,
+            1_000_000,
+            4_294_967_295,
+            1 << 40,
+        ] {
+            let model = scaled_display(raw, num, den, 6).unwrap();
+            assert_eq!(
+                h.runtime_ui_amount(&mint, raw).unwrap(),
+                model,
+                "multiplier {milli}/1000, raw {raw}"
+            );
+        }
+    }
+    // Recorded precision limit: at u64::MAX the runtime's f64 display differs from the exact
+    // integer result, while the raw integer stays exact. The exact result is the model's.
+    let h = Harness::new();
+    let mint = h
+        .create_mint_ext(
+            "s04-scaled-max",
+            &MintPlan::new(
+                6,
+                vec![MintExt::ScaledUiAmount {
+                    multiplier_milli: 1_500,
+                }],
+            ),
+        )
+        .unwrap();
+    let exact = scaled_display(u64::MAX, 3, 2, 6).unwrap();
+    assert_eq!(exact, "27670116110564.327422");
+    let runtime = h.runtime_ui_amount(&mint, u64::MAX).unwrap();
+    assert_ne!(
+        runtime, exact,
+        "the f64 display is not exact at u64::MAX: {runtime}"
+    );
+}
+
+#[test]
+fn s04_unit_conversion_is_consistent_between_model_and_runtime_decimals() {
+    // The same economic amount at 6 and 9 decimals: 1.234567 units.
+    let (six, nine) = (1_234_567u128, 1_234_567_000u128);
+    assert_eq!(convert_decimals(six, 6, 9, Rounding::Down), Ok(nine));
+    assert_eq!(convert_decimals(nine, 9, 6, Rounding::Down), Ok(six));
+    // The runtime refuses a transfer stated in the wrong precision: decimals must match the mint.
+    let h = Harness::new();
+    let mint = h.create_mint("s04-units", &plain_mint()).unwrap();
+    let (a, b) = (derive_address("s04-ua"), derive_address("s04-ub"));
+    let src = h.create_token_account("s04-usrc", &mint, &a).unwrap();
+    let dst = h.create_token_account("s04-udst", &mint, &b).unwrap();
+    h.mint_to(&mint, &src, 5_000_000).unwrap();
+    let transfer = |decimals: u8| {
+        token_ix::transfer_checked(
+            &spl_token_2022_interface::id(),
+            &src,
+            &mint,
+            &dst,
+            &a,
+            &[],
+            1_000,
+            decimals,
+        )
+        .unwrap()
+    };
+    let rep = h.execute_logged(&transfer(9));
+    assert_eq!(
+        rep.error.as_deref(),
+        Some(
+            format!(
+                "Failure(Custom({}))",
+                TokenError::MintDecimalsMismatch as u32
+            )
+            .as_str()
+        ),
+        "{rep:?}"
+    );
+    assert_eq!(h.token_account(&src).unwrap().amount, 5_000_000);
+    assert_eq!(h.execute_logged(&transfer(6)).error, None);
+    assert_eq!(h.token_account(&dst).unwrap().amount, 1_000);
+}
+
+// ---------------------------------------------------------------------------------------------
+// framework-24 S05: multi-asset and collateral reconciliation. The independent `CollateralPool`
+// predicts the cash of each asset's vault after every operation. Two real mints back it: AAA with
+// a 100 bp transfer fee and BBB without one. Synthetic economic model: integer prices, no interest,
+// whole-position health, one-asset liquidation with no close factor. This is a synthetic
+// accounting check, not a certification of any production lending protocol.
+// ---------------------------------------------------------------------------------------------
+
+use tokenscope_model::accounting::{AssetParams, CollateralPool};
+
+#[test]
+fn s05_collateral_pool_reconciles_with_real_vaults_across_a_fee_bearing_and_a_plain_asset() {
+    let h = Harness::new();
+    let aaa = h.create_mint("s05-aaa", &fee_mint(100, u64::MAX)).unwrap();
+    let bbb = h.create_mint("s05-bbb", &plain_mint()).unwrap();
+    let pool_owner = derive_address("s05-pool");
+    let vault_a = h
+        .create_token_account("s05-vault-a", &aaa, &pool_owner)
+        .unwrap();
+    let vault_b = h
+        .create_token_account("s05-vault-b", &bbb, &pool_owner)
+        .unwrap();
+    let (lender, borrower, liquidator) = (
+        derive_address("s05-lender"),
+        derive_address("s05-borrower"),
+        derive_address("s05-liquidator"),
+    );
+    let lender_b = h
+        .create_token_account("s05-lender-b", &bbb, &lender)
+        .unwrap();
+    let borrower_a = h
+        .create_token_account("s05-borrower-a", &aaa, &borrower)
+        .unwrap();
+    let borrower_b = h
+        .create_token_account("s05-borrower-b", &bbb, &borrower)
+        .unwrap();
+    let liquidator_a = h
+        .create_token_account("s05-liquidator-a", &aaa, &liquidator)
+        .unwrap();
+    let liquidator_b = h
+        .create_token_account("s05-liquidator-b", &bbb, &liquidator)
+        .unwrap();
+    h.mint_to(&bbb, &lender_b, 1_000_000).unwrap();
+    h.mint_to(&aaa, &borrower_a, 10_000).unwrap();
+    h.mint_to(&bbb, &liquidator_b, 100_000).unwrap();
+
+    let params = |price, ltv, thr, bonus, fee| AssetParams {
+        price,
+        ltv_bps: ltv,
+        liquidation_threshold_bps: thr,
+        liquidation_bonus_bps: bonus,
+        transfer_fee_bps: fee,
+        transfer_fee_max: u64::MAX,
+    };
+    let mut pool = CollateralPool::new([
+        ("AAA".to_string(), params(2, 7_500, 8_000, 500, 100)),
+        ("BBB".to_string(), params(1, 5_000, 6_000, 800, 0)),
+    ]);
+
+    // Move `gross` on chain, paying the modeled fee for the asset.
+    let send = |mint: &Pubkey, from: &Pubkey, to: &Pubkey, auth: &Pubkey, gross: u64, bps: u16| {
+        let fee = transfer_fee(gross, bps, u64::MAX);
+        let ix = h
+            .transfer_checked_with_fee_ix(from, mint, to, auth, gross, 6, fee)
+            .unwrap();
+        assert_eq!(h.execute_logged(&ix).error, None, "send {gross}");
+    };
+    let mut aaa_fees_in = 0u64;
+    // After every operation each vault equals the model's cash, and the pool reconciles.
+    let check = |pool: &CollateralPool, aaa_fees_in: u64, label: &str| {
+        assert_eq!(
+            u128::from(h.token_account(&vault_a).unwrap().amount),
+            pool.cash("AAA"),
+            "{label}: AAA vault"
+        );
+        assert_eq!(
+            u128::from(h.token_account(&vault_b).unwrap().amount),
+            pool.cash("BBB"),
+            "{label}: BBB vault"
+        );
+        assert_eq!(
+            h.token_account(&vault_a).unwrap().withheld,
+            Some(aaa_fees_in),
+            "{label}"
+        );
+        for r in pool.reconcile() {
+            assert_eq!(r.difference, 0, "{label}: {r:?}");
+        }
+    };
+
+    // Lender supplies 1_000_000 BBB (no fee).
+    pool.supply_liquidity("BBB", 1_000_000).unwrap();
+    send(&bbb, &lender_b, &vault_b, &lender, 1_000_000, 0);
+    check(&pool, aaa_fees_in, "supply");
+
+    // Borrower posts 10_000 AAA. 100 is withheld and 9_900 is credited.
+    assert_eq!(pool.deposit_collateral("p1", "AAA", 10_000), Ok(9_900));
+    send(&aaa, &borrower_a, &vault_a, &borrower, 10_000, 100);
+    aaa_fees_in += transfer_fee(10_000, 100, u64::MAX);
+    assert_eq!(aaa_fees_in, 100);
+    check(&pool, aaa_fees_in, "collateral");
+
+    // Borrow at the exact limit. One unit more is refused by the model and never sent.
+    assert_eq!(
+        pool.borrow("p1", "BBB", 14_851),
+        Err(tokenscope_model::accounting::AccountingError::Unhealthy)
+    );
+    check(&pool, aaa_fees_in, "denied borrow");
+    pool.borrow("p1", "BBB", 14_850).unwrap();
+    send(&bbb, &vault_b, &borrower_b, &pool_owner, 14_850, 0);
+    check(&pool, aaa_fees_in, "borrow");
+
+    // The collateral price falls and the position becomes liquidatable.
+    pool.set_price("AAA", 1).unwrap();
+    assert_eq!(pool.is_liquidatable("p1"), Ok(true));
+    let (repaid, seized) = pool.liquidate("p1", "BBB", 5_000, "AAA").unwrap();
+    assert_eq!((repaid, seized), (5_000, 5_250));
+    send(&bbb, &liquidator_b, &vault_b, &liquidator, 5_000, 0);
+    send(&aaa, &vault_a, &liquidator_a, &pool_owner, 5_250, 100);
+    check(&pool, aaa_fees_in, "liquidation");
+    assert_eq!(pool.debt_of("p1", "BBB"), 9_850);
+    assert_eq!(pool.collateral_of("p1", "AAA"), 4_650);
+
+    // Repay the rest and withdraw the remaining collateral.
+    pool.repay("p1", "BBB", 9_850).unwrap();
+    send(&bbb, &borrower_b, &vault_b, &borrower, 9_850, 0);
+    check(&pool, aaa_fees_in, "repay");
+    pool.withdraw_collateral("p1", "AAA", 4_650).unwrap();
+    send(&aaa, &vault_a, &borrower_a, &pool_owner, 4_650, 100);
+    check(&pool, aaa_fees_in, "withdraw");
+    assert_eq!(h.token_account(&vault_a).unwrap().amount, 0);
+
+    // Conservation per asset: supply equals balances plus fees withheld inside accounts.
+    let total = |mint_accounts: &[Pubkey]| -> u64 {
+        mint_accounts
+            .iter()
+            .map(|a| {
+                let v = h.token_account(a).unwrap();
+                v.amount + v.withheld.unwrap_or(0)
+            })
+            .sum()
+    };
+    assert_eq!(
+        total(&[vault_a, borrower_a, liquidator_a]),
+        10_000,
+        "AAA supply"
+    );
+    assert_eq!(
+        total(&[vault_b, lender_b, borrower_b, liquidator_b]),
+        1_100_000,
+        "BBB supply"
+    );
+}

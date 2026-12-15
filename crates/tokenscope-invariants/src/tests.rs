@@ -2134,3 +2134,163 @@ fn issuer_policy_conformance_checks_required_prohibited_and_unlisted_stances() {
     assert!(found.iter().all(|c| !c.kind.is_violation()));
     assert!(ConformanceKind::RequiredMissing.is_violation());
 }
+
+// ---- S03 share and redemption accounting ---------------------------------------------------
+//
+// Traces below are generated from the synthetic `ShareVault` model with explicit assumptions
+// (floor-rounded mint and redeem, no fees, no interest). They check the existing dilution and
+// zero-flow invariants against that model. They are not a certification of any production
+// share or vault program.
+
+use tokenscope_model::accounting::ShareVault;
+
+fn share_step(
+    index: usize,
+    amount: u64,
+    ok: bool,
+    (assets_before, assets_after): (u128, u128),
+    (shares_before, shares_after): (u128, u128),
+) -> StepRecord {
+    let flows = vec![
+        flow(
+            "USD",
+            "vault",
+            "vault",
+            "balance",
+            assets_before as i128,
+            assets_after as i128,
+        ),
+        flow(
+            "USD",
+            "supply",
+            "shares",
+            "shares",
+            shares_before as i128,
+            shares_after as i128,
+        ),
+    ];
+    let raw = raw_snap("00", 100);
+    generic_step(
+        index,
+        Action::generic_with_amount(0, amount),
+        ok,
+        Some(raw.clone()),
+        Some(raw),
+        Some(StepObservation {
+            value_flows: flows,
+            ..StepObservation::default()
+        }),
+    )
+}
+
+fn share_verdicts(steps: Vec<StepRecord>) -> Vec<(&'static str, Verdict)> {
+    let reg = InvariantRegistry::with_extended_invariants();
+    reg.evaluate(&generic_trace(steps, vec![]))
+        .into_iter()
+        .filter(|e| matches!(e.invariant_id, "INV-DILUT-001" | "INV-ZERO-001"))
+        .map(|e| (e.invariant_id, e.verdict))
+        .collect()
+}
+
+fn verdict_of(all: &[(&'static str, Verdict)], id: &str, step: usize) -> Verdict {
+    // The registry reports one entry per invariant per step in registration order.
+    let per_step: Vec<&(&str, Verdict)> = all.iter().filter(|(i, _)| *i == id).collect();
+    per_step[step].1.clone()
+}
+
+#[test]
+fn s03_model_generated_deposit_donation_and_redeem_sequences_hold_dilution_and_zero_flow() {
+    let mut v = ShareVault::new(0, 0);
+    let mut steps = Vec::new();
+    // Each tuple is (assets before, assets after), (shares before, shares after).
+    let (a0, s0) = (v.assets(), v.shares());
+    v.deposit(1_000).unwrap();
+    steps.push(share_step(
+        0,
+        1_000,
+        true,
+        (a0, v.assets()),
+        (s0, v.shares()),
+    ));
+    let (a0, s0) = (v.assets(), v.shares());
+    v.donate(500);
+    // A donation changes only assets. It is not a user step, so it is recorded as a transfer.
+    steps.push(share_step(1, 500, true, (a0, v.assets()), (s0, v.shares())));
+    let (a0, s0) = (v.assets(), v.shares());
+    v.deposit(777).unwrap();
+    steps.push(share_step(2, 777, true, (a0, v.assets()), (s0, v.shares())));
+    let (a0, s0) = (v.assets(), v.shares());
+    v.redeem(300).unwrap();
+    steps.push(share_step(3, 300, true, (a0, v.assets()), (s0, v.shares())));
+    let all = share_verdicts(steps);
+    // The first deposit into an empty vault has no prior exchange rate to dilute.
+    assert_eq!(verdict_of(&all, "INV-DILUT-001", 0), Verdict::NotApplicable);
+    for step in 1..4 {
+        assert_eq!(
+            verdict_of(&all, "INV-DILUT-001", step),
+            Verdict::Held,
+            "dilution step {step}"
+        );
+    }
+    for step in 0..4 {
+        assert_eq!(
+            verdict_of(&all, "INV-ZERO-001", step),
+            Verdict::Held,
+            "zero-flow step {step}"
+        );
+    }
+}
+
+#[test]
+fn s03_over_minting_dilutes_existing_holders_and_a_zero_effect_deposit_is_flagged() {
+    // Vault state 15 assets for 10 shares. The model mints floor(7 * 10 / 15) = 4 shares.
+    let mut v = ShareVault::new(0, 0);
+    v.deposit(10).unwrap();
+    v.donate(5);
+    let honest = v.preview_deposit(7).unwrap();
+    assert_eq!(honest, 4);
+    // A program that mints the ceiling (5) lowers the price for everyone: 22 * 10 < 15 * 15.
+    let diluting = share_step(0, 7, true, (15, 22), (10, 10 + honest + 1));
+    let all = share_verdicts(vec![diluting]);
+    assert!(matches!(
+        verdict_of(&all, "INV-DILUT-001", 0),
+        Verdict::Violated { .. }
+    ));
+    // The honest mint at the same state holds.
+    let honest_step = share_step(0, 7, true, (15, 22), (10, 10 + honest));
+    assert_eq!(
+        verdict_of(&share_verdicts(vec![honest_step]), "INV-DILUT-001", 0),
+        Verdict::Held
+    );
+    // A deposit of 7 that moves nothing at all is flagged by the zero-flow check.
+    let nothing = share_step(0, 7, true, (15, 15), (10, 10));
+    assert!(matches!(
+        verdict_of(&share_verdicts(vec![nothing]), "INV-ZERO-001", 0),
+        Verdict::Violated { .. }
+    ));
+    // A rejected step is not judged.
+    let failed = share_step(0, 7, false, (15, 15), (10, 10));
+    let all = share_verdicts(vec![failed]);
+    assert_eq!(verdict_of(&all, "INV-DILUT-001", 0), Verdict::NotApplicable);
+}
+
+#[test]
+fn s03_donation_attack_victim_loss_is_a_model_finding_the_existing_invariants_do_not_see() {
+    // Attacker: 1 share for 1 asset, then a 9_999 donation. The model refuses the victim's
+    // 9_999 deposit because it would mint no shares.
+    let mut v = ShareVault::new(0, 0);
+    v.deposit(1).unwrap();
+    v.donate(9_999);
+    assert_eq!(
+        v.clone().deposit(9_999),
+        Err(tokenscope_model::accounting::AccountingError::ZeroShares)
+    );
+    // A program that accepts it anyway moves 9_999 into the vault and mints zero shares. The
+    // exchange rate only rises, so dilution holds, and a flow exists, so the zero-flow check holds.
+    let accepted = share_step(0, 9_999, true, (10_000, 19_999), (1, 1));
+    let all = share_verdicts(vec![accepted]);
+    assert_eq!(verdict_of(&all, "INV-DILUT-001", 0), Verdict::Held);
+    assert_eq!(verdict_of(&all, "INV-ZERO-001", 0), Verdict::Held);
+    // The victim's loss is exact in the model and is outside what these two invariants judge.
+    // Customer-defined economic controls would need to assert shares minted > 0 per deposit.
+}
