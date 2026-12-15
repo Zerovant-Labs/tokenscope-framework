@@ -8,9 +8,9 @@ use solana_instruction::Instruction;
 use solana_pubkey::Pubkey;
 use spl_token_2022_interface::{
     extension::{
-        ExtensionType, default_account_state, group_member_pointer, group_pointer,
-        interest_bearing_mint, metadata_pointer, pausable, scaled_ui_amount, transfer_fee,
-        transfer_hook,
+        BaseStateWithExtensions, ExtensionType, default_account_state, group_member_pointer,
+        group_pointer, interest_bearing_mint, metadata_pointer, pausable, scaled_ui_amount,
+        transfer_fee, transfer_hook,
     },
     instruction as token_ix,
     state::{AccountState, Mint},
@@ -259,5 +259,54 @@ impl Harness {
             }
         }
         Ok(mint)
+    }
+}
+
+/// Decoders for the freeze, default-state and pause configuration that X03 to X05 verify.
+impl Harness {
+    fn decode_mint<T>(
+        &self,
+        mint: &Pubkey,
+        read: impl FnOnce(&spl_token_2022_interface::extension::StateWithExtensions<Mint>) -> T,
+    ) -> Result<T, ExecError> {
+        let account = self.raw_account(mint)?;
+        let state =
+            spl_token_2022_interface::extension::StateWithExtensions::<Mint>::unpack(&account.data)
+                .map_err(|e| ExecError::Decode {
+                    account: mint.to_string(),
+                    detail: e.to_string(),
+                })?;
+        Ok(read(&state))
+    }
+
+    /// The mint's freeze authority, or `None` when the mint has none (or it was renounced).
+    pub fn mint_freeze_authority(&self, mint: &Pubkey) -> Result<Option<Pubkey>, ExecError> {
+        self.decode_mint(mint, |state| {
+            Option::<Pubkey>::from(state.base.freeze_authority)
+        })
+    }
+
+    /// The `DefaultAccountState` extension value, or `None` without the extension.
+    pub fn mint_default_account_state(
+        &self,
+        mint: &Pubkey,
+    ) -> Result<Option<AccountState>, ExecError> {
+        self.decode_mint(mint, |state| {
+            state
+                .get_extension::<default_account_state::DefaultAccountState>()
+                .ok()
+                .and_then(|extension| AccountState::try_from(extension.state).ok())
+        })
+    }
+
+    /// The `Pausable` extension's pause authority. The outer `None` means no extension. The inner
+    /// `None` means the authority was renounced.
+    pub fn mint_pause_authority(&self, mint: &Pubkey) -> Result<Option<Option<Pubkey>>, ExecError> {
+        self.decode_mint(mint, |state| {
+            state
+                .get_extension::<pausable::PausableConfig>()
+                .ok()
+                .map(|config| Option::<Pubkey>::from(config.authority))
+        })
     }
 }
