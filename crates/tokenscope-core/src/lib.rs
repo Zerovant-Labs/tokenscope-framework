@@ -23,7 +23,9 @@ pub use tokenscope_invariants::{
 };
 use tokenscope_model::compatibility_profile::VersionedId;
 use tokenscope_model::evidence_view::Evidence;
-use tokenscope_model::trace::IdentityMatch;
+use tokenscope_model::trace::{
+    IdentityMatch, RESOURCE_OBSERVATION_VERSION, ResourceCollectionPoint, ResourceObservation,
+};
 use tokenscope_model::{
     Campaign, Finding, ObservationModel, OutcomeClass, RequiredPropertyRecord, RunRecord, Scenario,
 };
@@ -236,6 +238,7 @@ pub struct Engine {
     program_dir: Option<PathBuf>,
     registry: Arc<InvariantRegistry>,
     property_requirements: Option<Arc<PropertyRequirements>>,
+    observe_resources: bool,
     adapters: BTreeMap<String, Arc<dyn TargetAdapter>>,
 }
 
@@ -245,6 +248,7 @@ impl Default for Engine {
             program_dir: None,
             registry: Arc::new(InvariantRegistry::default()),
             property_requirements: None,
+            observe_resources: false,
             adapters: BTreeMap::new(),
         }
     }
@@ -275,6 +279,7 @@ impl Engine {
             program_dir: None,
             registry: Arc::new(InvariantRegistry::with_extended_invariants()),
             property_requirements: None,
+            observe_resources: false,
             adapters: BTreeMap::new(),
         }
     }
@@ -285,6 +290,7 @@ impl Engine {
             program_dir: None,
             registry: Arc::new(registry),
             property_requirements: None,
+            observe_resources: false,
             adapters: BTreeMap::new(),
         }
     }
@@ -295,6 +301,7 @@ impl Engine {
             program_dir: Some(dir.into()),
             registry: Arc::new(InvariantRegistry::default()),
             property_requirements: None,
+            observe_resources: false,
             adapters: BTreeMap::new(),
         }
     }
@@ -308,8 +315,15 @@ impl Engine {
             program_dir: Some(dir.into()),
             registry: Arc::new(registry),
             property_requirements: None,
+            observe_resources: false,
             adapters: BTreeMap::new(),
         }
+    }
+
+    /// Include nondeterministic adapter timing and observed output size in traces.
+    pub fn with_resource_observations(mut self) -> Self {
+        self.observe_resources = true;
+        self
     }
 
     /// Record evidence for a versioned required-property declaration on matching runs.
@@ -401,9 +415,31 @@ impl Engine {
             trace: None,
             findings: vec![],
         };
-        match adapter.run_with_provenance(scenario) {
+        let started = self.observe_resources.then(std::time::Instant::now);
+        let executed = adapter.run_with_provenance(scenario);
+        let elapsed = started.map(|start| start.elapsed());
+        match executed {
             Err(e) => setup_error(e.to_string()),
             Ok(mut trace) => {
+                if let Some(elapsed) = elapsed {
+                    let bytes = trace
+                        .steps
+                        .iter()
+                        .flat_map(|step| &step.logs)
+                        .try_fold(0u64, |bytes, line| bytes.checked_add(line.len() as u64));
+                    trace.resources = Some(ResourceObservation {
+                        schema_version: RESOURCE_OBSERVATION_VERSION,
+                        collection_point: ResourceCollectionPoint::AdapterRun,
+                        wall_time_ns: Evidence::optional(
+                            elapsed.as_nanos().try_into().ok(),
+                            Evidence::Unavailable,
+                        ),
+                        user_cpu_time_ns: Evidence::Unavailable,
+                        system_cpu_time_ns: Evidence::Unavailable,
+                        peak_rss_bytes: Evidence::Unavailable,
+                        output_bytes: Evidence::optional(bytes, Evidence::Unavailable),
+                    });
+                }
                 let evaluations = self
                     .registry
                     .evaluate_with_requirements(&mut trace, self.property_requirements.as_deref());
@@ -565,5 +601,56 @@ impl Engine {
             return None;
         }
         Some(Campaign::new(target.to_string(), seed, runs))
+    }
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use super::*;
+
+    struct SavedAdapter(tokenscope_model::ExecutionTrace);
+
+    impl TargetAdapter for SavedAdapter {
+        fn target_id(&self) -> &str {
+            &self.0.target
+        }
+        fn run(
+            &self,
+            _: &Scenario,
+        ) -> Result<tokenscope_model::ExecutionTrace, tokenscope_executor::ExecError> {
+            Ok(self.0.clone())
+        }
+    }
+    #[test]
+    fn resource_capture_is_opt_in_with_explicit_unavailable_channels() {
+        let source = Campaign::from_json(include_str!(
+            "../../../fixtures/saved-evidence/campaign-v1.json"
+        ))
+        .unwrap();
+        let saved = &source.runs[0];
+        let mut trace = saved.trace.clone().unwrap();
+        trace.steps[0].logs = vec!["abc".into(), "é".into()];
+        let adapter = SavedAdapter(trace);
+        let ordinary = Engine::new().run_scenario_with_adapter(&saved.scenario, &adapter);
+        let observed = Engine::new()
+            .with_resource_observations()
+            .run_scenario_with_adapter(&saved.scenario, &adapter);
+        let a = ordinary.trace.unwrap();
+        let b = observed.trace.unwrap();
+        assert!(a.resources.is_none());
+        let resources = b.resources.as_ref().unwrap();
+        assert_eq!(
+            resources.collection_point,
+            ResourceCollectionPoint::AdapterRun
+        );
+        assert!(resources.wall_time_ns.value().is_some());
+        assert_eq!(resources.output_bytes, Evidence::observed(5));
+        assert_eq!(resources.user_cpu_time_ns, Evidence::Unavailable);
+        assert_eq!(resources.peak_rss_bytes, Evidence::Unavailable);
+        assert_eq!(a.observation_sha256(), b.observation_sha256());
+        assert_eq!(
+            tokenscope_model::ExecutionTrace::from_json(&b.to_json()).unwrap(),
+            b
+        );
     }
 }

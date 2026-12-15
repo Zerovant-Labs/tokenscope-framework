@@ -101,6 +101,19 @@ fn mutate(doc: &str, kind: u8, at: usize, byte: u8) -> String {
 }
 
 fn check_all(input: &str) {
+    if let Ok(profile) =
+        tokenscope_model::compatibility_profile::CompatibilityProfile::from_json(input)
+    {
+        assert!(profile.validate().is_ok());
+    }
+    if let Ok(view) = tokenscope_model::evidence_view::import_campaign(input) {
+        assert_eq!(view.source_json(), input);
+        assert_eq!(
+            view.view.schema_version,
+            tokenscope_model::evidence_view::VIEW_VERSION
+        );
+    }
+
     if let Ok(s) = Scenario::from_json(input) {
         assert!(s.validate().is_ok());
     }
@@ -174,4 +187,19 @@ fn too_many_extensions_are_rejected() {
     assert!(s.validate().is_ok());
     s.extensions.push(MintExtension::Pausable);
     assert!(s.validate().is_err());
+}
+
+#[test]
+fn saved_reader_enforces_size_kind_and_version() {
+    use tokenscope_model::evidence_view::{MAX_VIEW_SOURCE_BYTES, import_batch, import_campaign};
+
+    let artifact = include_str!("../../../fixtures/saved-evidence/campaign-v1.json");
+    assert_eq!(import_campaign(artifact).unwrap().source_json(), artifact);
+    assert!(import_batch(artifact).is_err());
+    let wrong_version = artifact.replacen("\"schema_version\": 1", "\"schema_version\": 99", 1);
+    assert!(matches!(
+        import_campaign(&wrong_version),
+        Err(tokenscope_model::ModelError::UnsupportedSchema { found: 99, .. })
+    ));
+    assert!(import_campaign(&" ".repeat(MAX_VIEW_SOURCE_BYTES + 1)).is_err());
 }

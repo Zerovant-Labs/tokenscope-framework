@@ -202,3 +202,22 @@ one host describe local throughput and peak memory for this workload.
 The [Framework CI workflow](../.github/workflows/ci.yml) records standalone tests.
 The [release handoff](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/release-candidate.md) records archive, dependency, and
 hosted candidate status.
+
+## OBSERVATION-1 v1 resource measurements
+
+The optional trace `resources` record carries one collection boundary and independently available values. Legacy traces without this record have unknown resource history. An explicit zero is an observed value.
+
+| Field | Unit | Collection |
+|---|---|---|
+| `wall_time_ns` | Nanoseconds | Monotonic elapsed time around one adapter invocation, including setup and trace capture. |
+| `user_cpu_time_ns`, `system_cpu_time_ns` | Nanoseconds | Child-process CPU accounting at exit when the host collector supplies it. |
+| `peak_rss_bytes` | Bytes | Child-process peak resident memory at exit, normalized to bytes by the collector. |
+| `output_bytes` | Bytes | At `adapter_run`, UTF-8 bytes of retained step log lines, excluding separators. At `child_process_exit`, the collector supplies the bytes it captured and documents the streams. |
+
+`Engine::with_resource_observations` implements the adapter-run boundary. It captures wall time and retained log bytes. CPU and peak RSS are unavailable at this boundary, including when campaigns use concurrent workers. An adapter setup failure can leave the trace absent. Resource timing is opt-in so default serialized evidence remains deterministic. These observations describe a measured workload. Master O11 owns external limits and enforcement.
+
+A single Darwin 27.3 arm64 process running the synthetic resource regression
+recorded 41,764,791 ns elapsed, 2,163,000 ns user CPU, 3,473,000 ns system
+CPU, 3,522,560 bytes peak RSS and 113 captured stdout bytes. The parent used
+a monotonic clock, per-child `wait4` usage and the stdout file length. This
+sample includes process startup and test output.
