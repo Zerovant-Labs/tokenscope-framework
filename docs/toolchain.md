@@ -74,3 +74,19 @@ tool versions. Their own installer diagnostics follow their separate lock
 graphs. Scope Framework host warnings to its checked-in `Cargo.lock`,
 detached fuzz and Anchor warnings to those locks, and composed product
 warnings to the Master lock. [Current host dispositions](dependency-review.md#r13--stable-host-warnings-and-tool-installation)
+
+## E11 deterministic evidence controls
+
+The two owned corpus controls have immutable input bytes and expected outcomes.
+`e11_controls_serialize_repeatably` runs each case twice and compares the
+complete serialized campaign bytes on one host. With
+`TOKENSCOPE_CONTROL_DIR` set it saves the raw and comparison JSON, exact
+compiler and host details, the Cargo lock digest, runtime package versions,
+scenario IDs, loaded ELF fingerprints and outcomes. The controls use the
+default local engine, with opt-in resource timing disabled.
+
+For comparison across hosts, the comparison JSON blanks only the recorded
+host OS and architecture inside the environment. The raw artifact retains
+these fields. A differing control, toolchain revision, lock, ELF digest or
+runtime version is a scope mismatch. Host identity explains an expected raw
+difference and remains available in the raw evidence and receipt.

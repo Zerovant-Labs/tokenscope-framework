@@ -1173,3 +1173,151 @@ fn campaign_cancellation_discards_partial_runs() {
     );
     assert_eq!(started.load(Ordering::Relaxed), 1);
 }
+
+mod deterministic_evidence {
+    use std::{collections::BTreeMap, fs, path::Path, process::Command};
+
+    use tokenscope_core::Engine;
+    use tokenscope_model::{Campaign, CorpusCase, Expectation, trace::evidence_sha256};
+
+    const LOCK: &str = include_str!("../../../Cargo.lock");
+    const CONTROLS: [(&str, &str); 2] = [
+        (
+            "corrected",
+            include_str!("../../../fixtures/corpus/rc_887f80cfe420065b.json"),
+        ),
+        (
+            "vulnerable",
+            include_str!("../../../fixtures/corpus/rc_57eb493188fffb5c.json"),
+        ),
+    ];
+
+    fn locked_version(crate_name: &str) -> &str {
+        let mut versions = LOCK.split("[[package]]").filter_map(|package| {
+            let mut lines = package.trim().lines();
+            if lines.next()? != format!("name = \"{crate_name}\"") {
+                return None;
+            }
+            lines
+                .next()?
+                .strip_prefix("version = \"")?
+                .strip_suffix('"')
+        });
+        let version = versions
+            .next()
+            .expect("runtime crate must occur in the lock");
+        assert!(
+            versions.next().is_none(),
+            "ambiguous runtime crate: {crate_name}"
+        );
+        version
+    }
+
+    fn compiler() -> String {
+        let rustc = Command::new("rustc").arg("-vV").output().unwrap();
+        assert!(rustc.status.success());
+        String::from_utf8(rustc.stdout).unwrap()
+    }
+
+    fn normalized(mut campaign: Campaign) -> String {
+        for run in &mut campaign.runs {
+            if let Some(environment) = run
+                .trace
+                .as_mut()
+                .and_then(|trace| trace.environment.as_mut())
+            {
+                environment.host_os.clear();
+                environment.host_arch.clear();
+            }
+        }
+        campaign.to_json()
+    }
+
+    #[test]
+    fn e11_controls_serialize_repeatably() {
+        let compiler = compiler();
+        let mut identity = format!(
+            "contract=1\nbuild_profile={}\nlock_sha256={}\n",
+            if cfg!(debug_assertions) {
+                "debug"
+            } else {
+                "release"
+            },
+            evidence_sha256(LOCK.as_bytes())
+        );
+        for line in compiler
+            .lines()
+            .filter(|line| line.starts_with("release: ") || line.starts_with("commit-hash: "))
+        {
+            identity.push_str(line);
+            identity.push('\n');
+        }
+        for name in [
+            "mollusk-svm",
+            "solana-program-runtime",
+            "solana-svm-feature-set",
+            "solana-sbpf",
+        ] {
+            identity.push_str(&format!("{name}={}\n", locked_version(name)));
+        }
+        let engine = Engine::new();
+        let mut artifacts = BTreeMap::new();
+        let mut results = String::new();
+        for (name, saved) in CONTROLS {
+            let control = CorpusCase::from_json(saved).unwrap();
+            let first = engine.run_campaign(
+                &control.scenario.target,
+                control.scenario.seed,
+                std::slice::from_ref(&control.scenario),
+            );
+            let second = engine.run_campaign(
+                &control.scenario.target,
+                control.scenario.seed,
+                std::slice::from_ref(&control.scenario),
+            );
+            let observed = Expectation::from_run(&first.runs[0]);
+            assert_eq!(observed, control.expect);
+            let raw = first.to_json();
+            assert!(
+                raw == second.to_json(),
+                "{name}: same-host campaign bytes changed"
+            );
+            let provenance = first.runs[0]
+                .trace
+                .as_ref()
+                .unwrap()
+                .provenance
+                .as_ref()
+                .unwrap();
+            assert!(!provenance.program_elf_sha256.is_empty());
+            identity.push_str(&format!(
+                "{name}.control={}\n{name}.scenario={}\n",
+                evidence_sha256(saved.as_bytes()),
+                first.runs[0].scenario_id
+            ));
+            for (program, digest) in &provenance.program_elf_sha256 {
+                identity.push_str(&format!("{name}.elf.{program}={digest}\n"));
+            }
+            let canonical = normalized(first);
+            results.push_str(&format!(
+                "{name}\texpected={:?}\tobserved={:?}\tcanonical_sha256={}\n",
+                control.expect.outcome,
+                observed.outcome,
+                evidence_sha256(canonical.as_bytes())
+            ));
+            artifacts.insert(format!("{name}.json"), raw);
+            artifacts.insert(format!("{name}.canonical.json"), canonical);
+        }
+
+        if let Some(output) = std::env::var_os("TOKENSCOPE_CONTROL_DIR") {
+            let output = Path::new(&output);
+            fs::create_dir_all(output).unwrap();
+            fs::write(output.join("identity.txt"), identity).unwrap();
+            fs::write(output.join("platform.txt"), compiler).unwrap();
+            fs::write(output.join("results.tsv"), results).unwrap();
+            for (name, json) in artifacts {
+                fs::write(output.join(name), json).unwrap();
+            }
+        }
+    }
+}
