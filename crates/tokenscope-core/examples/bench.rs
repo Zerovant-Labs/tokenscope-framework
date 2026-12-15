@@ -1,11 +1,17 @@
 //! Dependency-free benchmarks of the real pipeline.
 //!
-//! Run (needs `scripts/build-programs.sh` first):
+//! Run (the full benchmark needs `scripts/build-programs.sh` first):
 //!
 //! ```text
 //! cargo run --release -p tokenscope-core --example bench            # optimized
 //! cargo run           -p tokenscope-core --example bench            # unoptimized dev profile
+//! cargo run --release -p tokenscope-core --example bench -- --regression
 //! ```
+//!
+//! `--regression` runs only fixture-free workloads: deterministic Token-2022 compute units
+//! and repeated-round timings with a noise estimate. It prints baseline lines when asked and
+//! compares with a baseline when `TOKENSCOPE_BENCH_BASELINE` names one. See the E20 policy in
+//! `docs/benchmarks.md`.
 //!
 //! Every benchmark does one untimed warm-up call, then `n` timed iterations, and prints
 //! min / median / mean / p95 / max in milliseconds or microseconds. Compilation time is *not*
@@ -34,6 +40,14 @@ fn sh(cmd: &str, args: &[&str]) -> String {
 }
 
 fn cpuinfo(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        let sysctl_key = if key == "model name" {
+            "machdep.cpu.brand_string"
+        } else {
+            return "unknown".into();
+        };
+        return sh("sysctl", &["-n", sysctl_key]);
+    }
     std::fs::read_to_string("/proc/cpuinfo")
         .ok()
         .and_then(|t| {
@@ -44,7 +58,20 @@ fn cpuinfo(key: &str) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+fn logical_cpus() -> String {
+    if cfg!(target_os = "macos") {
+        sh("sysctl", &["-n", "hw.logicalcpu"])
+    } else {
+        sh("nproc", &[])
+    }
+}
+
 fn mem_total_mb() -> String {
+    if cfg!(target_os = "macos") {
+        return sh("sysctl", &["-n", "hw.memsize"])
+            .parse::<u64>()
+            .map_or("unknown".into(), |b| format!("{} MB", b / (1024 * 1024)));
+    }
     std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|t| {
@@ -155,22 +182,298 @@ fn section(title: &str, unit: &str) {
     );
 }
 
+// ---- E20 regression policy -------------------------------------------------------------
+//
+// Compute units are deterministic for a pinned runtime, so any change fails. Wall time varies,
+// so each workload runs several rounds. The central value is the median of the round medians
+// and the noise is the spread of those medians. A timing regression needs the central value to
+// exceed the baseline by more than the larger of `MIN_TIME_TOLERANCE` and three times the
+// larger recorded noise. A baseline from another runner is incomparable.
+
+const MIN_TIME_TOLERANCE: f64 = 0.25;
+const NOISE_MULTIPLE: f64 = 3.0;
+const MAX_ACCEPTED_NOISE: f64 = 0.50;
+
+struct Measured {
+    name: &'static str,
+    central_us: f64,
+    noise: f64,
+    rounds: usize,
+    per_round: usize,
+}
+
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_by(|a, b| a.partial_cmp(b).expect("no NaN"));
+    values[values.len() / 2]
+}
+
+fn rounds_from_env() -> usize {
+    std::env::var("TOKENSCOPE_BENCH_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n| (3..=50).contains(n))
+        .unwrap_or(5)
+}
+
+fn measure<T>(
+    name: &'static str,
+    rounds: usize,
+    per_round: usize,
+    mut f: impl FnMut() -> T,
+) -> Measured {
+    black_box(f());
+    let mut medians: Vec<f64> = (0..rounds)
+        .map(|_| {
+            let mut samples: Vec<f64> = (0..per_round)
+                .map(|_| {
+                    let t = Instant::now();
+                    black_box(f());
+                    t.elapsed().as_secs_f64() * 1e6
+                })
+                .collect();
+            median(&mut samples)
+        })
+        .collect();
+    medians.sort_by(|a, b| a.partial_cmp(b).expect("no NaN"));
+    let central = medians[medians.len() / 2];
+    let noise = (medians[medians.len() - 1] - medians[0]) / central;
+    Measured {
+        name,
+        central_us: central,
+        noise,
+        rounds,
+        per_round,
+    }
+}
+
+struct Baseline {
+    runner: String,
+    cu: Vec<(String, u64)>,
+    time: Vec<(String, f64, f64)>,
+}
+
+fn runner_identity() -> String {
+    format!(
+        "os={};arch={};cpu={};cpus={};rustc={};profile={}",
+        sh("uname", &["-s"]),
+        sh("uname", &["-m"]),
+        cpuinfo("model name"),
+        logical_cpus(),
+        sh("rustc", &["--version"]),
+        if cfg!(debug_assertions) {
+            "dev"
+        } else {
+            "release"
+        }
+    )
+}
+
+fn read_baseline(path: &str) -> Baseline {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let mut b = Baseline {
+        runner: String::new(),
+        cu: vec![],
+        time: vec![],
+    };
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        match f.as_slice() {
+            ["runner", r] => b.runner = (*r).into(),
+            ["cu", n, v] => b.cu.push(((*n).into(), v.parse().expect("cu"))),
+            ["time_us", n, c, z] => b.time.push((
+                (*n).into(),
+                c.parse().expect("time"),
+                z.parse().expect("noise"),
+            )),
+            _ => {}
+        }
+    }
+    b
+}
+
+fn regression() -> i32 {
+    println!("## E20 regression workloads (fixture-free)\n");
+    println!("- runner: {}", runner_identity());
+    let rounds = rounds_from_env();
+    println!(
+        "- method: {rounds} rounds per timing workload, median of round medians, noise = spread of round medians / central"
+    );
+    println!(
+        "- policy: CU must equal baseline; time regresses only above max({:.0}%, {NOISE_MULTIPLE}x recorded noise); noise above {:.0}% is inconclusive\n",
+        MIN_TIME_TOLERANCE * 100.0,
+        MAX_ACCEPTED_NOISE * 100.0
+    );
+
+    // Deterministic compute units with correctness checks.
+    let fee = MintSpec {
+        decimals: 6,
+        transfer_fee: Some(TransferFeeParams {
+            basis_points: 200,
+            maximum_fee: u64::MAX,
+        }),
+    };
+    let plain = MintSpec {
+        decimals: 6,
+        transfer_fee: None,
+    };
+    let (alice, bob) = (derive_address("alice"), derive_address("bob"));
+    let mut cus: Vec<(&'static str, u64)> = vec![];
+    let mut timed_fee = None;
+    for (name, spec, expect_dest) in [
+        ("transfer_checked_with_fee_1000", &fee, 980u64),
+        ("transfer_checked_no_fee_1000", &plain, 1_000),
+    ] {
+        let h = Harness::new();
+        let m = h.create_mint("m", spec).unwrap();
+        let a = h.create_token_account("a", &m, &alice).unwrap();
+        let b = h.create_token_account("b", &m, &bob).unwrap();
+        h.mint_to(&m, &a, u64::MAX / 2).unwrap();
+        let ix = h.transfer_checked_ix(&a, &m, &b, &alice, 1_000, 6).unwrap();
+        let rep = h.execute_logged(&ix);
+        assert!(rep.error.is_none(), "{name}: {:?}", rep.error);
+        assert_eq!(h.token_account(&b).unwrap().amount, expect_dest, "{name}");
+        assert!(rep.compute_units > 0, "{name}");
+        cus.push((name, rep.compute_units));
+        if name.contains("with_fee") {
+            timed_fee = Some((h, ix));
+        }
+    }
+    println!("### Compute units (exact)\n\n| workload | compute units |\n|---|---:|");
+    for (name, cu) in &cus {
+        println!("| {name} | {cu} |");
+    }
+
+    // Timings, each guarded by a correctness check performed before the first round.
+    let mut times = vec![];
+    let first = generate(1, 1000, VULN);
+    assert_eq!(first.len(), 1000);
+    assert_eq!(
+        format!("{first:?}"),
+        format!("{:?}", generate(1, 1000, VULN)),
+        "generation must be deterministic"
+    );
+    times.push(measure("harness_new", rounds, 30, Harness::new));
+    let (h, ix) = timed_fee.expect("fee workload");
+    times.push(measure(
+        "transfer_checked_with_fee_steady_state",
+        rounds,
+        2_000,
+        || {
+            let rep = h.execute_logged(&ix);
+            debug_assert!(rep.error.is_none());
+            rep
+        },
+    ));
+    times.push(measure("generate_1000_fee_scenarios", rounds, 50, || {
+        generate(1, 1000, VULN)
+    }));
+    times.push(measure(
+        "generate_extended_1000_scenarios",
+        rounds,
+        50,
+        || generate_extended(1, 1000, VULN),
+    ));
+    println!("\n### Timing (median of round medians)\n");
+    println!(
+        "| workload | rounds x samples | central us | noise | noise state |\n|---|---|---:|---:|---|"
+    );
+    for m in &times {
+        println!(
+            "| {} | {} x {} | {:.3} | {:.1}% | {} |",
+            m.name,
+            m.rounds,
+            m.per_round,
+            m.central_us,
+            m.noise * 100.0,
+            if m.noise > MAX_ACCEPTED_NOISE {
+                "too noisy"
+            } else {
+                "accepted"
+            }
+        );
+    }
+
+    println!("\n### Baseline lines\n\n```text");
+    println!("runner\t{}", runner_identity());
+    for (n, cu) in &cus {
+        println!("cu\t{n}\t{cu}");
+    }
+    for m in &times {
+        println!("time_us\t{}\t{:.3}\t{:.4}", m.name, m.central_us, m.noise);
+    }
+    println!("```");
+
+    let Ok(path) = std::env::var("TOKENSCOPE_BENCH_BASELINE") else {
+        println!("\nNo baseline supplied: no regression verdict.");
+        return 0;
+    };
+    let base = read_baseline(&path);
+    println!("\n### Verdict against {path}\n");
+    if base.runner != runner_identity() {
+        println!(
+            "incomparable: baseline runner differs\n  baseline: {}\n  current:  {}",
+            base.runner,
+            runner_identity()
+        );
+        return 2;
+    }
+    let mut status = 0;
+    for (n, cu) in &cus {
+        match base.cu.iter().find(|(bn, _)| bn == n) {
+            Some((_, b)) if b == cu => println!("cu {n}: unchanged ({cu})"),
+            Some((_, b)) => {
+                println!("cu {n}: CHANGED {b} -> {cu}");
+                status = 1;
+            }
+            None => println!("cu {n}: no baseline"),
+        }
+    }
+    for m in &times {
+        match base.time.iter().find(|(bn, ..)| bn == m.name) {
+            Some((_, bc, bz)) => {
+                let tolerance = MIN_TIME_TOLERANCE.max(NOISE_MULTIPLE * m.noise.max(*bz));
+                let change = m.central_us / bc - 1.0;
+                let word = if m.noise > MAX_ACCEPTED_NOISE || *bz > MAX_ACCEPTED_NOISE {
+                    "inconclusive (noise)"
+                } else if change > tolerance {
+                    status = status.max(1);
+                    "REGRESSED"
+                } else {
+                    "within tolerance"
+                };
+                println!(
+                    "time {}: {:+.1}% vs tolerance {:.0}%: {word}",
+                    m.name,
+                    change * 100.0,
+                    tolerance * 100.0
+                );
+            }
+            None => println!("time {}: no baseline", m.name),
+        }
+    }
+    status
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "--regression") {
+        std::process::exit(regression());
+    }
     println!("## Environment\n");
     println!(
         "- date (UTC): {}",
         sh("date", &["-u", "+%Y-%m-%dT%H:%M:%SZ"])
     );
     println!(
-        "- cpu: {} x {} logical cpu(s), {} (as reported by /proc/cpuinfo)",
+        "- cpu: {} x {} logical cpu(s), {} (as reported by the host)",
         cpuinfo("model name"),
-        sh("nproc", &[]),
+        logical_cpus(),
         if cpuinfo("flags").contains("avx2") {
             "avx2"
         } else {
-            "no avx2"
+            "no avx2 flag reported"
         }
     );
+    println!("- arch: {}", sh("uname", &["-m"]));
     println!("- memory: {}", mem_total_mb());
     println!("- os: {}", sh("uname", &["-sr"]));
     println!("- rustc: {}", sh("rustc", &["--version"]));
@@ -189,7 +492,12 @@ fn main() {
     let engine = Engine::new();
     let elf =
         std::fs::read(tokenscope_adapter::default_program_dir().join("demo_escrow_vulnerable.so"))
-            .expect("run scripts/build-programs.sh first");
+            .ok();
+    if elf.is_none() {
+        println!(
+            "\nFixtures unavailable (run scripts/build-programs.sh): load_program and every real-SVM escrow section are omitted."
+        );
+    }
 
     // --- startup vs steady state, SVM level -------------------------------------------------
     section(
@@ -204,11 +512,13 @@ fn main() {
         Harness::new,
     )
     .print();
-    let mut h = Harness::new();
-    bench("load_program (escrow ELF, ~14 KB)", "us", 1, 30, || {
-        h.load_program(&derive_address("p"), &elf)
-    })
-    .print();
+    if let Some(elf) = &elf {
+        let mut h = Harness::new();
+        bench("load_program (escrow ELF, ~14 KB)", "us", 1, 30, || {
+            h.load_program(&derive_address("p"), elf)
+        })
+        .print();
+    }
     let spec = MintSpec {
         decimals: 6,
         transfer_fee: Some(TransferFeeParams {
@@ -281,6 +591,9 @@ fn main() {
     )
     .print();
 
+    if elf.is_none() {
+        return;
+    }
     // --- invariants --------------------------------------------------------------------------
     let run = engine.run_scenario(&noisy());
     let trace = run.trace.clone().unwrap();
