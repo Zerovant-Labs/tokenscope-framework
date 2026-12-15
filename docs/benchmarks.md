@@ -261,6 +261,39 @@ Not covered: the escrow and campaign paths, extension transfers (hook, fee harve
 and CPU time (see [OBSERVATION-1](#observation-1-v1-resource-measurements)), and any hosted runner. A hosted CI runner
 needs its own baseline from repeated runs before it can gate a change. Master owns external limits and enforcement.
 
+## V22 comparability of benchmark receipts
+
+Accept an E20 receipt for comparison only when every row below matches. A mismatch makes the comparison
+incomparable, not a pass or a failure. The harness enforces runner identity and exact compute units. A reviewer checks the
+remaining rows from the receipt.
+
+| Dimension | Comparable when | Enforced by |
+|---|---|---|
+| Workload | Same workload names, the same sample counts and the same correctness checks passed before timing | Fixed in the harness. A reviewer compares the names in the receipt |
+| Hardware | Same OS, architecture, CPU model and logical CPU count | Runner identity in the baseline file |
+| Runtime | Same rustc, build profile and Token-2022 ELF hash | Runner identity for rustc and profile. A reviewer compares the ELF hash and `Cargo.lock` |
+| Repeated samples | At least 3 rounds, and noise at or below 50% in both receipts | The harness limits rounds to 3 or more and reports noise as inconclusive above 50% |
+| Correctness | The destination balances (980 with fee, 1,000 without), deterministic generation and the expected compute units | Assertions before the first timed round |
+
+Verification on 2026-12-15 used the E20 baseline from one run on the Darwin arm64 runner and the release build above.
+Each control changes one baseline field and checks the verdict.
+
+| Control | Expected | Observed |
+|---|---|---|
+| Unchanged baseline, new process | Exit 0. Compute units unchanged, timing within tolerance | Exit 0. Timing changes between -0.7% and +1.0% |
+| Baseline with 2,800 instead of 2,816 compute units for the fee transfer | Exit 1. Compute unit change | Exit 1 |
+| Baseline with another CPU model | Exit 2. Incomparable | Exit 2, with no verdict |
+| Baseline with 20 us instead of 38.8 us for the steady-state transfer | Exit 1. Timing regression | Exit 1, +107.1% against a 25% tolerance |
+| Baseline noise of 60% for one generation workload | Inconclusive for that workload only | Inconclusive (noise) for that workload, the others still judged |
+
+In the fourth control the harness also reported `generate_1000_fee_scenarios` as inconclusive, because a single round
+on this workstation spiked above 50% noise. The spike is real noise on a shared machine and is the reason for the
+rule. It does not reflect a code change.
+
+The E20 receipts are accepted for same-runner comparison only. They establish no performance claim for
+another host, extension, program or build profile. Hosted CI runners need their own repeated-run baseline. A
+composed input has not changed, so M04 is not required for this task.
+
 ## Verification records
 
 The [Framework CI workflow](../.github/workflows/ci.yml) records standalone tests.
