@@ -1157,3 +1157,320 @@ fn x18_reallocation_denials_and_a_rolled_back_transaction_leave_state_unchanged(
     assert_eq!(lamport_view(&e.h, &tracked), before);
     assert_eq!((e.amount(&e.a), e.amount(&e.b)), (12, 0));
 }
+
+// ---------------------------------------------------------------------------------------------
+// framework-21: display amounts (X19 and X20). Raw integer quantities are the evidence. The
+// display strings are what the pinned runtime returns from AmountToUiAmount at a stated clock.
+// ---------------------------------------------------------------------------------------------
+
+/// `SECONDS_PER_YEAR` in the interface crate: 365.24 days of 86 400 seconds.
+const SECONDS_PER_YEAR: i64 = 31_556_736;
+
+/// Put the SVM clock at exactly `unix_timestamp`. `Harness::advance_clock` warps the slot, and the
+/// Mollusk warp resets the clock to its default before the seconds are added, so the seconds it is
+/// given are an absolute timestamp and not a delta. The helper checks the result.
+fn set_clock(h: &mut Harness, unix_timestamp: i64) {
+    let slot = h.context().mollusk.sysvars.clock.slot;
+    h.advance_clock(slot + 1, unix_timestamp);
+    assert_eq!(
+        h.context().mollusk.sysvars.clock.unix_timestamp,
+        unix_timestamp
+    );
+}
+
+// ---- X19 InterestBearingConfig -----------------------------------------------------------------
+
+fn interest_env(rate: i16) -> Env {
+    env(&MintPlan::new(6, vec![MintExt::InterestBearing { rate }]))
+}
+
+#[test]
+fn x19_interest_display_amounts_follow_the_clock_while_raw_quantities_stay_exact() {
+    let mut e = interest_env(500);
+    e.h.mint_to(&e.mint, &e.a, 1_000_000).unwrap();
+    let start = e.h.mint_interest_config(&e.mint).unwrap().unwrap();
+    assert_eq!(start.current_rate, 500);
+    // Observed: initialization stores the initial rate as the pre-update average.
+    assert_eq!(start.pre_update_average_rate, 500);
+    assert_eq!(start.rate_authority, Some(e.h.payer()));
+    let t0 = start.initialization_timestamp;
+    assert_eq!(start.last_update_timestamp, t0);
+
+    // (seconds after initialization, expected display of raw 1_000_000 at 6 decimals).
+    // exp(0.05 * years): 1, e^0.05, e^0.10 and half a year e^0.025.
+    let cases: [(i64, &str); 4] = [
+        (0, "1"),
+        (SECONDS_PER_YEAR / 2, "1.025315"),
+        (SECONDS_PER_YEAR, "1.051271"),
+        (2 * SECONDS_PER_YEAR, "1.105171"),
+    ];
+    for (at, want) in cases {
+        set_clock(&mut e.h, t0 + at);
+        let got = e.h.runtime_ui_amount(&e.mint, 1_000_000).unwrap();
+        assert_eq!(got, want, "runtime display at +{at}s");
+        // The interface crate agrees with the runtime at the same timestamp.
+        assert_eq!(
+            e.h.interface_ui_amount(&e.mint, 1_000_000, 6, t0 + at)
+                .unwrap()
+                .as_deref(),
+            Some(want),
+            "interface display at +{at}s"
+        );
+        // Raw balance and supply never move with time.
+        assert_eq!(
+            (e.amount(&e.a), e.h.mint_supply(&e.mint).unwrap()),
+            (1_000_000, 1_000_000)
+        );
+    }
+}
+
+#[test]
+fn x19_rate_update_blends_the_previous_average_and_only_the_rate_authority_may_update() {
+    let mut e = interest_env(500);
+    let t0 =
+        e.h.mint_interest_config(&e.mint)
+            .unwrap()
+            .unwrap()
+            .initialization_timestamp;
+    set_clock(&mut e.h, t0 + SECONDS_PER_YEAR);
+
+    // Expected denial: a key that is not the rate authority.
+    let bad = spl_token_2022_interface::extension::interest_bearing_mint::instruction::update_rate(
+        &tok(),
+        &e.mint,
+        &e.bob,
+        &[],
+        1000,
+    )
+    .unwrap();
+    let rep = e.h.execute_logged(&bad);
+    assert_eq!(code(&rep), Some(OWNER_MISMATCH), "{rep:?}");
+    assert_eq!(
+        e.h.mint_interest_config(&e.mint)
+            .unwrap()
+            .unwrap()
+            .current_rate,
+        500
+    );
+
+    // Authorized update at +1 year: the average of the first year is stored as 500 bps.
+    let good =
+        spl_token_2022_interface::extension::interest_bearing_mint::instruction::update_rate(
+            &tok(),
+            &e.mint,
+            &e.h.payer(),
+            &[],
+            1000,
+        )
+        .unwrap();
+    assert_eq!(e.h.execute_logged(&good).error, None);
+    let cfg = e.h.mint_interest_config(&e.mint).unwrap().unwrap();
+    assert_eq!(
+        (
+            cfg.pre_update_average_rate,
+            cfg.current_rate,
+            cfg.last_update_timestamp
+        ),
+        (500, 1000, t0 + SECONDS_PER_YEAR)
+    );
+    // One more year at 1000 bps: exp(0.05) * exp(0.10) = exp(0.15).
+    set_clock(&mut e.h, t0 + 2 * SECONDS_PER_YEAR);
+    assert_eq!(
+        e.h.runtime_ui_amount(&e.mint, 1_000_000).unwrap(),
+        "1.161834"
+    );
+}
+
+#[test]
+fn x19_negative_rate_and_the_precision_limit_of_large_raw_amounts() {
+    let mut e = interest_env(-500);
+    let t0 =
+        e.h.mint_interest_config(&e.mint)
+            .unwrap()
+            .unwrap()
+            .initialization_timestamp;
+    set_clock(&mut e.h, t0 + SECONDS_PER_YEAR);
+    // exp(-0.05) = 0.951229...
+    assert_eq!(
+        e.h.runtime_ui_amount(&e.mint, 1_000_000).unwrap(),
+        "0.951229"
+    );
+
+    // Exclusion: the display is computed in f64. A raw amount above 2^53 cannot be shown exactly,
+    // while the raw integer stays exact in the account. 2^53 + 1 is the first such value.
+    let big: u64 = (1u64 << 53) + 1;
+    e.h.mint_to(&e.mint, &e.a, big).unwrap();
+    assert_eq!(e.amount(&e.a), big);
+    let ui = e.h.runtime_ui_amount(&e.mint, big).unwrap();
+    let exact_without_interest = "9007199254.740993";
+    assert_ne!(ui, exact_without_interest);
+    assert_eq!(
+        e.h.interface_ui_amount(&e.mint, big, 6, t0 + SECONDS_PER_YEAR)
+            .unwrap()
+            .as_deref(),
+        Some(ui.as_str())
+    );
+}
+
+// ---- X20 ScaledUiAmount ------------------------------------------------------------------------
+
+use spl_token_2022_interface::extension::scaled_ui_amount::instruction as scaled_ix;
+
+fn scaled_env(multiplier_milli: u32) -> Env {
+    env(&MintPlan::new(
+        6,
+        vec![MintExt::ScaledUiAmount { multiplier_milli }],
+    ))
+}
+
+#[test]
+fn x20_raw_to_display_conversion_truncates_toward_zero_at_each_rounding_boundary() {
+    // Multiplier 1.5 at 6 decimals: display = trunc(raw * 1.5) / 10^6.
+    let e = scaled_env(1500);
+    let cfg = e.h.mint_scaled_ui_config(&e.mint).unwrap().unwrap();
+    assert_eq!((cfg.multiplier, cfg.new_multiplier), (1.5, 1.5));
+    assert_eq!(cfg.authority, Some(e.h.payer()));
+    let cases: [(u64, &str); 8] = [
+        (0, "0"),
+        (1, "0.000001"),       // 1.5 truncates to 1
+        (2, "0.000003"),       // exactly 3
+        (3, "0.000004"),       // 4.5 truncates to 4, not 5
+        (5, "0.000007"),       // 7.5 truncates to 7
+        (333_333, "0.499999"), // 499_999.5 truncates to 499_999
+        (1_000_000, "1.5"),
+        (u64::from(u32::MAX), "6442.450942"), // 4_294_967_295 * 1.5 = 6_442_450_942.5
+    ];
+    for (raw, want) in cases {
+        assert_eq!(
+            e.h.runtime_ui_amount(&e.mint, raw).unwrap(),
+            want,
+            "raw {raw}"
+        );
+        assert_eq!(
+            e.h.interface_ui_amount(&e.mint, raw, 6, 0)
+                .unwrap()
+                .as_deref(),
+            Some(want),
+            "interface, raw {raw}"
+        );
+    }
+    // Below one raw unit the display is zero: multiplier 0.999 turns raw 1 into 0.
+    let low = scaled_env(999);
+    assert_eq!(low.h.runtime_ui_amount(&low.mint, 1).unwrap(), "0");
+    assert_eq!(
+        low.h.runtime_ui_amount(&low.mint, 1000).unwrap(),
+        "0.000999"
+    );
+}
+
+#[test]
+fn x20_reverse_conversion_is_not_an_inverse_and_raw_transfers_ignore_the_multiplier() {
+    let e = scaled_env(1500);
+    // raw 3 displays as 0.000004; converting that display back yields trunc(4 / 1.5) = 2.
+    assert_eq!(e.h.runtime_ui_amount(&e.mint, 3).unwrap(), "0.000004");
+    assert_eq!(e.h.runtime_raw_amount(&e.mint, "0.000004").unwrap(), 2);
+    assert_eq!(e.h.runtime_raw_amount(&e.mint, "1.5").unwrap(), 1_000_000);
+
+    // Instructions take raw amounts: transferring raw 1_000_000 moves exactly 1_000_000.
+    e.h.mint_to(&e.mint, &e.a, 2_000_000).unwrap();
+    assert_eq!(e.transfer(&e.a, &e.b, &e.alice, 1_000_000).error, None);
+    assert_eq!((e.amount(&e.a), e.amount(&e.b)), (1_000_000, 1_000_000));
+    assert_eq!(e.h.mint_supply(&e.mint).unwrap(), 2_000_000);
+}
+
+#[test]
+fn x20_scale_change_applies_at_its_effective_timestamp_and_raw_values_stay_unchanged() {
+    let mut e = scaled_env(1500);
+    e.h.mint_to(&e.mint, &e.a, 1_000_001).unwrap();
+    let effective = 1_000;
+    let update =
+        scaled_ix::update_multiplier(&tok(), &e.mint, &e.h.payer(), &[], 2.25, effective).unwrap();
+    assert_eq!(e.h.execute_logged(&update).error, None);
+    let cfg = e.h.mint_scaled_ui_config(&e.mint).unwrap().unwrap();
+    assert_eq!(
+        (
+            cfg.multiplier,
+            cfg.new_multiplier,
+            cfg.new_multiplier_effective_timestamp
+        ),
+        (1.5, 2.25, effective)
+    );
+    // (clock, expected display of raw 1_000_001): 1_000_001 * 1.5 = 1_500_001.5 -> 1.500001,
+    // 1_000_001 * 2.25 = 2_250_002.25 -> 2.250002. The new value is inclusive at the boundary.
+    for (clock, want) in [
+        (0, "1.500001"),
+        (effective - 1, "1.500001"),
+        (effective, "2.250002"),
+        (effective + 1, "2.250002"),
+    ] {
+        set_clock(&mut e.h, clock);
+        assert_eq!(
+            e.h.runtime_ui_amount(&e.mint, 1_000_001).unwrap(),
+            want,
+            "clock {clock}"
+        );
+        assert_eq!(
+            e.h.interface_ui_amount(&e.mint, 1_000_001, 6, clock)
+                .unwrap()
+                .as_deref(),
+            Some(want)
+        );
+        assert_eq!(
+            (e.amount(&e.a), e.h.mint_supply(&e.mint).unwrap()),
+            (1_000_001, 1_000_001)
+        );
+    }
+}
+
+#[test]
+fn x20_multiplier_update_denials_and_invalid_initial_multipliers() {
+    let e = scaled_env(1500);
+    // Expected denial: a key that is not the multiplier authority.
+    let bad = scaled_ix::update_multiplier(&tok(), &e.mint, &e.bob, &[], 3.0, 10).unwrap();
+    let rep = e.h.execute_logged(&bad);
+    assert_eq!(code(&rep), Some(OWNER_MISMATCH), "{rep:?}");
+    assert_eq!(
+        e.h.mint_scaled_ui_config(&e.mint)
+            .unwrap()
+            .unwrap()
+            .new_multiplier,
+        1.5
+    );
+    // An unsigned correct authority is denied.
+    let mut unsigned =
+        scaled_ix::update_multiplier(&tok(), &e.mint, &e.h.payer(), &[], 3.0, 10).unwrap();
+    unsigned.accounts[1].is_signer = false;
+    let rep = e.h.execute_logged(&unsigned);
+    assert_eq!(
+        rep.error.as_deref(),
+        Some("Failure(MissingRequiredSignature)"),
+        "{rep:?}"
+    );
+
+    // A zero multiplier is not accepted at initialization or at update.
+    let h = Harness::new();
+    let zero = h.create_mint_ext(
+        "zero",
+        &MintPlan::new(
+            6,
+            vec![MintExt::ScaledUiAmount {
+                multiplier_milli: 0,
+            }],
+        ),
+    );
+    assert!(
+        zero.is_err(),
+        "zero multiplier must be rejected at initialization"
+    );
+    let zero_update =
+        scaled_ix::update_multiplier(&tok(), &e.mint, &e.h.payer(), &[], 0.0, 10).unwrap();
+    let rep = e.h.execute_logged(&zero_update);
+    assert!(rep.error.is_some(), "zero multiplier update: {rep:?}");
+    assert_eq!(
+        e.h.mint_scaled_ui_config(&e.mint)
+            .unwrap()
+            .unwrap()
+            .new_multiplier,
+        1.5
+    );
+}

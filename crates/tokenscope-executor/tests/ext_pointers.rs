@@ -3,8 +3,9 @@
 //! * `GroupPointer`
 //! * `GroupMemberPointer`
 //!
-//! Scope boundary: pointer extensions store an address pointer and update authority;
-//! they do not require or manipulate TokenMetadata or TokenGroup account data.
+//! Scope boundary: the pointer tests store an address pointer and update authority and do not
+//! manipulate TokenMetadata or TokenGroup account data. The X21 and X22 sections at the end of
+//! the file cover the metadata and group records themselves, separately from pointer resolution.
 //!
 //! Verified semantics:
 //! * Pointer initialization with authority and target address (or None).
@@ -815,4 +816,572 @@ fn pointer_authorities_rotate_renounce_and_support_multisig() {
             "post-renounce pointer update must fail with NoAuthorityExists: {rep:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// X21 TokenMetadata. The pinned Token-2022 program stores the record in the mint's TLV data and
+// reallocates the mint. The mint must already hold the lamports for its new size: the harness
+// treats an under-funded realloc as a rent-state panic, so these tests fund growth first and the
+// unfunded case is not exercised as a denial.
+// ---------------------------------------------------------------------------------------------
+
+use tokenscope_executor::Harness;
+
+const META_INCORRECT_MINT_AUTHORITY: u32 = 901_952_959;
+const META_INCORRECT_UPDATE_AUTHORITY: u32 = 901_952_960;
+const META_IMMUTABLE: u32 = 901_952_961;
+const META_KEY_NOT_FOUND: u32 = 901_952_962;
+const ALREADY_INITIALIZED: u32 = TokenError::ExtensionAlreadyInitialized as u32;
+const NAME: u8 = 0;
+const SYMBOL: u8 = 1;
+const URI: u8 = 2;
+
+/// A mint whose `MetadataPointer` is controlled by the payer and points at the mint itself.
+fn metadata_mint(h: &Harness, label: &str) -> Pubkey {
+    let me = derive_address(&format!("mint/{label}"));
+    h.create_mint_ext(
+        label,
+        &MintPlan::new(
+            6,
+            vec![MintExt::MetadataPointer {
+                authority: Some(h.payer()),
+                metadata_address: Some(me),
+            }],
+        ),
+    )
+    .unwrap()
+}
+
+/// Fund `mint` for `extra` more bytes than it holds now.
+fn fund_growth(h: &Harness, mint: &Pubkey, extra: usize) {
+    let len = h.raw_account(mint).unwrap().data.len();
+    let ix = h.top_up_rent_ix(mint, len + extra);
+    assert_eq!(h.execute_logged(&ix).error, None);
+}
+
+fn initialized(h: &Harness, label: &str, update_authority: &Pubkey) -> Pubkey {
+    let mint = metadata_mint(h, label);
+    fund_growth(h, &mint, 400);
+    let ix = h.token_metadata_initialize_ix(
+        &mint,
+        update_authority,
+        &h.payer(),
+        "Alpha",
+        "ALP",
+        "https://example.invalid/alpha.json",
+    );
+    assert_eq!(h.execute_logged(&ix).error, None);
+    mint
+}
+
+#[test]
+fn x21_metadata_contents_and_update_authority_are_independent_of_the_pointer() {
+    let h = Harness::new();
+    let (alice, bob) = (derive_address("alice"), derive_address("bob"));
+    let mint = initialized(&h, "meta", &alice);
+
+    let view = h.mint_token_metadata(&mint).unwrap().unwrap();
+    assert_eq!(view.update_authority, Some(alice));
+    assert_eq!(view.mint, mint);
+    assert_eq!(
+        (view.name.as_str(), view.symbol.as_str(), view.uri.as_str()),
+        ("Alpha", "ALP", "https://example.invalid/alpha.json")
+    );
+    assert!(view.additional.is_empty());
+    assert_eq!(
+        h.mint_metadata_pointer(&mint).unwrap(),
+        pv(Some(h.payer()), Some(mint))
+    );
+
+    // Expected denial: the pointer authority and mint authority (the payer) cannot edit metadata.
+    let before = h.raw_account(&mint).unwrap();
+    let rep =
+        h.execute_logged(&h.token_metadata_update_builtin_ix(&mint, &h.payer(), NAME, "Evil"));
+    assert_eq!(code(&rep), Some(META_INCORRECT_UPDATE_AUTHORITY), "{rep:?}");
+    assert_eq!(h.raw_account(&mint).unwrap(), before);
+
+    // Supported update by the metadata update authority; the record grows by exactly 4 bytes.
+    let len = before.data.len();
+    let rep =
+        h.execute_logged(&h.token_metadata_update_builtin_ix(&mint, &alice, NAME, "Alpha One"));
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(
+        h.mint_token_metadata(&mint).unwrap().unwrap().name,
+        "Alpha One"
+    );
+    assert_eq!(h.raw_account(&mint).unwrap().data.len(), len + 4);
+    let rep = h.execute_logged(&h.token_metadata_update_builtin_ix(&mint, &alice, SYMBOL, "A1"));
+    assert_eq!(rep.error, None, "{rep:?}");
+    let rep = h.execute_logged(&h.token_metadata_update_builtin_ix(&mint, &alice, URI, "u"));
+    assert_eq!(rep.error, None, "{rep:?}");
+    let view = h.mint_token_metadata(&mint).unwrap().unwrap();
+    assert_eq!((view.symbol.as_str(), view.uri.as_str()), ("A1", "u"));
+
+    // Moving the pointer does not move or disturb the stored record or its authority.
+    let elsewhere = derive_address("elsewhere");
+    let rep = h.execute_logged(
+        &h.update_metadata_pointer_ix(&mint, &h.payer(), Some(elsewhere))
+            .unwrap(),
+    );
+    assert_eq!(rep.error, None, "{rep:?}");
+    let after_move = h.mint_token_metadata(&mint).unwrap().unwrap();
+    assert_eq!(after_move, view);
+    // Rotating the metadata authority does not touch the pointer authority.
+    let rotate = h.token_metadata_update_authority_ix(&mint, &alice, Some(&bob));
+    assert_eq!(h.execute_logged(&rotate).error, None);
+    assert_eq!(
+        h.mint_token_metadata(&mint)
+            .unwrap()
+            .unwrap()
+            .update_authority,
+        Some(bob)
+    );
+    assert_eq!(
+        h.mint_metadata_pointer(&mint).unwrap(),
+        pv(Some(h.payer()), Some(elsewhere))
+    );
+    // The former authority is now denied and the new one accepted.
+    let rep = h.execute_logged(&h.token_metadata_update_builtin_ix(&mint, &alice, NAME, "X"));
+    assert_eq!(code(&rep), Some(META_INCORRECT_UPDATE_AUTHORITY), "{rep:?}");
+    let rep = h.execute_logged(&h.token_metadata_update_builtin_ix(&mint, &bob, NAME, "Bob"));
+    assert_eq!(rep.error, None, "{rep:?}");
+    // Rotating by the wrong key is denied.
+    let rep = h.execute_logged(&h.token_metadata_update_authority_ix(&mint, &alice, Some(&alice)));
+    assert_eq!(code(&rep), Some(META_INCORRECT_UPDATE_AUTHORITY), "{rep:?}");
+}
+
+#[test]
+fn x21_additional_metadata_keys_are_added_replaced_and_removed_in_order() {
+    let h = Harness::new();
+    let alice = derive_address("alice");
+    let mint = initialized(&h, "meta", &alice);
+    let kv = |h: &Harness| h.mint_token_metadata(&mint).unwrap().unwrap().additional;
+    for (k, v) in [("rank", "1"), ("tier", "gold")] {
+        let rep = h.execute_logged(&h.token_metadata_update_key_ix(&mint, &alice, k, v));
+        assert_eq!(rep.error, None, "{k}: {rep:?}");
+    }
+    let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+    assert_eq!(kv(&h), vec![pair("rank", "1"), pair("tier", "gold")]);
+    // Replace keeps position.
+    let rep = h.execute_logged(&h.token_metadata_update_key_ix(&mint, &alice, "rank", "2"));
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(kv(&h), vec![pair("rank", "2"), pair("tier", "gold")]);
+    // Removing a missing key is denied unless idempotent; the idempotent call changes nothing.
+    let before = h.raw_account(&mint).unwrap();
+    let rep = h.execute_logged(&h.token_metadata_remove_key_ix(&mint, &alice, "absent", false));
+    assert_eq!(code(&rep), Some(META_KEY_NOT_FOUND), "{rep:?}");
+    assert_eq!(h.raw_account(&mint).unwrap(), before);
+    let rep = h.execute_logged(&h.token_metadata_remove_key_ix(&mint, &alice, "absent", true));
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(h.raw_account(&mint).unwrap(), before);
+    // Removal needs the update authority and then drops exactly that pair.
+    let rep = h.execute_logged(&h.token_metadata_remove_key_ix(&mint, &h.payer(), "rank", false));
+    assert_eq!(code(&rep), Some(META_INCORRECT_UPDATE_AUTHORITY), "{rep:?}");
+    let rep = h.execute_logged(&h.token_metadata_remove_key_ix(&mint, &alice, "rank", false));
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(kv(&h), vec![pair("tier", "gold")]);
+    // An unsigned update authority is denied.
+    let mut unsigned = h.token_metadata_update_builtin_ix(&mint, &alice, NAME, "Nope");
+    unsigned.accounts[1].is_signer = false;
+    let rep = h.execute_logged(&unsigned);
+    assert_eq!(
+        rep.error.as_deref(),
+        Some("Failure(MissingRequiredSignature)"),
+        "{rep:?}"
+    );
+    assert_eq!(h.mint_token_metadata(&mint).unwrap().unwrap().name, "Alpha");
+}
+
+#[test]
+fn x21_initialization_denials_and_immutable_metadata() {
+    let h = Harness::new();
+    let (alice, mallory) = (derive_address("alice"), derive_address("mallory"));
+
+    // A mint authority other than the signer is denied and leaves no record.
+    let mint = metadata_mint(&h, "wrong-auth");
+    fund_growth(&h, &mint, 400);
+    let before = h.raw_account(&mint).unwrap();
+    let rep =
+        h.execute_logged(&h.token_metadata_initialize_ix(&mint, &alice, &mallory, "N", "S", "U"));
+    assert_eq!(code(&rep), Some(META_INCORRECT_MINT_AUTHORITY), "{rep:?}");
+    assert_eq!(h.raw_account(&mint).unwrap(), before);
+    assert_eq!(h.mint_token_metadata(&mint).unwrap(), None);
+
+    // A mint without a MetadataPointer cannot hold metadata.
+    let bare = h
+        .create_mint_ext("bare", &MintPlan::new(6, vec![]))
+        .unwrap();
+    fund_growth(&h, &bare, 400);
+    let before = h.raw_account(&bare).unwrap();
+    let rep =
+        h.execute_logged(&h.token_metadata_initialize_ix(&bare, &alice, &h.payer(), "N", "S", "U"));
+    assert_eq!(
+        code(&rep),
+        Some(TokenError::InvalidExtensionCombination as u32),
+        "{rep:?}"
+    );
+    assert_eq!(h.raw_account(&bare).unwrap(), before);
+
+    // A second Initialize is denied and the first record stands.
+    let mint = initialized(&h, "twice", &alice);
+    let rep = h.execute_logged(&h.token_metadata_initialize_ix(
+        &mint,
+        &mallory,
+        &h.payer(),
+        "B",
+        "B",
+        "B",
+    ));
+    assert_eq!(code(&rep), Some(ALREADY_INITIALIZED), "{rep:?}");
+    assert_eq!(h.mint_token_metadata(&mint).unwrap().unwrap().name, "Alpha");
+
+    // Clearing the update authority freezes the record and every later edit is denied.
+    let rep = h.execute_logged(&h.token_metadata_update_authority_ix(&mint, &alice, None));
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(
+        h.mint_token_metadata(&mint)
+            .unwrap()
+            .unwrap()
+            .update_authority,
+        None
+    );
+    let frozen = h.raw_account(&mint).unwrap();
+    for ix in [
+        h.token_metadata_update_builtin_ix(&mint, &alice, NAME, "X"),
+        h.token_metadata_update_key_ix(&mint, &alice, "k", "v"),
+        h.token_metadata_update_authority_ix(&mint, &alice, Some(&alice)),
+    ] {
+        let rep = h.execute_logged(&ix);
+        assert_eq!(code(&rep), Some(META_IMMUTABLE), "{rep:?}");
+    }
+    assert_eq!(h.raw_account(&mint).unwrap(), frozen);
+}
+
+// ---------------------------------------------------------------------------------------------
+// X22 TokenGroup and TokenGroupMember. Group and member records live in the mint's TLV data and
+// are allocated by the program on initialization, so each mint is funded for growth first. Sizes
+// are exact integers read back from account data.
+// ---------------------------------------------------------------------------------------------
+
+const GROUP_SIZE_EXCEEDS_NEW_MAX: u32 = 3_406_457_176;
+const GROUP_SIZE_EXCEEDS_MAX: u32 = 3_406_457_177;
+const GROUP_IMMUTABLE: u32 = 3_406_457_178;
+const GROUP_INCORRECT_MINT_AUTHORITY: u32 = 3_406_457_179;
+const GROUP_INCORRECT_UPDATE_AUTHORITY: u32 = 3_406_457_180;
+const GROUP_MEMBER_IS_GROUP: u32 = 3_406_457_181;
+const INVALID_COMBINATION: u32 = TokenError::InvalidExtensionCombination as u32;
+
+/// A zero-decimal mint with a pointer controlled by the payer. `target` defaults to the mint
+/// itself. `member` selects `GroupMemberPointer` instead of `GroupPointer`.
+fn group_mint(h: &Harness, label: &str, member: bool, target: Option<Pubkey>) -> Pubkey {
+    let at = target.unwrap_or_else(|| derive_address(&format!("mint/{label}")));
+    let ext = if member {
+        MintExt::GroupMemberPointer {
+            authority: Some(h.payer()),
+            member_address: Some(at),
+        }
+    } else {
+        MintExt::GroupPointer {
+            authority: Some(h.payer()),
+            group_address: Some(at),
+        }
+    };
+    let mint = h
+        .create_mint_ext(label, &MintPlan::new(0, vec![ext]))
+        .unwrap();
+    fund_growth(h, &mint, 200);
+    mint
+}
+
+fn new_group(h: &Harness, label: &str, update_authority: Option<&Pubkey>, max: u64) -> Pubkey {
+    let mint = group_mint(h, label, false, None);
+    let rep =
+        h.execute_logged(&h.token_group_initialize_ix(&mint, &h.payer(), update_authority, max));
+    assert_eq!(rep.error, None, "{rep:?}");
+    mint
+}
+
+fn join(
+    h: &Harness,
+    member: &Pubkey,
+    group: &Pubkey,
+    authority: &Pubkey,
+) -> tokenscope_executor::ExecReport {
+    h.execute_logged(&h.token_group_initialize_member_ix(member, &h.payer(), group, authority))
+}
+
+#[test]
+fn x22_group_size_limits_membership_numbers_and_authority_controls() {
+    let h = Harness::new();
+    let (alice, mallory) = (derive_address("alice"), derive_address("mallory"));
+    let group = new_group(&h, "group", Some(&alice), 2);
+    let g = h.mint_token_group(&group).unwrap().unwrap();
+    assert_eq!(
+        (g.update_authority, g.mint, g.size, g.max_size),
+        (Some(alice), group, 0, 2)
+    );
+    // A second InitializeGroup is denied and the record is unchanged.
+    let rep = h.execute_logged(&h.token_group_initialize_ix(&group, &h.payer(), Some(&mallory), 9));
+    assert_eq!(
+        code(&rep),
+        Some(TokenError::ExtensionAlreadyInitialized as u32),
+        "{rep:?}"
+    );
+    assert_eq!(h.mint_token_group(&group).unwrap().unwrap(), g);
+
+    let members: Vec<Pubkey> = (1..=3)
+        .map(|n| group_mint(&h, &format!("member{n}"), true, None))
+        .collect();
+    // Expected denials before joining: the group's update authority and the member's mint
+    // authority must both sign.
+    let before = h.raw_account(&members[0]).unwrap();
+    let rep = join(&h, &members[0], &group, &h.payer());
+    assert_eq!(
+        code(&rep),
+        Some(GROUP_INCORRECT_UPDATE_AUTHORITY),
+        "{rep:?}"
+    );
+    let rep = h.execute_logged(&h.token_group_initialize_member_ix(
+        &members[0],
+        &mallory,
+        &group,
+        &alice,
+    ));
+    assert_eq!(code(&rep), Some(GROUP_INCORRECT_MINT_AUTHORITY), "{rep:?}");
+    assert_eq!(h.raw_account(&members[0]).unwrap(), before);
+    assert_eq!(h.mint_token_group(&group).unwrap().unwrap().size, 0);
+
+    // Accepted transitions: members are numbered 1 and 2 and the group size follows exactly.
+    for (n, member) in members.iter().take(2).enumerate() {
+        let rep = join(&h, member, &group, &alice);
+        assert_eq!(rep.error, None, "{rep:?}");
+        let m = h.mint_token_group_member(member).unwrap().unwrap();
+        assert_eq!(
+            (m.mint, m.group, m.member_number),
+            (*member, group, n as u64 + 1)
+        );
+        assert_eq!(
+            h.mint_token_group(&group).unwrap().unwrap().size,
+            n as u64 + 1
+        );
+    }
+    // The group is full: a third member is denied and neither record changes.
+    let (group_bytes, third_bytes) = (
+        h.raw_account(&group).unwrap(),
+        h.raw_account(&members[2]).unwrap(),
+    );
+    let rep = join(&h, &members[2], &group, &alice);
+    assert_eq!(code(&rep), Some(GROUP_SIZE_EXCEEDS_MAX), "{rep:?}");
+    assert_eq!(h.raw_account(&group).unwrap(), group_bytes);
+    assert_eq!(h.raw_account(&members[2]).unwrap(), third_bytes);
+    // The maximum cannot drop below the current size, and only the update authority can change it.
+    let max = |who: &Pubkey, to: u64| {
+        h.execute_logged(&h.token_group_update_max_size_ix(&group, who, to))
+    };
+    assert_eq!(code(&max(&alice, 1)), Some(GROUP_SIZE_EXCEEDS_NEW_MAX));
+    assert_eq!(
+        code(&max(&mallory, 9)),
+        Some(GROUP_INCORRECT_UPDATE_AUTHORITY)
+    );
+    let mut unsigned = h.token_group_update_max_size_ix(&group, &alice, 9);
+    unsigned.accounts[1].is_signer = false;
+    assert_eq!(
+        h.execute_logged(&unsigned).error.as_deref(),
+        Some("Failure(MissingRequiredSignature)")
+    );
+    assert_eq!(h.mint_token_group(&group).unwrap().unwrap().max_size, 2);
+    // Boundaries: equal to the size is accepted, the largest u64 is stored exactly, and the
+    // third member then joins as number 3.
+    assert_eq!(max(&alice, 2).error, None);
+    assert_eq!(max(&alice, u64::MAX).error, None);
+    assert_eq!(
+        h.mint_token_group(&group).unwrap().unwrap().max_size,
+        u64::MAX
+    );
+    // A member cannot join twice, even when the group has room: the first membership stands.
+    let rep = join(&h, &members[0], &group, &alice);
+    assert_eq!(
+        code(&rep),
+        Some(TokenError::ExtensionAlreadyInitialized as u32),
+        "{rep:?}"
+    );
+    assert_eq!(
+        h.mint_token_group_member(&members[0])
+            .unwrap()
+            .unwrap()
+            .member_number,
+        1
+    );
+    assert_eq!(h.mint_token_group(&group).unwrap().unwrap().size, 2);
+    assert_eq!(join(&h, &members[2], &group, &alice).error, None);
+    assert_eq!(
+        h.mint_token_group_member(&members[2])
+            .unwrap()
+            .unwrap()
+            .member_number,
+        3
+    );
+    assert_eq!(h.mint_token_group(&group).unwrap().unwrap().size, 3);
+    // A zero maximum on an empty group admits nobody.
+    let empty = new_group(&h, "empty", Some(&alice), 0);
+    let lone = group_mint(&h, "lone", true, None);
+    assert_eq!(
+        code(&join(&h, &lone, &empty, &alice)),
+        Some(GROUP_SIZE_EXCEEDS_MAX)
+    );
+}
+
+#[test]
+fn x22_records_are_checked_separately_from_pointer_resolution() {
+    let h = Harness::new();
+    let alice = derive_address("alice");
+    // Observed: the pinned program accepts InitializeGroup and InitializeMember when the pointers
+    // name some other address. Pointer resolution is not part of the record checks.
+    let elsewhere = derive_address("elsewhere");
+    let group = group_mint(&h, "g-elsewhere", false, Some(elsewhere));
+    let rep = h.execute_logged(&h.token_group_initialize_ix(&group, &h.payer(), Some(&alice), 4));
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(
+        h.mint_group_pointer(&group).unwrap(),
+        pv(Some(h.payer()), Some(elsewhere))
+    );
+    let member = group_mint(&h, "m-elsewhere", true, Some(elsewhere));
+    assert_eq!(join(&h, &member, &group, &alice).error, None);
+    assert_eq!(
+        h.mint_group_member_pointer(&member).unwrap(),
+        pv(Some(h.payer()), Some(elsewhere))
+    );
+
+    // Moving or clearing the pointer afterwards leaves the record and later joins unchanged.
+    let record = h.mint_token_group(&group).unwrap().unwrap();
+    for target in [Some(derive_address("moved")), None] {
+        let rep = h.execute_logged(
+            &h.update_group_pointer_ix(&group, &h.payer(), target)
+                .unwrap(),
+        );
+        assert_eq!(rep.error, None, "{rep:?}");
+        assert_eq!(h.mint_token_group(&group).unwrap().unwrap(), record);
+    }
+    let second = group_mint(&h, "second", true, None);
+    assert_eq!(join(&h, &second, &group, &alice).error, None);
+    assert_eq!(
+        h.mint_token_group_member(&second)
+            .unwrap()
+            .unwrap()
+            .member_number,
+        2
+    );
+    // Changing the record's update authority does not touch the pointer authority.
+    let rep =
+        h.execute_logged(&h.token_group_update_authority_ix(&group, &alice, Some(&h.payer())));
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!(
+        h.mint_token_group(&group)
+            .unwrap()
+            .unwrap()
+            .update_authority,
+        Some(h.payer())
+    );
+    assert_eq!(
+        h.mint_group_pointer(&group).unwrap(),
+        pv(Some(h.payer()), None)
+    );
+}
+
+#[test]
+fn x22_rejected_and_unsupported_group_cases_and_immutable_groups() {
+    let h = Harness::new();
+    let alice = derive_address("alice");
+    // A mint without the matching pointer cannot hold a group or a membership record.
+    let bare = h
+        .create_mint_ext("bare", &MintPlan::new(0, vec![]))
+        .unwrap();
+    fund_growth(&h, &bare, 200);
+    let before = h.raw_account(&bare).unwrap();
+    let rep = h.execute_logged(&h.token_group_initialize_ix(&bare, &h.payer(), Some(&alice), 2));
+    assert_eq!(code(&rep), Some(INVALID_COMBINATION), "{rep:?}");
+    assert_eq!(h.raw_account(&bare).unwrap(), before);
+    let group = new_group(&h, "group", Some(&alice), 2);
+    let rep = join(&h, &bare, &group, &alice);
+    assert_eq!(code(&rep), Some(INVALID_COMBINATION), "{rep:?}");
+    assert_eq!(h.raw_account(&bare).unwrap(), before);
+    // A group mint that only has a GroupPointer cannot also be a member.
+    let rep = join(&h, &group, &group, &alice);
+    assert_eq!(code(&rep), Some(INVALID_COMBINATION), "{rep:?}");
+    // A mint that is not a group cannot be joined.
+    let plain_member = group_mint(&h, "plain-member", true, None);
+    let not_group = group_mint(&h, "not-group", true, None);
+    let rep = join(&h, &plain_member, &not_group, &alice);
+    assert_eq!(
+        rep.error.as_deref(),
+        Some("Failure(InvalidAccountData)"),
+        "{rep:?}"
+    );
+
+    // A mint carrying both pointers cannot be its own member.
+    let both = h
+        .create_mint_ext(
+            "both",
+            &MintPlan::new(
+                0,
+                vec![
+                    MintExt::GroupPointer {
+                        authority: Some(h.payer()),
+                        group_address: Some(derive_address("mint/both")),
+                    },
+                    MintExt::GroupMemberPointer {
+                        authority: Some(h.payer()),
+                        member_address: Some(derive_address("mint/both")),
+                    },
+                ],
+            ),
+        )
+        .unwrap();
+    fund_growth(&h, &both, 400);
+    assert_eq!(
+        h.execute_logged(&h.token_group_initialize_ix(&both, &h.payer(), Some(&alice), 3))
+            .error,
+        None
+    );
+    let rep = join(&h, &both, &both, &alice);
+    assert_eq!(code(&rep), Some(GROUP_MEMBER_IS_GROUP), "{rep:?}");
+    // Observed, not endorsed: a group may join another group as a member.
+    assert_eq!(join(&h, &both, &group, &alice).error, None);
+    assert_eq!(
+        h.mint_token_group_member(&both).unwrap().unwrap().group,
+        group
+    );
+
+    // Immutable group: no update authority, so joins and every later edit are denied.
+    let frozen = new_group(&h, "frozen", None, 5);
+    assert_eq!(
+        h.mint_token_group(&frozen)
+            .unwrap()
+            .unwrap()
+            .update_authority,
+        None
+    );
+    let member = group_mint(&h, "late", true, None);
+    let before = (
+        h.raw_account(&frozen).unwrap(),
+        h.raw_account(&member).unwrap(),
+    );
+    assert_eq!(
+        code(&join(&h, &member, &frozen, &alice)),
+        Some(GROUP_IMMUTABLE)
+    );
+    let rep = h.execute_logged(&h.token_group_update_max_size_ix(&frozen, &alice, 6));
+    assert_eq!(code(&rep), Some(GROUP_IMMUTABLE), "{rep:?}");
+    assert_eq!(
+        (
+            h.raw_account(&frozen).unwrap(),
+            h.raw_account(&member).unwrap()
+        ),
+        before
+    );
+    // Clearing a live group's authority makes it immutable from then on.
+    let rep = h.execute_logged(&h.token_group_update_authority_ix(&group, &alice, None));
+    assert_eq!(rep.error, None, "{rep:?}");
+    let rep = h.execute_logged(&h.token_group_update_max_size_ix(&group, &alice, 9));
+    assert_eq!(code(&rep), Some(GROUP_IMMUTABLE), "{rep:?}");
 }
