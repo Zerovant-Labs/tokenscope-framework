@@ -81,12 +81,6 @@ pub enum MintExt {
         /// Address holding the member.
         member_address: Option<Pubkey>,
     },
-    /// Space for a fixed-size `TokenGroup`. There is no initializer before `InitializeMint2`.
-    /// The group is initialized afterwards with `token_group_initialize_ix`.
-    ReserveTokenGroup,
-    /// Space for a fixed-size `TokenGroupMember`, initialized afterwards with
-    /// `token_group_initialize_member_ix`.
-    ReserveTokenGroupMember,
 }
 
 impl MintExt {
@@ -105,15 +99,12 @@ impl MintExt {
             Self::MetadataPointer { .. } => ExtensionType::MetadataPointer,
             Self::GroupPointer { .. } => ExtensionType::GroupPointer,
             Self::GroupMemberPointer { .. } => ExtensionType::GroupMemberPointer,
-            Self::ReserveTokenGroup => ExtensionType::TokenGroup,
-            Self::ReserveTokenGroupMember => ExtensionType::TokenGroupMember,
         }
     }
 
-    fn init_ix(&self, mint: &Pubkey, payer: &Pubkey) -> Result<Option<Instruction>, ExecError> {
+    fn init_ix(&self, mint: &Pubkey, payer: &Pubkey) -> Result<Instruction, ExecError> {
         let token = spl_token_2022_interface::id();
         let ix = match self {
-            Self::ReserveTokenGroup | Self::ReserveTokenGroupMember => return Ok(None),
             Self::TransferFee {
                 basis_points,
                 maximum_fee,
@@ -182,7 +173,7 @@ impl MintExt {
                 *member_address,
             ),
         };
-        ix.map(Some).map_err(|e| ExecError::Setup {
+        ix.map_err(|e| ExecError::Setup {
             step: "extension-init-ix".into(),
             detail: e.to_string(),
         })
@@ -241,7 +232,7 @@ impl Harness {
             &token,
         )];
         for ext in &plan.extensions {
-            ixs.extend(ext.init_ix(&mint, &payer)?);
+            ixs.push(ext.init_ix(&mint, &payer)?);
         }
         let freeze = plan.freeze_authority.then_some(&payer);
         ixs.push(
