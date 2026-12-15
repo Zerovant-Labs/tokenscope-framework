@@ -197,6 +197,70 @@ opt-in CLI setting with a default of one. Three samples per configuration on
 one host describe local throughput and peak memory for this workload.
 [T12 evidence](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/development-status.md#checkpoint-23--t12-bounded-local-parallel-campaigns) · [T13c logging evidence](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/development-status.md#checkpoint-26--t13c-parallel-cli-diagnostics)
 
+## E20 compute and performance regression policy
+
+The regression mode of the [benchmark harness](../crates/tokenscope-core/examples/bench.rs) runs workloads that need
+no SBF fixtures. It measures exact Token-2022 compute units and repeated-round timings. The historical sections above
+remain single-host descriptions and are not regression baselines.
+
+```sh
+cargo run --release -p tokenscope-core --example bench -- --regression
+# Save the "Baseline lines" block it prints, then compare a later run:
+TOKENSCOPE_BENCH_BASELINE=path/to/baseline.txt \
+  cargo run --release -p tokenscope-core --example bench -- --regression
+```
+
+`TOKENSCOPE_BENCH_ROUNDS` sets the rounds per timing workload (3 to 50, default 5). The exit status is 0 for no
+regression or no baseline, 1 for a regression and 2 when the baseline is incomparable.
+
+### Workloads and checks
+
+| Workload | Measure | Correctness check before timing |
+|---|---|---|
+| `transfer_checked_with_fee_1000` | Compute units | The instruction succeeds and the destination holds 980 of the 1,000 transferred at 200 bp |
+| `transfer_checked_no_fee_1000` | Compute units | The instruction succeeds and the destination holds 1,000 |
+| `harness_new` | Wall time, 30 samples per round | None beyond construction |
+| `transfer_checked_with_fee_steady_state` | Wall time, 2,000 samples per round | Same as the first row, on the prebuilt harness |
+| `generate_1000_fee_scenarios`, `generate_extended_1000_scenarios` | Wall time, 50 samples per round | 1,000 scenarios, and two runs with the same seed are identical |
+
+All workloads are local and synthetic, with no network access, external targets or live programs. Escrow-based
+workloads need the SBF fixtures and are not part of this policy.
+
+### Policy
+
+| Rule | Value |
+|---|---|
+| Compute units | Exact. Any difference from the baseline is a change. An increase is a regression. A decrease needs a reviewed baseline update |
+| Timing statistic | Median of the per-round medians. Warm-up call before the first round |
+| Noise | Spread of the round medians (maximum minus minimum) divided by the central value, recorded with each baseline |
+| Timing regression | Central value above the baseline by more than max(25%, 3 times the larger recorded noise) |
+| Inconclusive | Current or baseline noise above 50%, in which case no timing verdict is given |
+| Incomparable | The baseline runner identity differs: OS, architecture, CPU, logical CPUs, rustc or build profile. Rebaseline on the new runner. Never compare across runners |
+
+A baseline records the runner identity, so it is not portable. Establish one per runner class with at least three
+independent processes, and keep the CU values and the range of central values.
+
+### Baseline for this runner
+
+Date 2026-12-15. Runner: Darwin arm64, Apple M2, 8 logical CPUs, 16 GiB, rustc 1.99.0
+(`b940084d7`), release profile, Token-2022 ELF `b2a7ce1e...612da4`. Three independent processes with 5 rounds each.
+
+| Workload | Run 1 | Run 2 | Run 3 | Noise range |
+|---|---:|---:|---:|---:|
+| `transfer_checked_with_fee_1000` CU | 2,816 | 2,816 | 2,816 | exact |
+| `transfer_checked_no_fee_1000` CU | 1,720 | 1,720 | 1,720 | exact |
+| `harness_new` central us | 596.416 | 596.750 | 590.500 | 1.1% to 3.7% |
+| `transfer_checked_with_fee_steady_state` central us | 38.792 | 40.167 | 40.041 | 1.8% to 2.3% |
+| `generate_1000_fee_scenarios` central us | 119.125 | 119.209 | 117.792 | 3.9% to 6.4% |
+| `generate_extended_1000_scenarios` central us | 154.833 | 154.500 | 156.041 | 0.5% to 1.6% |
+
+The central values stayed within about 3.6% between runs, well inside the 25% tolerance floor. The values describe this
+workload on this runner. They cover no other Token-2022 instruction, extension, program or host.
+
+Not covered: the escrow and campaign paths, extension transfers (hook, fee harvest), multi-worker throughput, memory
+and CPU time (see [OBSERVATION-1](#observation-1-v1-resource-measurements)), and any hosted runner. A hosted CI runner
+needs its own baseline from repeated runs before it can gate a change. Master owns external limits and enforcement.
+
 ## Verification records
 
 The [Framework CI workflow](../.github/workflows/ci.yml) records standalone tests.
