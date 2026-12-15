@@ -32,3 +32,65 @@ Assessments match the observed target and binary, runtime, issuer policy, and ob
 | `failed` | A supported required position was violated. |
 
 The assessment retains the producer's evidence state separately from the disposition. A legacy run outcome, the any-applicable flag, or a scanner metadata match alone supplies no required-property coverage. Matching any assessment to its evidence requires the versioned declaration, the saved source references and the scoped property results. [PROPERTY-1 evidence semantics](property-evidence.md) · [VIEW-1 source and availability types](../../crates/tokenscope-model/src/evidence_view.rs)
+
+## Adoption and migration
+
+1. Read the declaration using `CompatibilityProfile::from_json`. Resolve the profile ID and version from the accepted producer record. Bind the target program binary, runtime and issuer policy using independent observations.
+2. For campaign producers, `PropertyRequirements::from_profile` selects the declaration's scenarios, observation model and required positions. Store the resulting Q04 evidence with the trace as usual. Configuration supplies the requirement scope. The trace's content and provenance supply the observed scope.
+3. Derive the Q23 catalog from the saved campaign. For a campaign assessment, Framework checks the saved scenario fingerprint, observed program ELF, runtime lock and exact declared requirements for each in-scope run. Independent context supplies runtime naming/version and issuer-policy identity. A missing run or an unexpected execution failure prevents an affirmative result. A supported required violation can establish failure even when other evidence is incomplete.
+4. Share the assessment with the exact declaration and the saved source reference. Use the catalog's per-run property identities and trace positions to inspect the supporting evidence. Report the restrictions alongside a restricted result.
+
+| Change | Migration |
+| --- | --- |
+| Scope, exclusion, required position, validity, runtime, binary or issuer policy changes | Issue a new immutable profile revision. Assess again against that revision and preserve the old declaration and its prior evidence for historical reads. |
+| A property's predicate, preconditions or evaluation policy changes | Use a new PROPERTY-1 definition version and update the consuming profile revision. |
+| A breaking change to the profile JSON shape or field meanings | Introduce a new PROFILE-1 schema version and keep the version-1 interpretation available to version-1 consumers. |
+| Existing schema-v1 campaign or report lacks a profile or runtime fingerprint | Retain the original bytes and its unknown or unavailable fields. Use the original artifact reader or VIEW-1 while collecting any missing evidence for a fresh assessment. |
+
+Rollback consists of restoring the original declaration, source artifact references and reader. A current assessment also requires that the restored declaration remain within its validity interval and that the new observations match its scope. Published catalog references apply to their recorded source, including its effective adapter configuration when recorded. Batch declarations are part of the schema. The Q23 assessment adapter reads campaign evidence, with batch evaluation and Scan adoption following their respective handoffs.
+
+## Synthetic declaration
+
+This example exercises the schema and version checks. Its identifiers and digests are synthetic.
+
+```json
+{
+  "kind": "compatibility_profile",
+  "schema_version": 1,
+  "profile": {"id": "synthetic-custody", "version": "1"},
+  "target": {
+    "target_id": "synthetic-target",
+    "program_id": "synthetic-program",
+    "elf_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "runtime": {
+    "name": "synthetic-runtime",
+    "version": "1",
+    "dependency_lock_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "issuer_policy": {
+    "declaration": {"id": "synthetic-issuer", "version": "1"},
+    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  },
+  "scope": {
+    "kind": "campaign",
+    "observation_model": "generic",
+    "scenario_ids": ["sc_0123456789abcdef"]
+  },
+  "exclusions": [
+    {"subject": "batch transfers", "reason": "This scope covers single transfers."}
+  ],
+  "validity": {"not_before": 1700000000, "expires_at": 1900000000},
+  "required_properties": [
+    {
+      "property": {
+        "producer_namespace": "campaign_registry",
+        "property_id": "INV-CUST-001",
+        "definition_version": "synthetic-catalog/1"
+      },
+      "positions": [0],
+      "allow_inapplicable": false
+    }
+  ]
+}
+```
