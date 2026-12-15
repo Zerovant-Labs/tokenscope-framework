@@ -785,20 +785,58 @@ fn xml_text(value: &str) -> String {
     escaped
 }
 
-/// Render deterministic JUnit XML, with setup errors and invariant failures reported separately.
-pub fn render_junit(c: &Campaign) -> String {
-    render_junit_from(&CampaignReport::new(c))
+/// Selects how JUnit treats a passing run with unresolved required evidence.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum JunitPolicy {
+    /// Preserve legacy classifications and report coverage in the detail.
+    #[default]
+    Legacy,
+    /// Report inconclusive passing runs as JUnit failures for CI.
+    RequireCompleteEvidence,
 }
 
-fn render_junit_from(report: &CampaignReport<'_>) -> String {
+/// Render JUnit with an explicit coverage policy.
+pub fn render_junit_with_policy(campaign: &Campaign, policy: JunitPolicy) -> String {
+    let report = CampaignReport::new(campaign);
+    render_junit_from(&report, policy)
+}
+
+/// Render deterministic JUnit XML, with setup errors and invariant failures reported separately.
+pub fn render_junit(c: &Campaign) -> String {
+    render_junit_with_policy(c, JunitPolicy::Legacy)
+}
+
+fn render_junit_from(report: &CampaignReport<'_>, policy: JunitPolicy) -> String {
     let c = report.campaign;
     let totals = report.totals;
+    let catalog = (policy == JunitPolicy::RequireCompleteEvidence)
+        .then(|| c.property_evidence_catalog().ok())
+        .flatten();
+    let inconclusive: Vec<_> = report
+        .runs()
+        .enumerate()
+        .map(|(index, (_, facts))| {
+            policy == JunitPolicy::RequireCompleteEvidence
+                && facts.outcome == OutcomeClass::Pass
+                && !catalog
+                    .as_ref()
+                    .and_then(|catalog| catalog.runs.get(index))
+                    .and_then(|run| run.properties.value())
+                    .is_some_and(|properties| {
+                        facts.has_applicable_verdicts != Some(false)
+                            && properties.iter().all(|entry| {
+                                entry.counts.is_complete() && entry.counts.violated == 0
+                            })
+                            && properties.iter().any(|entry| entry.counts.held != 0)
+                    })
+        })
+        .collect();
     let target = xml_text(&c.target);
     let mut xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n  <testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" errors=\"{}\" skipped=\"{}\">\n",
         target,
         totals.executed,
-        totals.invariant_violations,
+        totals.invariant_violations + inconclusive.iter().filter(|&&value| value).count(),
         totals.setup_errors,
         totals.execution_failures,
     );
@@ -811,6 +849,10 @@ fn render_junit_from(report: &CampaignReport<'_>) -> String {
         ));
         writeln!(xml, "    <testcase classname=\"{target}\" name=\"{name}\">").unwrap();
         match facts.outcome {
+            OutcomeClass::Pass if inconclusive[index] => {
+                let detail = xml_text(&run_detail(run, facts));
+                writeln!(xml, "      <failure type=\"inconclusive\">required property evidence did not establish satisfaction ({detail})</failure>").unwrap();
+            }
             OutcomeClass::Pass => {
                 let detail = xml_text(&run_detail(run, facts));
                 writeln!(xml, "      <system-out>{detail}</system-out>").unwrap();
@@ -1219,7 +1261,10 @@ pub fn write_artifacts(c: &Campaign, out_dir: &Path) -> Result<Artifacts, Report
     write(&report_text, &render_text_from(&report))?;
     write(&report_markdown, &render_markdown_from(&report))?;
     write(&report_sarif, &render_sarif_from(&report))?;
-    write(&report_junit, &render_junit_from(&report))?;
+    write(
+        &report_junit,
+        &render_junit_from(&report, JunitPolicy::Legacy),
+    )?;
     let mut findings = Vec::new();
     let mut scenarios = Vec::new();
     for f in c.findings() {

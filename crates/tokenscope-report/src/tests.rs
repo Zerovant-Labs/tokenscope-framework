@@ -746,3 +746,36 @@ fn all_report_formats_use_shared_statuses_and_keep_exact_compute_counts() {
     assert!(markdown.contains("36893488147419103230 CU"));
     assert!(markdown.contains("`0 CU`"));
 }
+
+#[test]
+fn strict_junit_requires_affirmative_scoped_evidence() {
+    let saved = include_str!("../../../fixtures/saved-evidence/campaign-v1.json");
+    let mut campaign = Campaign::from_json(saved).unwrap();
+    let mut partial = campaign.runs[0].clone();
+    let trace = partial.trace.as_mut().unwrap();
+    trace
+        .required_property_evidence
+        .as_mut()
+        .unwrap()
+        .properties[0]
+        .positions
+        .push(tokenscope_model::RequiredPropertyPosition {
+            step_index: 99,
+            outcome: tokenscope_model::RequiredPropertyOutcome::Missing,
+        });
+    let mut legacy = campaign.runs[0].clone();
+    legacy.trace.as_mut().unwrap().required_property_evidence = None;
+    let mut unchecked = legacy.clone();
+    unchecked.trace.as_mut().unwrap().has_applicable_verdicts = Some(false);
+    legacy.trace.as_mut().unwrap().has_applicable_verdicts = None;
+    campaign.runs.extend([partial, legacy, unchecked]);
+    let strict = render_junit_with_policy(&campaign, JunitPolicy::RequireCompleteEvidence);
+    assert_eq!(strict.matches(r#"type="inconclusive""#).count(), 3);
+    assert!(strict.contains(r#"tests="4" failures="3" errors="0" skipped="0""#));
+    assert_eq!(
+        render_junit(&campaign),
+        render_junit_with_policy(&campaign, JunitPolicy::Legacy)
+    );
+    assert!(render_junit(&campaign).contains(r#"tests="4" failures="0""#));
+    assert_eq!(campaign.totals().passed, 4);
+}
