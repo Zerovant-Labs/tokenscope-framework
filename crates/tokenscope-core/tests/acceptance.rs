@@ -1548,3 +1548,250 @@ fn e13_instruction_and_validator_transfer_boundaries() {
         assert_eq!(fields["unknown_blockhash"], "BlockhashNotFound");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// framework-25 S08: transaction consistency and recovery. Bounded local workflows over the real
+// Token-2022, SPL Memo and Associated Token Account programs in the Mollusk harness. Each
+// transaction is atomic: a rejected one leaves every account's lamports, owner and bytes equal to
+// the digest taken before it, and a later corrected transaction recovers. Scope: owned synthetic
+// accounts and one local runtime. Not measured: validator behavior, transaction fees, cluster
+// ordering, concurrent transactions, compute-budget exhaustion and fixture programs such as the
+// transfer-hook demo, which need the SBF builds.
+// ---------------------------------------------------------------------------------------------
+mod s08_transaction_consistency {
+    use tokenscope_executor::{Harness, derive_address};
+    use tokenscope_model::{MintSpec, TransferFeeParams};
+
+    // A transaction error names the failing instruction by position before the program error.
+    const NO_MEMO_AT_0: &str = "Failure(0, Custom(36))";
+    const INSUFFICIENT_FUNDS_AT_1: &str = "Failure(1, Custom(1))";
+
+    fn plain() -> MintSpec {
+        MintSpec {
+            decimals: 6,
+            transfer_fee: None,
+        }
+    }
+
+    #[test]
+    fn memo_gated_settlement_rejects_atomically_then_recovers_on_retry() {
+        let mut h = Harness::new();
+        h.load_memo_programs();
+        let (alice, bob) = (derive_address("alice"), derive_address("bob"));
+        let mint = h.create_mint("m", &plain()).unwrap();
+        let src = h.create_token_account("src", &mint, &alice).unwrap();
+        let dst = h.create_token_account("dst", &mint, &bob).unwrap();
+        h.mint_to(&mint, &src, 10_000).unwrap();
+        for ix in h.memo_transfer_instructions(&dst, &bob, true).unwrap() {
+            h.execute(&ix).unwrap();
+        }
+        let send = |amount| {
+            h.transfer_checked_ix(&src, &mint, &dst, &alice, amount, 6)
+                .unwrap()
+        };
+        let memo = || Harness::memo_instruction("settlement 1");
+
+        let steps = h.run_workflow(vec![
+            ("transfer without a memo", vec![send(1_000)], false),
+            ("memo then transfer", vec![memo(), send(1_000)], true),
+            ("memo after the transfer", vec![send(500), memo()], false),
+            (
+                "recovery: memo then transfer",
+                vec![memo(), send(500)],
+                true,
+            ),
+        ]);
+        assert!(steps.iter().all(|s| s.as_expected()), "{steps:#?}");
+        assert!(steps.iter().all(|s| s.atomic()), "{steps:#?}");
+        // The two rejections name the missing memo and changed nothing.
+        for i in [0, 2] {
+            assert_eq!(
+                steps[i].error.as_deref(),
+                Some(NO_MEMO_AT_0),
+                "{}",
+                steps[i].label
+            );
+            assert_eq!(
+                steps[i].state_before, steps[i].state_after,
+                "{}",
+                steps[i].label
+            );
+        }
+        // The two commits changed state, and a rejected step sits between them without effect.
+        for i in [1, 3] {
+            assert_ne!(
+                steps[i].state_before, steps[i].state_after,
+                "{}",
+                steps[i].label
+            );
+        }
+        assert_eq!(steps[1].state_after, steps[2].state_before);
+        // Exact quantities: 1_000 + 500 moved, supply unchanged.
+        assert_eq!(h.token_account(&src).unwrap().amount, 8_500);
+        assert_eq!(h.token_account(&dst).unwrap().amount, 1_500);
+        assert_eq!(h.mint_supply(&mint).unwrap(), 10_000);
+    }
+
+    #[test]
+    fn a_failing_later_instruction_undoes_earlier_transfers_and_fees_and_recovery_conserves_supply()
+    {
+        let h = Harness::new();
+        let (a, b, c) = (
+            derive_address("a"),
+            derive_address("b"),
+            derive_address("c"),
+        );
+        let spec = MintSpec {
+            decimals: 6,
+            transfer_fee: Some(TransferFeeParams {
+                basis_points: 100,
+                maximum_fee: u64::MAX,
+            }),
+        };
+        let mint = h.create_mint("fee", &spec).unwrap();
+        let (ta, tb, tc) = (
+            h.create_token_account("a", &mint, &a).unwrap(),
+            h.create_token_account("b", &mint, &b).unwrap(),
+            h.create_token_account("c", &mint, &c).unwrap(),
+        );
+        h.mint_to(&mint, &ta, 10_000).unwrap();
+        // 1% of 4_000 is 40, so b receives 3_960 and 40 is withheld on b.
+        let with_fee = |from, to, auth, amount: u64, fee: u64| {
+            h.transfer_checked_with_fee_ix(from, &mint, to, auth, amount, 6, fee)
+                .unwrap()
+        };
+        // b can only forward 3_960. Asking for 4_000 fails after the first transfer succeeded.
+        let steps = h.run_workflow(vec![
+            (
+                "overdraw on the second hop",
+                vec![
+                    with_fee(&ta, &tb, &a, 4_000, 40),
+                    with_fee(&tb, &tc, &b, 4_000, 40),
+                ],
+                false,
+            ),
+            (
+                "recovery: forward what arrived",
+                vec![
+                    with_fee(&ta, &tb, &a, 4_000, 40),
+                    with_fee(&tb, &tc, &b, 3_960, 40),
+                ],
+                true,
+            ),
+        ]);
+        assert!(
+            steps.iter().all(|s| s.as_expected() && s.atomic()),
+            "{steps:#?}"
+        );
+        assert_eq!(steps[0].error.as_deref(), Some(INSUFFICIENT_FUNDS_AT_1));
+        assert_eq!(steps[0].state_before, steps[0].state_after);
+        // After recovery: a 6_000, b 0 with 40 withheld, c 3_960 - 40 = 3_920 with 40 withheld (ceil(39.6)).
+        let (va, vb, vc) = (
+            h.token_account(&ta).unwrap(),
+            h.token_account(&tb).unwrap(),
+            h.token_account(&tc).unwrap(),
+        );
+        assert_eq!((va.amount, vb.amount, vc.amount), (6_000, 0, 3_920));
+        assert_eq!((vb.withheld, vc.withheld), (Some(40), Some(40)));
+        // Supply is conserved: balances plus every withheld fee.
+        let total = va.amount + vb.amount + vc.amount + vb.withheld.unwrap() + vc.withheld.unwrap();
+        assert_eq!(total, 10_000);
+        assert_eq!(h.mint_supply(&mint).unwrap(), 10_000);
+    }
+
+    #[test]
+    fn account_creation_in_a_rejected_transaction_is_rolled_back_and_retry_is_idempotent() {
+        let mut h = Harness::new();
+        h.load_associated_token_program();
+        let (alice, carol) = (derive_address("alice"), derive_address("carol"));
+        let mint = h.create_mint("m", &plain()).unwrap();
+        let src = h.create_token_account("src", &mint, &alice).unwrap();
+        h.mint_to(&mint, &src, 10_000).unwrap();
+        let ata = Harness::associated_token_address(&carol, &mint);
+        assert_eq!(h.raw_account(&ata).ok().map(|a| a.lamports), None);
+        let create = || h.create_associated_token_account_ix(&carol, &mint);
+        let send = |amount| {
+            h.transfer_checked_ix(&src, &mint, &ata, &alice, amount, 6)
+                .unwrap()
+        };
+
+        let steps = h.run_workflow(vec![
+            ("create then overdraw", vec![create(), send(20_000)], false),
+            (
+                "recovery: create then pay",
+                vec![create(), send(6_000)],
+                true,
+            ),
+            (
+                "idempotent create then pay",
+                vec![create(), send(1_000)],
+                true,
+            ),
+        ]);
+        assert!(
+            steps.iter().all(|s| s.as_expected() && s.atomic()),
+            "{steps:#?}"
+        );
+        assert_eq!(steps[0].error.as_deref(), Some(INSUFFICIENT_FUNDS_AT_1));
+        assert_eq!(steps[0].state_before, steps[0].state_after);
+        assert_eq!(h.token_account(&ata).unwrap().owner, carol);
+        assert_eq!(h.token_account(&ata).unwrap().amount, 7_000);
+        assert_eq!(h.token_account(&src).unwrap().amount, 3_000);
+    }
+
+    /// `(committed, error, state_before, state_after)` per step, and the destination balance.
+    type Observed = (Vec<(bool, Option<String>, String, String)>, u64);
+
+    fn memo_workflow(load_memo: bool) -> Observed {
+        let mut h = Harness::new();
+        if load_memo {
+            h.load_memo_programs();
+        }
+        let (alice, bob) = (derive_address("alice"), derive_address("bob"));
+        let mint = h.create_mint("m", &plain()).unwrap();
+        let src = h.create_token_account("src", &mint, &alice).unwrap();
+        let dst = h.create_token_account("dst", &mint, &bob).unwrap();
+        h.mint_to(&mint, &src, 10_000).unwrap();
+        let steps = h.run_workflow(vec![(
+            "memo then transfer",
+            vec![
+                Harness::memo_instruction("hello"),
+                h.transfer_checked_ix(&src, &mint, &dst, &alice, 100, 6)
+                    .unwrap(),
+            ],
+            true,
+        )]);
+        let observed = steps
+            .into_iter()
+            .map(|s| (s.committed, s.error, s.state_before, s.state_after))
+            .collect();
+        (observed, h.token_account(&dst).unwrap().amount)
+    }
+
+    #[test]
+    fn identical_workflows_replay_with_identical_digests_and_outcomes() {
+        let (first, first_moved) = memo_workflow(true);
+        let (second, second_moved) = memo_workflow(true);
+        assert!(first[0].0 && first[0].1.is_none());
+        assert_eq!(first_moved, 100);
+        assert_eq!((first.clone(), first_moved), (second, second_moved));
+        assert_ne!(first[0].2, first[0].3);
+    }
+
+    #[test]
+    fn a_transaction_naming_an_unloaded_program_is_unsupported_not_a_recoverable_rejection() {
+        // Observed: the pinned harness engine panics when an instruction targets a program that was
+        // never loaded, instead of returning a transaction error. There is therefore no rollback or
+        // recovery evidence for this case, and workflows must load every program they invoke.
+        let outcome = std::panic::catch_unwind(|| memo_workflow(false));
+        let message = outcome
+            .err()
+            .and_then(|e| {
+                e.downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_string()))
+            })
+            .expect("the engine must panic for an unloaded program");
+        assert!(message.contains("missing from the cache"), "{message}");
+    }
+}

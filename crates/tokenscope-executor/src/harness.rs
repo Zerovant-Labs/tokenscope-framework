@@ -1346,6 +1346,126 @@ impl Harness {
     }
 }
 
+/// One transaction of a bounded local workflow and what happened to state around it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowStepReport {
+    /// The step's label.
+    pub label: String,
+    /// Whether the workflow expected this transaction to commit.
+    pub expected_commit: bool,
+    /// Whether the transaction committed.
+    pub committed: bool,
+    /// The runtime error when it did not commit.
+    pub error: Option<String>,
+    /// SHA-256 over every account before the transaction.
+    pub state_before: String,
+    /// SHA-256 over every account after the transaction.
+    pub state_after: String,
+    /// Compute units consumed.
+    pub compute_units: u64,
+}
+
+impl WorkflowStepReport {
+    /// A transaction that did not commit left every account byte, owner and lamport unchanged.
+    pub fn atomic(&self) -> bool {
+        self.committed || self.state_before == self.state_after
+    }
+
+    /// The commit or rejection matched the workflow's expectation.
+    pub fn as_expected(&self) -> bool {
+        self.committed == self.expected_commit
+    }
+}
+
+/// Bounded local workflows: ordered transactions with declared expectations, used to show
+/// rollback and recovery. State is the harness's local account store only. A workflow here says
+/// nothing about validator behavior, fees, ordering by a cluster or concurrent transactions.
+impl Harness {
+    /// SHA-256 over every account in the store (address, lamports, owner, executable flag and
+    /// data), in address order. Equal digests mean equal account state.
+    pub fn state_digest(&self) -> String {
+        let store = self.ctx.account_store.borrow();
+        let mut keys: Vec<&Pubkey> = store.keys().collect();
+        keys.sort();
+        let mut hasher = Sha256::new();
+        for key in keys {
+            let account = &store[key];
+            hasher.update(key.as_ref());
+            hasher.update(account.lamports.to_le_bytes());
+            hasher.update(account.owner.as_ref());
+            hasher.update([u8::from(account.executable)]);
+            hasher.update((account.data.len() as u64).to_le_bytes());
+            hasher.update(&account.data);
+        }
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// Run each `(label, instructions, expect_commit)` as one atomic transaction in order and
+    /// report the state digest around it. A rejected step does not stop the workflow, so a later
+    /// step can be the recovery.
+    pub fn run_workflow(
+        &self,
+        steps: Vec<(&str, Vec<Instruction>, bool)>,
+    ) -> Vec<WorkflowStepReport> {
+        steps
+            .into_iter()
+            .map(|(label, instructions, expected_commit)| {
+                let state_before = self.state_digest();
+                let report = self.execute_transaction_logged(&instructions);
+                WorkflowStepReport {
+                    label: label.to_string(),
+                    expected_commit,
+                    committed: report.error.is_none(),
+                    error: report.error,
+                    state_before,
+                    state_after: self.state_digest(),
+                    compute_units: report.compute_units,
+                }
+            })
+            .collect()
+    }
+
+    /// An SPL Memo v2 instruction carrying `memo`. The program must be loaded with
+    /// [`Harness::load_memo_programs`] for the instruction to execute.
+    pub fn memo_instruction(memo: &str) -> Instruction {
+        Instruction {
+            program_id: mollusk_svm_programs_memo::memo::ID,
+            accounts: vec![],
+            data: memo.as_bytes().to_vec(),
+        }
+    }
+
+    /// `CreateIdempotent` for the Token-2022 associated token account of `owner` and `mint`,
+    /// funded by the harness payer. Requires [`Harness::load_associated_token_program`].
+    pub fn create_associated_token_account_ix(&self, owner: &Pubkey, mint: &Pubkey) -> Instruction {
+        Instruction {
+            program_id: Self::associated_token_program_id(),
+            accounts: vec![
+                solana_instruction::AccountMeta::new(self.payer, true),
+                solana_instruction::AccountMeta::new(
+                    Self::associated_token_address(owner, mint),
+                    false,
+                ),
+                solana_instruction::AccountMeta::new_readonly(*owner, false),
+                solana_instruction::AccountMeta::new_readonly(*mint, false),
+                solana_instruction::AccountMeta::new_readonly(
+                    solana_system_interface::program::ID,
+                    false,
+                ),
+                solana_instruction::AccountMeta::new_readonly(
+                    spl_token_2022_interface::id(),
+                    false,
+                ),
+            ],
+            data: vec![1],
+        }
+    }
+}
+
 impl Default for Harness {
     fn default() -> Self {
         Self::new()
