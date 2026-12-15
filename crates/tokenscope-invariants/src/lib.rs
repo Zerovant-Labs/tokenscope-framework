@@ -7,10 +7,14 @@
 //! A verdict of [`Verdict::NotApplicable`] means the preconditions were not met, which is never
 //! evidence of a bug. Setup problems never reach this crate: the adapter reports them separately.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use tokenscope_model::compatibility_profile::{
-    CompatibilityProfile, ProfileScope, PropertyIdentity, PropertyProducer,
+    CompatibilityProfile, DECLARABLE_EXTENSIONS, ExtensionStance, IssuerPolicyProfile,
+    ProfileScope, PropertyIdentity, PropertyProducer, UnlistedExtensions,
 };
 use tokenscope_model::{
     Action, ExecutionTrace, Finding, ModelError, ObservationModel, OutcomeClass, Reproduction,
@@ -407,6 +411,268 @@ impl Invariant for LifecycleInvariant {
 /// extended registries, so registering it is a deliberate scenario decision.
 pub fn lifecycle_invariant(scope: LifecycleScope) -> impl Invariant {
     LifecycleInvariant { scope }
+}
+
+/// Declared administrative transitions respect the scenario's role boundaries.
+pub const GOV_001: InvariantDef = InvariantDef {
+    id: "INV-GOV-001",
+    name: "Administrative transitions follow the declared governance policy",
+    description: "Every authority, owner or delegate change on an accepted step matches a declared rule for its action and target, is performed by an allowed role, goes to an allowed new value when the rule restricts it, and is performed by the declared owner when the target has one. Failed and expected-rejection steps change nothing.",
+    preconditions: &[
+        "the trace uses the generic observation model with StepObservation captured",
+        "the scenario declares a GovernancePolicy",
+    ],
+    expected: "every privilege change is declared, role-allowed and owner-conformant, and steps that fail or must be rejected record none",
+    exceptions: &[
+        "approval counts, which the observation does not record, are reported as unsupported",
+    ],
+    level: InvariantLevel::TargetSpecific,
+};
+
+/// One declared role boundary for an administrative transition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleRule {
+    /// Observed action tag, such as `authority_change` or `token_owner_change`.
+    pub action: String,
+    /// Observed target account label.
+    pub target: String,
+    /// Roles that may perform the transition.
+    pub allowed_roles: Vec<String>,
+    /// When set, the new value after `->` in the observed detail must be one of these.
+    pub allowed_new_values: Option<Vec<String>>,
+}
+
+/// A scenario's declared governance policy. It scopes what the invariant judges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GovernancePolicy {
+    /// Policy identifier, reported in verdicts.
+    pub id: String,
+    /// Policy version, reported in verdicts.
+    pub version: String,
+    /// Declared role boundaries. A transition no rule names is undeclared.
+    pub rules: Vec<RoleRule>,
+    /// Target label to the actor label that owns it. Only the owner may change that target.
+    pub owners: BTreeMap<String, String>,
+    /// Required distinct approvals. Only `0` and `1` are supported, because steps record one actor.
+    pub required_approvals: u8,
+}
+
+/// Why a governance policy cannot be evaluated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GovernanceError {
+    /// The policy needs more than one approval and the observation records a single actor.
+    ApprovalsUnobservable {
+        /// The declared count.
+        required: u8,
+    },
+    /// Two rules name the same action and target.
+    DuplicateRule {
+        /// Rule action.
+        action: String,
+        /// Rule target.
+        target: String,
+    },
+    /// A rule allows no role.
+    EmptyRoles {
+        /// Rule action.
+        action: String,
+        /// Rule target.
+        target: String,
+    },
+    /// The policy has no identifier or version.
+    MissingIdentity,
+}
+
+impl GovernancePolicy {
+    fn validate(&self) -> Result<(), GovernanceError> {
+        if self.id.is_empty() || self.version.is_empty() {
+            return Err(GovernanceError::MissingIdentity);
+        }
+        if self.required_approvals > 1 {
+            return Err(GovernanceError::ApprovalsUnobservable {
+                required: self.required_approvals,
+            });
+        }
+        let mut seen = BTreeSet::new();
+        for rule in &self.rules {
+            if rule.allowed_roles.is_empty() {
+                return Err(GovernanceError::EmptyRoles {
+                    action: rule.action.clone(),
+                    target: rule.target.clone(),
+                });
+            }
+            if !seen.insert((&rule.action, &rule.target)) {
+                return Err(GovernanceError::DuplicateRule {
+                    action: rule.action.clone(),
+                    target: rule.target.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+struct GovernanceInvariant {
+    policy: GovernancePolicy,
+}
+
+impl Invariant for GovernanceInvariant {
+    fn def(&self) -> InvariantDef {
+        GOV_001
+    }
+
+    fn is_applicable(&self, trace: &ExecutionTrace) -> bool {
+        trace.observation_model == ObservationModel::Generic
+            && trace.steps.iter().any(|s| s.observation.is_some())
+    }
+
+    fn evaluate(&self, step: &StepRecord) -> Verdict {
+        let Some(obs) = &step.observation else {
+            return Verdict::NotApplicable;
+        };
+        let policy = &self.policy;
+        let tag = format!("{}@{}", policy.id, policy.version);
+        if (step.status != StepStatus::Ok || step.action.expects_rejection())
+            && let Some(change) = obs.privilege_changes.first()
+        {
+            return Verdict::Violated {
+                observed: format!(
+                    "{tag}: {:?} step must change no authority but `{}` changed {} on `{}`",
+                    step.status, change.actor, change.action, change.target
+                ),
+            };
+        }
+        for change in &obs.privilege_changes {
+            let rule = policy
+                .rules
+                .iter()
+                .find(|r| r.action == change.action && r.target == change.target);
+            let Some(rule) = rule else {
+                return Verdict::Violated {
+                    observed: format!(
+                        "{tag}: undeclared transition {} on `{}` by `{}`",
+                        change.action, change.target, change.actor
+                    ),
+                };
+            };
+            if !rule.allowed_roles.contains(&change.actor_role) {
+                return Verdict::Violated {
+                    observed: format!(
+                        "{tag}: role `{}` may not perform {} on `{}`",
+                        change.actor_role, change.action, change.target
+                    ),
+                };
+            }
+            if let Some(allowed) = &rule.allowed_new_values {
+                let new_value = change.detail.rsplit("->").next().unwrap_or("").trim();
+                if !allowed.iter().any(|v| v == new_value) {
+                    return Verdict::Violated {
+                        observed: format!(
+                            "{tag}: {} on `{}` moved to `{new_value}`, which the policy does not allow",
+                            change.action, change.target
+                        ),
+                    };
+                }
+            }
+            if let Some(owner) = policy.owners.get(&change.target)
+                && owner != &change.actor
+            {
+                return Verdict::Violated {
+                    observed: format!(
+                        "{tag}: `{}` changed `{}`, which is owned by `{owner}`",
+                        change.actor, change.target
+                    ),
+                };
+            }
+        }
+        Verdict::Held
+    }
+}
+
+/// Opt-in governance invariant. Fails closed on a policy it cannot evaluate, including a
+/// multi-approval requirement, which the observation model cannot record.
+pub fn governance_invariant(policy: GovernancePolicy) -> Result<impl Invariant, GovernanceError> {
+    policy.validate()?;
+    Ok(GovernanceInvariant { policy })
+}
+
+/// How an observed mint extension set differs from a declared issuer policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConformanceKind {
+    /// The policy requires the extension and the mint lacks it. A violation.
+    RequiredMissing,
+    /// The policy prohibits the extension and the mint has it. A violation.
+    ProhibitedPresent,
+    /// The policy does not name the extension, treats unnamed ones as prohibited and the mint has it.
+    /// A violation.
+    UnlistedProhibited,
+    /// The policy does not name the extension and leaves unnamed ones out of scope. No claim is made.
+    UnlistedOutOfScope,
+    /// The observed name is not in the pinned declarable list. No claim is made.
+    UnknownName,
+}
+
+impl ConformanceKind {
+    /// Whether the difference breaks the declared policy.
+    pub fn is_violation(self) -> bool {
+        matches!(
+            self,
+            Self::RequiredMissing | Self::ProhibitedPresent | Self::UnlistedProhibited
+        )
+    }
+}
+
+/// One difference between an observed extension set and an issuer policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyConformance {
+    /// The extension name.
+    pub extension: String,
+    /// The kind of difference.
+    pub kind: ConformanceKind,
+}
+
+/// Compare observed mint extension names with a declared issuer policy's stances. An empty
+/// result means the observed set conforms. It does not assess the issuer's deployment, and
+/// names outside the policy's scope are reported, not judged.
+pub fn issuer_policy_conformance(
+    policy: &IssuerPolicyProfile,
+    observed_extensions: &[&str],
+) -> Vec<PolicyConformance> {
+    let observed: BTreeSet<&str> = observed_extensions.iter().copied().collect();
+    let mut out = Vec::new();
+    for declared in &policy.declared_extensions {
+        let present = observed.contains(declared.extension.as_str());
+        let kind = match (declared.stance, present) {
+            (ExtensionStance::Required, false) => Some(ConformanceKind::RequiredMissing),
+            (ExtensionStance::Prohibited, true) => Some(ConformanceKind::ProhibitedPresent),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            out.push(PolicyConformance {
+                extension: declared.extension.clone(),
+                kind,
+            });
+        }
+    }
+    let named: BTreeSet<&str> = policy
+        .declared_extensions
+        .iter()
+        .map(|d| d.extension.as_str())
+        .collect();
+    for name in observed.difference(&named) {
+        let kind = if !DECLARABLE_EXTENSIONS.contains(name) {
+            ConformanceKind::UnknownName
+        } else if policy.unlisted_extensions == UnlistedExtensions::Prohibited {
+            ConformanceKind::UnlistedProhibited
+        } else {
+            ConformanceKind::UnlistedOutOfScope
+        };
+        out.push(PolicyConformance {
+            extension: (*name).to_string(),
+            kind,
+        });
+    }
+    out
 }
 
 /// All invariants implemented by this crate (core set).
