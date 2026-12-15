@@ -651,3 +651,77 @@ fn x26_probes_without_builders_on_the_pinned_runtime() {
         .is_err()
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// framework-20: account lifecycle controls (X15 to X18). Every fixture is synthetic and every
+// expectation was observed on the pinned Token-2022 ELF.
+// ---------------------------------------------------------------------------------------------
+
+fn plain_plan() -> MintPlan {
+    MintPlan::new(6, vec![])
+}
+
+// ---- X15 NonTransferable -----------------------------------------------------------------------
+
+#[test]
+fn x15_non_transferable_mint_permits_initialization_and_minting_but_rejects_transfer() {
+    let e = env(&MintPlan::new(6, vec![MintExt::NonTransferable]));
+    assert_eq!(
+        sorted(e.h.mint_extension_types(&e.mint).unwrap()),
+        sorted(vec![ExtensionType::NonTransferable])
+    );
+    // Permitted: minting to an owner's account and holding the balance.
+    e.h.mint_to(&e.mint, &e.a, 10).unwrap();
+    assert_eq!((e.amount(&e.a), e.amount(&e.b)), (10, 0));
+    assert_eq!(e.h.mint_supply(&e.mint).unwrap(), 10);
+
+    // Expected denial: TransferChecked, with exact account bytes unchanged afterwards.
+    let a_before = e.h.raw_account(&e.a).unwrap();
+    let b_before = e.h.raw_account(&e.b).unwrap();
+    let rep = e.transfer(&e.a, &e.b, &e.alice, 1);
+    assert_eq!(code(&rep), Some(NON_TRANSFERABLE), "{rep:?}");
+    assert_eq!(e.h.raw_account(&e.a).unwrap(), a_before);
+    assert_eq!(e.h.raw_account(&e.b).unwrap(), b_before);
+    assert_eq!(e.h.mint_supply(&e.mint).unwrap(), 10);
+
+    // The denial does not depend on the amount: zero and the whole balance are both rejected.
+    for amount in [0, 10] {
+        let rep = e.transfer(&e.a, &e.b, &e.alice, amount);
+        assert_eq!(
+            code(&rep),
+            Some(NON_TRANSFERABLE),
+            "amount {amount}: {rep:?}"
+        );
+    }
+    assert_eq!((e.amount(&e.a), e.amount(&e.b)), (10, 0));
+}
+
+#[test]
+fn x15_non_transferable_balances_can_still_be_burned_and_the_control_mint_transfers() {
+    let e = env(&MintPlan::new(6, vec![MintExt::NonTransferable]));
+    e.h.mint_to(&e.mint, &e.a, 10).unwrap();
+    // Observed: burning is not blocked by NonTransferable.
+    let burn = ti::burn_checked(&tok(), &e.a, &e.mint, &e.alice, &[], 4, 6).unwrap();
+    assert_eq!(e.h.execute_logged(&burn).error, None);
+    assert_eq!(e.amount(&e.a), 6);
+    assert_eq!(e.h.mint_supply(&e.mint).unwrap(), 6);
+
+    // Control: the same sequence on a mint without the extension transfers normally.
+    let c = env(&plain_plan());
+    c.h.mint_to(&c.mint, &c.a, 10).unwrap();
+    let rep = c.transfer(&c.a, &c.b, &c.alice, 3);
+    assert_eq!(rep.error, None, "{rep:?}");
+    assert_eq!((c.amount(&c.a), c.amount(&c.b)), (7, 3));
+}
+
+#[test]
+fn x15_non_transferable_cannot_be_added_after_the_mint_is_initialized() {
+    let h = Harness::new();
+    let mint = h.create_mint_ext("m", &plain_plan()).unwrap();
+    let rep = h.execute_logged(&ti::initialize_non_transferable_mint(&tok(), &mint).unwrap());
+    assert!(
+        rep.error.is_some(),
+        "late initialization must fail: {rep:?}"
+    );
+    assert!(h.mint_extension_types(&mint).unwrap().is_empty());
+}
