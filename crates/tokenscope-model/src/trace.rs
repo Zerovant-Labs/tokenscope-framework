@@ -1173,6 +1173,38 @@ impl Campaign {
     }
 }
 
+/// Version of the OBSERVATION-1 resource measurement record.
+pub const RESOURCE_OBSERVATION_VERSION: u32 = 1;
+
+/// Collection boundary for resource measurements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceCollectionPoint {
+    /// One adapter run, from invocation through captured trace.
+    AdapterRun,
+    /// An independently measured child process through exit.
+    ChildProcessExit,
+}
+
+/// Measured resources, with units and availability recorded independently.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceObservation {
+    /// Resource measurement schema version.
+    pub schema_version: u32,
+    /// Boundary at which the measurements were taken.
+    pub collection_point: ResourceCollectionPoint,
+    /// Monotonic elapsed wall time in nanoseconds.
+    pub wall_time_ns: Evidence<u64>,
+    /// User CPU time in nanoseconds.
+    pub user_cpu_time_ns: Evidence<u64>,
+    /// System CPU time in nanoseconds.
+    pub system_cpu_time_ns: Evidence<u64>,
+    /// Peak resident memory in bytes.
+    pub peak_rss_bytes: Evidence<u64>,
+    /// Observed output in bytes. At AdapterRun this covers retained step log text.
+    pub output_bytes: Evidence<u64>,
+}
+
 /// Complete observation of one scenario run (setup succeeded).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionTrace {
@@ -1200,6 +1232,9 @@ pub struct ExecutionTrace {
     /// Optional PROVENANCE-1 v1 execution environment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<ExecutionEnvironment>,
+    /// Opt-in resource observation for this trace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<ResourceObservation>,
 
     /// Whether the campaign engine recorded at least one held or violated invariant verdict.
     /// Absent when the engine did not record applicability, including in older traces.
@@ -1229,6 +1264,7 @@ impl ExecutionTrace {
             observation_model: ObservationModel::Escrow,
             provenance: None,
             environment: None,
+            resources: None,
             has_applicable_verdicts: None,
             required_property_evidence: None,
         }
@@ -1252,6 +1288,7 @@ impl ExecutionTrace {
             observation_model: ObservationModel::Generic,
             provenance: None,
             environment: None,
+            resources: None,
             has_applicable_verdicts: None,
             required_property_evidence: None,
         }
