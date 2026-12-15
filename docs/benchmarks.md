@@ -294,6 +294,25 @@ The E20 receipts are accepted for same-runner comparison only. They establish no
 another host, extension, program or build profile. Hosted CI runners need their own repeated-run baseline. A
 composed input has not changed, so M04 is not required for this task.
 
+## D11 benchmark and evaluation methodology
+
+Report a benchmark in this order: runner identity, runtime identity, workload names with sample counts, the
+correctness checks that passed, the statistic with its noise, and the verdict. Compare two reports only when
+workload, hardware, runtime, repeated samples and correctness checks all match, as the
+[V22 comparability rules](#v22-comparability-of-benchmark-receipts) require. The
+[evaluation guide](guides/evaluation.md) covers claim types, the procedure and how to read each verdict.
+
+| Section above | Role | Use as a regression baseline |
+|---|---|---|
+| Historical single-worker benchmarks | One shared Linux VM, one logical CPU, October 2026 | No. Runner and fixtures differ from current runs |
+| Local worker comparison | One macOS arm64 CLI workload with three samples per worker count | No. Descriptive, from a product checkout |
+| E20 regression policy | Fixture-free workloads with exact CU and noise handling | Yes, on a matching runner only |
+| OBSERVATION-1 | Units and collection boundaries for resource fields | No. It defines measurements |
+
+Equivalent workloads for parallel runs need the same seed, scenario count, target build and output location rules.
+Fresh processes and an excluded first trial keep warm-up out of the samples. The worker comparison above follows
+that rule, and its reproduction commands live in the product repository.
+
 ## Verification records
 
 The [Framework CI workflow](../.github/workflows/ci.yml) records standalone tests.
