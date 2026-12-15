@@ -139,3 +139,12 @@ Fixture-dependent extension tests (CPI forwarder, transfer hook and the round 3 
 fixtures were built and verified as described above. A local run without them is not evidence for those rows.
 The pinned Token-2022 ELF predates `spl-token-2022-interface` 3.1.2, so interface rules newer than the ELF can
 disagree with the runtime. Treat each disagreement as inconclusive in the support page until an observation resolves it.
+
+## Sanitizer toolchain policy
+
+Framework pins Rust 1.99.0 stable for every build, test and CI job. AddressSanitizer needs a nightly compiler, which
+is outside that pin. A sanitizer run therefore needs a separately recorded nightly version, a supported host and the
+detached `fuzz/Cargo.lock`, and it never changes the product lock. On the pinned stable compiler `scripts/fuzz.sh` reports
+a sanitizer request as unverified and exits 3 without running. The recorded verification and the checklist are in the
+[fuzzing guide](../fuzz/README.md#compatible-sanitizer-setup-v13). The hosted CI smoke test remains a 30 second stable
+SanitizerCoverage run without a sanitizer.
