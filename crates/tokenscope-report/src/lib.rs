@@ -20,8 +20,8 @@ use tokenscope_model::evidence_view::{
     totals_view, validate_source,
 };
 use tokenscope_model::{
-    Campaign, ExecutionProvenance, Finding, ModelError, ObservationModel, OutcomeClass, RunRecord,
-    SCHEMA_VERSION, Severity, StepStatus, Totals,
+    Campaign, ExecutionProvenance, Finding, InstructionCoverageObservation, ModelError,
+    ObservationModel, OutcomeClass, RunRecord, SCHEMA_VERSION, Severity, StepStatus, Totals,
 };
 
 /// Version of the tool that produced a report.
@@ -49,6 +49,9 @@ pub struct RunSummary {
     /// Number of observed instruction rejections expected by the scenario, if a trace exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_rejections: Option<usize>,
+    /// Observed executed instruction locations. Absent when collection was unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction_coverage: Option<InstructionCoverageObservation>,
 }
 
 impl RunSummary {
@@ -975,6 +978,10 @@ fn build_report_from(report: &CampaignReport<'_>) -> Report {
                 provenance: r.trace.as_ref().and_then(|trace| trace.provenance.clone()),
                 has_applicable_verdicts: facts.has_applicable_verdicts,
                 expected_rejections: facts.expected_rejections,
+                instruction_coverage: r
+                    .trace
+                    .as_ref()
+                    .and_then(|trace| trace.instruction_coverage.clone()),
             })
             .collect(),
         findings: c.findings().cloned().collect(),
@@ -1568,3 +1575,117 @@ pub fn write_artifacts(c: &Campaign, out_dir: &Path) -> Result<Artifacts, Report
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod instruction_coverage_tests {
+    use super::*;
+    use tokenscope_model::{
+        Action, ExecutionTrace, INSTRUCTION_COVERAGE_VERSION, MintSpec, ObservedBinaryLocations,
+        Scenario, Snapshot,
+    };
+
+    fn run(name: &str, coverage: Option<InstructionCoverageObservation>) -> RunRecord {
+        let scenario = Scenario {
+            schema_version: SCHEMA_VERSION,
+            name: name.into(),
+            seed: 1,
+            target: "t".into(),
+            mint: MintSpec {
+                decimals: 0,
+                transfer_fee: None,
+            },
+            initial_balance: 1,
+            extensions: vec![],
+            actions: vec![Action::Deposit { amount: 1 }],
+        };
+        let mut trace = ExecutionTrace::new(scenario.id(), "t".into(), Snapshot::default(), vec![]);
+        trace.instruction_coverage = coverage;
+        RunRecord {
+            scenario_id: scenario.id(),
+            scenario,
+            outcome: OutcomeClass::Pass,
+            setup_error: None,
+            trace: Some(trace),
+            findings: vec![],
+        }
+    }
+
+    fn observation(truncated: bool) -> InstructionCoverageObservation {
+        InstructionCoverageObservation {
+            schema_version: INSTRUCTION_COVERAGE_VERSION,
+            runtime: Evidence::observed("synthetic-runtime 1".into()),
+            location_limit: 3,
+            truncated,
+            binaries: vec![ObservedBinaryLocations {
+                program_id: "SyntheticProgram111".into(),
+                elf_sha256: "a".repeat(64),
+                instruction_indices: vec![0, 4, 9],
+            }],
+        }
+    }
+
+    #[test]
+    fn report_carries_locations_truncation_and_binary_identity_and_keeps_missing_absent() {
+        let observed = observation(true);
+        let campaign = Campaign::new(
+            "t".into(),
+            1,
+            vec![run("with", Some(observed.clone())), run("without", None)],
+        );
+        let report = build_report(&campaign);
+        assert_eq!(report.runs[0].instruction_coverage, Some(observed));
+        assert_eq!(report.runs[1].instruction_coverage, None);
+        let json = render_json(&campaign);
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let coverage = &parsed["runs"][0]["instruction_coverage"];
+        assert_eq!(coverage["truncated"], true);
+        assert_eq!(coverage["binaries"][0]["elf_sha256"], "a".repeat(64));
+        assert!(parsed["runs"][1].get("instruction_coverage").is_none());
+        assert_eq!(Report::from_json(&json).unwrap(), report);
+    }
+
+    #[test]
+    fn campaigns_without_coverage_render_exactly_as_before() {
+        let campaign = Campaign::new("t".into(), 1, vec![run("without", None)]);
+        assert!(!render_json(&campaign).contains("instruction_coverage"));
+        let trace_json = campaign.runs[0].trace.as_ref().unwrap().to_json();
+        assert!(!trace_json.contains("instruction_coverage"));
+        assert!(ExecutionTrace::from_json(&trace_json).is_ok());
+    }
+
+    #[test]
+    fn malformed_coverage_is_rejected_when_a_saved_trace_is_read() {
+        let valid = observation(false);
+        let mut cases = vec![];
+        let mut c = valid.clone();
+        c.binaries[0].instruction_indices = vec![4, 4];
+        cases.push(c);
+        let mut c = valid.clone();
+        c.binaries[0].elf_sha256 = "A".repeat(64);
+        cases.push(c);
+        let mut c = valid.clone();
+        c.location_limit = 2;
+        cases.push(c);
+        cases.push(observation(true).tap_limit(5));
+        let mut c = valid.clone();
+        c.schema_version = 2;
+        cases.push(c);
+        for case in cases {
+            let run = run("bad", Some(case));
+            let json = run.trace.unwrap().to_json();
+            assert!(ExecutionTrace::from_json(&json).is_err());
+        }
+        let ok = run("ok", Some(valid)).trace.unwrap().to_json();
+        assert!(ExecutionTrace::from_json(&ok).is_ok());
+    }
+
+    trait TapLimit {
+        fn tap_limit(self, limit: u64) -> Self;
+    }
+    impl TapLimit for InstructionCoverageObservation {
+        fn tap_limit(mut self, limit: u64) -> Self {
+            self.location_limit = limit;
+            self
+        }
+    }
+}

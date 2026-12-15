@@ -25,10 +25,12 @@ pub use scenario::{
     Mismatch, Scenario, TransferFeeParams,
 };
 pub use trace::{
-    AccountRef, CampaignPropertyNamespace, ExecutionProvenance, ExecutionTrace, ObservationModel,
-    ObservedPrivilegeChange, ObservedProgramInvocation, ObservedStateDelta, ObservedValueFlow,
-    RequiredPropertyEvidence, RequiredPropertyOutcome, RequiredPropertyPosition,
-    RequiredPropertyRecord, Snapshot, StepObservation, StepRecord, StepStatus,
+    AccountRef, CampaignPropertyNamespace, ExecutionProvenance, ExecutionTrace,
+    INSTRUCTION_COVERAGE_VERSION, InstructionCoverageObservation, ObservationModel,
+    ObservedBinaryLocations, ObservedPrivilegeChange, ObservedProgramInvocation,
+    ObservedStateDelta, ObservedValueFlow, RequiredPropertyEvidence, RequiredPropertyOutcome,
+    RequiredPropertyPosition, RequiredPropertyRecord, Snapshot, StepObservation, StepRecord,
+    StepStatus,
 };
 
 /// Version of the persisted JSON formats produced by this crate (see `FORMAT.md`).

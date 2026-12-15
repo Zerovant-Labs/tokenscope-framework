@@ -116,6 +116,49 @@ pub struct SbfCoverage {
     pub locations: BTreeSet<SbfInstructionLocation>,
     /// At least one additional unique location was omitted due to the configured limit.
     pub truncated: bool,
+    /// Maximum number of unique locations the collector retains.
+    pub limit: usize,
+}
+
+#[cfg(feature = "sbf-coverage")]
+impl SbfCoverage {
+    /// Convert to the OBSERVATION-1 trace record. The caller names the runtime the locations
+    /// were collected under, or passes an unavailable or unknown value.
+    pub fn to_observation(
+        &self,
+        runtime: tokenscope_model::evidence_view::Evidence<String>,
+    ) -> tokenscope_model::InstructionCoverageObservation {
+        let mut binaries: Vec<tokenscope_model::ObservedBinaryLocations> = Vec::new();
+        // The set is ordered by program ID, digest and index, so equal binaries are adjacent.
+        for location in &self.locations {
+            let program_id = location.program_id.to_string();
+            let elf_sha256: String = location
+                .elf_sha256
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            match binaries.last_mut() {
+                Some(last) if last.program_id == program_id && last.elf_sha256 == elf_sha256 => {
+                    last.instruction_indices.push(location.pc)
+                }
+                _ => binaries.push(tokenscope_model::ObservedBinaryLocations {
+                    program_id,
+                    elf_sha256,
+                    instruction_indices: vec![location.pc],
+                }),
+            }
+        }
+        // Base58 text order can differ from key byte order, so order by the recorded identity.
+        binaries
+            .sort_by(|a, b| (&a.program_id, &a.elf_sha256).cmp(&(&b.program_id, &b.elf_sha256)));
+        tokenscope_model::InstructionCoverageObservation {
+            schema_version: tokenscope_model::INSTRUCTION_COVERAGE_VERSION,
+            runtime,
+            location_limit: self.limit as u64,
+            truncated: self.truncated,
+            binaries,
+        }
+    }
 }
 
 #[cfg(feature = "sbf-coverage")]
@@ -227,7 +270,10 @@ impl Harness {
         limit: NonZeroUsize,
     ) -> Self {
         let mut mollusk = Mollusk::new_debuggable(program_id, program_name, true);
-        let coverage = Rc::new(RefCell::new(SbfCoverage::default()));
+        let coverage = Rc::new(RefCell::new(SbfCoverage {
+            limit: limit.get(),
+            ..SbfCoverage::default()
+        }));
         mollusk.invocation_inspect_callback = Box::new(CoverageCollector {
             coverage: Rc::clone(&coverage),
             limit,
