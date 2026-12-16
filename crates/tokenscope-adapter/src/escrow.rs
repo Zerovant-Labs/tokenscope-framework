@@ -1,6 +1,6 @@
 //! Adapter for the demo escrow (vulnerable and corrected flavors).
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{borrow::Cow, collections::BTreeMap, path::PathBuf};
 
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
@@ -14,12 +14,13 @@ use tokenscope_model::{
     Snapshot, StepRecord, StepStatus,
 };
 
-use crate::runtime_dependency_lock_sha256;
+use crate::{registered_runtime_dependency_lock_sha256, runtime_dependency_lock_sha256};
 
 /// Escrow state account size; must match `demo_escrow::STATE_LEN`.
 const STATE_LEN: usize = 105;
 const OFF_RECORDED: usize = 97;
 const ESCROW_SEED: &[u8] = b"escrow";
+const HOOK_ELF: &str = "demo_hook.so";
 
 /// Accounts of a withdraw instruction (overridden one at a time by adversarial variants).
 #[derive(Clone, Copy)]
@@ -65,6 +66,27 @@ impl EscrowFlavor {
             Self::Corrected => "demo_escrow_corrected.so",
         }
     }
+
+    fn program_id(self) -> Pubkey {
+        derive_address(&format!("program/{}", self.target_id()))
+    }
+
+    fn validate_scenario(self, scenario: &Scenario) -> Result<(), ExecError> {
+        scenario
+            .validate()
+            .map_err(|e| EscrowAdapter::setup_err("validate-scenario", e))?;
+        if scenario.target != self.target_id() {
+            return Err(EscrowAdapter::setup_err(
+                "select-target",
+                format!(
+                    "scenario targets `{}` but adapter runs `{}`",
+                    scenario.target,
+                    self.target_id()
+                ),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Locate the directory holding built programs: `$TOKENSCOPE_PROGRAM_DIR`, else
@@ -94,6 +116,59 @@ pub struct EscrowAdapter {
     program_dir: PathBuf,
 }
 
+/// A built-in escrow and any required hook, snapshotted for campaign execution.
+pub struct PreparedEscrow {
+    flavor: EscrowFlavor,
+    program_id: Pubkey,
+    primary_elf: Box<[u8]>,
+    primary_elf_sha256: String,
+    hook_elf: Option<Box<[u8]>>,
+    lock_sha256: Option<&'static str>,
+}
+
+impl PreparedEscrow {
+    pub(crate) fn flavor(&self) -> EscrowFlavor {
+        self.flavor
+    }
+
+    /// The primary program address used by this escrow.
+    pub fn primary_program_id(&self) -> String {
+        self.program_id.to_string()
+    }
+
+    /// SHA-256 of the primary ELF that will execute.
+    pub fn primary_elf_sha256(&self) -> &str {
+        &self.primary_elf_sha256
+    }
+
+    /// The host's effective dependency lock digest at preparation time, if registered.
+    pub fn runtime_dependency_lock_sha256(&self) -> Option<&str> {
+        self.lock_sha256
+    }
+
+    pub(crate) fn run_prepared(&self, scenario: &Scenario) -> Result<ExecutionTrace, ExecError> {
+        self.flavor.validate_scenario(scenario)?;
+        if scenario.extensions.contains(&MintExtension::TransferHook) && self.hook_elf.is_none() {
+            return Err(EscrowAdapter::setup_err(
+                "load-program",
+                "transfer hook was not included in campaign preparation",
+            ));
+        }
+        EscrowAdapter::run_loaded(
+            scenario,
+            self.program_id,
+            &self.primary_elf,
+            &self.primary_elf_sha256,
+            || {
+                self.hook_elf.as_deref().map(Cow::Borrowed).ok_or_else(|| {
+                    EscrowAdapter::setup_err("load-program", "prepared transfer hook unavailable")
+                })
+            },
+            || self.lock_sha256.unwrap_or("unavailable").to_owned(),
+        )
+    }
+}
+
 impl EscrowAdapter {
     /// Adapter using [`default_program_dir`].
     pub fn new(flavor: EscrowFlavor) -> Self {
@@ -116,6 +191,28 @@ impl EscrowAdapter {
         self.flavor
     }
 
+    /// Validate all scenarios and snapshot the required executable bytes and effective lock.
+    /// Preparation does not create a harness or run any SVM instructions.
+    pub fn prepare_campaign(&self, scenarios: &[Scenario]) -> Result<PreparedEscrow, ExecError> {
+        for scenario in scenarios {
+            self.flavor.validate_scenario(scenario)?;
+        }
+        let primary_elf = self.read_elf(self.flavor.elf_name())?;
+        let hook_elf = scenarios
+            .iter()
+            .any(|scenario| scenario.extensions.contains(&MintExtension::TransferHook))
+            .then(|| self.read_elf(HOOK_ELF).map(Vec::into_boxed_slice))
+            .transpose()?;
+        Ok(PreparedEscrow {
+            flavor: self.flavor,
+            program_id: self.flavor.program_id(),
+            primary_elf_sha256: sha256_hex(&primary_elf),
+            primary_elf: primary_elf.into_boxed_slice(),
+            hook_elf,
+            lock_sha256: registered_runtime_dependency_lock_sha256(),
+        })
+    }
+
     fn setup_err(step: &str, detail: impl ToString) -> ExecError {
         ExecError::Setup {
             step: step.into(),
@@ -127,36 +224,41 @@ impl EscrowAdapter {
     /// (never a finding): the scenario was invalid, a program was missing, or the harness could
     /// not establish the initial state.
     pub fn run(&self, scenario: &Scenario) -> Result<ExecutionTrace, ExecError> {
-        scenario
-            .validate()
-            .map_err(|e| Self::setup_err("validate-scenario", e))?;
-        if scenario.target != self.flavor.target_id() {
-            return Err(Self::setup_err(
-                "select-target",
-                format!(
-                    "scenario targets `{}` but adapter runs `{}`",
-                    scenario.target,
-                    self.flavor.target_id()
-                ),
-            ));
-        }
-        let read_elf = |name: &str| {
-            let path = self.program_dir.join(name);
-            std::fs::read(&path).map_err(|e| {
-                Self::setup_err(
-                    "load-program",
-                    format!(
-                        "{}: {e} (build with scripts/build-programs.sh)",
-                        path.display()
-                    ),
-                )
-            })
-        };
-        let elf = read_elf(self.flavor.elf_name())?;
+        self.flavor.validate_scenario(scenario)?;
+        let elf = self.read_elf(self.flavor.elf_name())?;
+        Self::run_loaded(
+            scenario,
+            self.flavor.program_id(),
+            &elf,
+            &sha256_hex(&elf),
+            || self.read_elf(HOOK_ELF).map(Cow::Owned),
+            runtime_dependency_lock_sha256,
+        )
+    }
 
+    fn read_elf(&self, name: &str) -> Result<Vec<u8>, ExecError> {
+        let path = self.program_dir.join(name);
+        std::fs::read(&path).map_err(|e| {
+            Self::setup_err(
+                "load-program",
+                format!(
+                    "{}: {e} (build with scripts/build-programs.sh)",
+                    path.display()
+                ),
+            )
+        })
+    }
+
+    fn run_loaded<'elf>(
+        scenario: &Scenario,
+        program_id: Pubkey,
+        elf: &[u8],
+        elf_sha256: &str,
+        hook_elf: impl FnOnce() -> Result<Cow<'elf, [u8]>, ExecError>,
+        lock_sha256: impl FnOnce() -> String,
+    ) -> Result<ExecutionTrace, ExecError> {
         let mut h = Harness::new();
-        let program_id = derive_address(&format!("program/{}", self.flavor.target_id()));
-        h.load_program(&program_id, &elf);
+        h.load_program(&program_id, elf);
 
         // Mint with the requested extensions, initialized by real instructions.
         let token_program = spl_token_2022_interface::id();
@@ -191,11 +293,11 @@ impl EscrowAdapter {
         let decimals = scenario.mint.decimals;
         let mint = h.create_mint_ext("mint", &MintPlan::new(decimals, ext_plan))?;
         let mut loaded_programs = BTreeMap::from([
-            (program_id.to_string(), sha256_hex(&elf)),
+            (program_id.to_string(), elf_sha256.to_owned()),
             (token_program.to_string(), token_2022_elf_sha256()),
         ]);
         let hook = if hooked {
-            let hook_elf = read_elf("demo_hook.so")?;
+            let hook_elf = hook_elf()?;
             let fixture = h.install_demo_hook(&hook_elf, &mint)?;
             loaded_programs.insert(fixture.program_id.to_string(), sha256_hex(&hook_elf));
             Some(fixture)
@@ -353,7 +455,7 @@ impl EscrowAdapter {
             program_elf_sha256: loaded_programs,
             scenario_config_sha256: sha256_hex(scenario.to_json().as_bytes()),
             adapter_config_sha256: None,
-            runtime_dependency_lock_sha256: runtime_dependency_lock_sha256(),
+            runtime_dependency_lock_sha256: lock_sha256(),
         });
 
         let deposit_ix = |amount: u64, mint_key: Pubkey, vault_key: Pubkey, token_key: Pubkey| {

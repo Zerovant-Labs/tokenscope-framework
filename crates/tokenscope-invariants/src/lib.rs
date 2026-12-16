@@ -1742,7 +1742,7 @@ impl PropertyRequirements {
     ///
     /// For a declaration read with [`CompatibilityProfile::from_json`], each ledger also
     /// records the digest of those bytes and how the built-in escrow program and dependency lock
-    /// compared. The comparison happens after the run and does not stop it. Runtime and
+    /// compared. Unchecked execution records the comparison after the run. Runtime and
     /// issuer-policy identity are assessed separately.
     pub fn from_profile(profile: &CompatibilityProfile) -> Result<Self, ModelError> {
         profile.validate()?;
@@ -1783,6 +1783,12 @@ impl PropertyRequirements {
             lock_sha256: profile.runtime.dependency_lock_sha256.clone(),
         });
         Ok(requirements)
+    }
+
+    /// The expected target and dependency lock from the original declaration bytes, if known.
+    pub fn declared_identity(&self) -> Option<(&ProfileTarget, &str)> {
+        let declared = self.declaration.as_ref()?;
+        Some((&declared.target, &declared.lock_sha256))
     }
 }
 

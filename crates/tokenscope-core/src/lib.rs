@@ -14,7 +14,7 @@ use std::{
     thread,
 };
 
-use tokenscope_adapter::{EscrowAdapter, EscrowFlavor};
+use tokenscope_adapter::{EscrowAdapter, EscrowFlavor, ExecError};
 pub use tokenscope_adapter::{GenericBatchSpec, GenericSbfAdapter, TargetAdapter};
 use tokenscope_invariants::classify;
 pub use tokenscope_invariants::{
@@ -27,7 +27,8 @@ use tokenscope_model::trace::{
     IdentityMatch, RESOURCE_OBSERVATION_VERSION, ResourceCollectionPoint, ResourceObservation,
 };
 use tokenscope_model::{
-    Campaign, Finding, ObservationModel, OutcomeClass, RequiredPropertyRecord, RunRecord, Scenario,
+    Campaign, Finding, IdentityBinding, ObservationModel, OutcomeClass, RequiredPropertyRecord,
+    RunRecord, Scenario,
 };
 use tokenscope_shrinker::{ShrinkConfig, ShrinkError, ShrinkReport, shrink};
 
@@ -245,6 +246,27 @@ pub struct Engine {
     property_requirements: Option<Arc<PropertyRequirements>>,
     observe_resources: bool,
     adapters: BTreeMap<String, Arc<dyn TargetAdapter>>,
+}
+
+/// A checked campaign was refused before any scenario started.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum CheckedCampaignError {
+    /// Checked execution is available only for the built-in escrow targets.
+    #[error("checked campaigns do not support target `{0}`")]
+    UnsupportedTarget(String),
+    /// A scenario failed validation or a required executable could not be read.
+    #[error("escrow campaign preparation failed: {0}")]
+    Preparation(#[from] ExecError),
+    /// The prepared identity differs from the original declaration.
+    #[error("declaration {field} mismatch: expected `{expected}`, prepared `{actual}`")]
+    IdentityMismatch {
+        /// Declaration field with a known difference.
+        field: &'static str,
+        /// Value in the declaration.
+        expected: String,
+        /// Value observed during preparation.
+        actual: String,
+    },
 }
 
 impl Default for Engine {
@@ -561,6 +583,88 @@ impl Engine {
         Campaign::new(target.to_string(), seed, runs)
     }
 
+    /// Validate and prepare a built-in escrow campaign, then check its attached byte-derived
+    /// declaration before any setup instruction or worker dispatch. Registered adapter overrides
+    /// are only used by the unchecked entry points.
+    ///
+    /// A known mismatch returns an error. Missing identity can execute with the evidence still
+    /// unestablished. Assess declared scope and campaign disposition after execution.
+    /// `Ok(None)` represents cancellation and discards partial results.
+    pub fn run_campaign_checked(
+        &self,
+        target: &str,
+        seed: u64,
+        scenarios: &[Scenario],
+        jobs: NonZeroUsize,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<Campaign>, CheckedCampaignError> {
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let flavor = EscrowFlavor::from_target_id(target)
+            .ok_or_else(|| CheckedCampaignError::UnsupportedTarget(target.to_owned()))?;
+        let prepared = self.adapter(flavor).prepare_campaign(scenarios);
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let prepared = prepared?;
+        if let Some((declared, lock_sha256)) = self
+            .property_requirements
+            .as_deref()
+            .and_then(PropertyRequirements::declared_identity)
+        {
+            let program_id = prepared.primary_program_id();
+            for (field, expected, actual) in [
+                ("target_id", declared.target_id.as_str(), Some(target)),
+                (
+                    "program_id",
+                    declared.program_id.as_str(),
+                    Some(program_id.as_str()),
+                ),
+                (
+                    "elf_sha256",
+                    declared.elf_sha256.as_str(),
+                    Some(prepared.primary_elf_sha256()),
+                ),
+                (
+                    "dependency_lock_sha256",
+                    lock_sha256,
+                    prepared.runtime_dependency_lock_sha256(),
+                ),
+            ] {
+                if let Some(actual) = actual.filter(|&actual| actual != expected) {
+                    return Err(CheckedCampaignError::IdentityMismatch {
+                        field,
+                        expected: expected.to_owned(),
+                        actual: actual.to_owned(),
+                    });
+                }
+            }
+        }
+        Ok(Self::run_campaign_ordered(
+            target,
+            seed,
+            scenarios,
+            jobs,
+            cancelled,
+            |scenario| {
+                let mut run = self.run_scenario_with_adapter(scenario, &prepared);
+                if let Some(evidence) = run
+                    .trace
+                    .as_mut()
+                    .and_then(|trace| trace.required_property_evidence.as_mut())
+                {
+                    // A checked run with in-memory requirements cannot inherit the historical
+                    // interpretation reserved for ledgers without an identity claim.
+                    evidence
+                        .identity
+                        .get_or_insert(IdentityBinding::Unestablished);
+                }
+                run
+            },
+        ))
+    }
+
     /// Run a campaign with bounded local workers, preserving serial result order.
     ///
     /// A set cancellation flag stops workers before their next scenario. Running scenarios
@@ -573,6 +677,19 @@ impl Engine {
         jobs: NonZeroUsize,
         cancelled: &AtomicBool,
     ) -> Option<Campaign> {
+        Self::run_campaign_ordered(target, seed, scenarios, jobs, cancelled, |scenario| {
+            self.run_scenario(scenario)
+        })
+    }
+
+    fn run_campaign_ordered(
+        target: &str,
+        seed: u64,
+        scenarios: &[Scenario],
+        jobs: NonZeroUsize,
+        cancelled: &AtomicBool,
+        run: impl Fn(&Scenario) -> RunRecord + Sync,
+    ) -> Option<Campaign> {
         if cancelled.load(Ordering::Relaxed) {
             return None;
         }
@@ -580,7 +697,7 @@ impl Engine {
             chunk
                 .iter()
                 .take_while(|_| !cancelled.load(Ordering::Relaxed))
-                .map(|scenario| self.run_scenario(scenario))
+                .map(&run)
                 .collect::<Vec<_>>()
         };
         let workers = jobs.get().min(MAX_CAMPAIGN_JOBS).min(scenarios.len());

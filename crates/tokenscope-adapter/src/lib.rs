@@ -10,7 +10,7 @@ pub mod generic_checks;
 pub mod generic_sbf;
 pub mod strict_config;
 
-pub use escrow::{EscrowAdapter, EscrowFlavor, default_program_dir};
+pub use escrow::{EscrowAdapter, EscrowFlavor, PreparedEscrow, default_program_dir};
 pub use generic_checks::{
     CheckFinding, CheckLocation, CheckSpec, QuantitySpec, evaluate_checks, findings_to_sarif,
 };
@@ -26,7 +26,7 @@ pub use strict_config::{
     MAX_PROGRAM_BYTES, MAX_TOTAL_PROGRAM_BYTES, ProgramByteBudget, parse_strict_config,
     read_strict_config,
 };
-use tokenscope_executor::ExecError;
+pub use tokenscope_executor::ExecError;
 use tokenscope_model::evidence_view::Evidence;
 use tokenscope_model::trace::{ExecutionEnvironment, PROVENANCE_VERSION, RuntimeEnvironment};
 use tokenscope_model::{ExecutionTrace, Scenario};
@@ -74,10 +74,12 @@ pub fn set_runtime_dependency_lock_sha256(sha256: &'static str) -> Result<(), &'
     }
 }
 
+fn registered_runtime_dependency_lock_sha256() -> Option<&'static str> {
+    RUNTIME_DEPENDENCY_LOCK_SHA256.get().copied()
+}
+
 fn runtime_dependency_lock_sha256() -> String {
-    RUNTIME_DEPENDENCY_LOCK_SHA256
-        .get()
-        .copied()
+    registered_runtime_dependency_lock_sha256()
         .unwrap_or("unavailable")
         .to_owned()
 }
@@ -196,29 +198,63 @@ impl TargetAdapter for EscrowAdapter {
     }
 
     fn version(&self) -> AdapterVersion {
-        AdapterVersion {
-            name: "EscrowAdapter".to_string(),
-            version: "0.1.0".to_string(),
-            schema_version: tokenscope_model::SCHEMA_VERSION,
-        }
+        escrow_version()
     }
 
     fn capabilities(&self) -> AdapterCapabilities {
-        AdapterCapabilities {
-            raw_state_capture: false,
-            multi_instruction: true,
-            cpi_tracing: false,
-            multi_program: true,
-            custom_decoders: false,
-        }
+        escrow_capabilities()
     }
 
     fn description(&self) -> &str {
-        "Demo escrow adapter for Token-2022 adversarial testing"
+        ESCROW_DESCRIPTION
     }
 
     fn supported_targets(&self) -> Vec<&str> {
         vec!["demo-escrow-vulnerable", "demo-escrow-corrected"]
+    }
+}
+
+impl TargetAdapter for PreparedEscrow {
+    fn has_no_separate_adapter_config(&self) -> bool {
+        true
+    }
+
+    fn target_id(&self) -> &str {
+        self.flavor().target_id()
+    }
+
+    fn run(&self, scenario: &Scenario) -> Result<ExecutionTrace, ExecError> {
+        self.run_prepared(scenario)
+    }
+
+    fn version(&self) -> AdapterVersion {
+        escrow_version()
+    }
+
+    fn capabilities(&self) -> AdapterCapabilities {
+        escrow_capabilities()
+    }
+
+    fn description(&self) -> &str {
+        ESCROW_DESCRIPTION
+    }
+}
+
+const ESCROW_DESCRIPTION: &str = "Demo escrow adapter for Token-2022 adversarial testing";
+
+fn escrow_version() -> AdapterVersion {
+    AdapterVersion {
+        name: "EscrowAdapter".to_string(),
+        version: "0.1.0".to_string(),
+        schema_version: tokenscope_model::SCHEMA_VERSION,
+    }
+}
+
+fn escrow_capabilities() -> AdapterCapabilities {
+    AdapterCapabilities {
+        multi_instruction: true,
+        multi_program: true,
+        ..AdapterCapabilities::default()
     }
 }
 
