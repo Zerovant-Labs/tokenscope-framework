@@ -359,6 +359,36 @@ pub struct RequiredPropertyEvidence {
     pub observation_sha256: String,
     /// Required campaign registry properties.
     pub properties: Vec<RequiredPropertyRecord>,
+    /// SHA-256 of the exact declaration bytes the requirements were read from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declaration_sha256: Option<String>,
+    /// How this trace's program and build identity compared with that declaration.
+    /// Recorded together with `declaration_sha256`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<IdentityBinding>,
+}
+
+/// Recorded program and build identity of a trace against its declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentityBinding {
+    /// The declared program digest and dependency lock digest both matched.
+    Bound,
+    /// A recorded digest differs, or the declared program was not among those loaded.
+    Mismatched,
+    /// A digest needed for the comparison was not recorded.
+    Unestablished,
+}
+
+/// Whether evidence names the same declaration bytes as a reader's copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclarationMatch {
+    /// Both digests are known and equal.
+    Matching,
+    /// Both digests are known and differ.
+    Mismatched,
+    /// The evidence or the reader's copy has no digest.
+    Unavailable,
 }
 
 /// Namespace of the required properties recorded by the campaign engine.
@@ -370,9 +400,34 @@ pub enum CampaignPropertyNamespace {
 }
 
 impl RequiredPropertyEvidence {
-    /// Whether all required positions have a verdict or an authorized, evidenced exclusion.
+    /// Compare the recorded declaration digest with a declaration read from bytes. This says
+    /// nothing about program identity or whether the ledger still matches its trace.
+    pub fn declaration_match(&self, profile: &CompatibilityProfile) -> DeclarationMatch {
+        match (
+            self.declaration_sha256.as_deref().and_then(sha256_identity),
+            profile.declaration_sha256(),
+        ) {
+            (Some(recorded), Some(expected)) if recorded == expected => DeclarationMatch::Matching,
+            (Some(_), Some(_)) => DeclarationMatch::Mismatched,
+            _ => DeclarationMatch::Unavailable,
+        }
+    }
+
+    /// False when the ledger names a declaration but is not bound to it. A ledger that names
+    /// none makes no identity claim and returns true.
+    pub fn permits_acceptance(&self) -> bool {
+        match (&self.declaration_sha256, self.identity) {
+            (None, None) => true,
+            (Some(digest), Some(IdentityBinding::Bound)) => sha256_identity(digest).is_some(),
+            _ => false,
+        }
+    }
+
+    /// Whether all required positions have a verdict or an authorized, evidenced exclusion,
+    /// in a ledger that [permits acceptance](Self::permits_acceptance).
     pub fn is_complete(&self) -> bool {
-        !self.properties.is_empty()
+        self.permits_acceptance()
+            && !self.properties.is_empty()
             && self
                 .properties
                 .iter()
@@ -620,6 +675,12 @@ pub struct PropertyCatalogRun {
     pub has_applicable_verdicts: Evidence<bool>,
     /// Source declaration identity for the bound required records.
     pub profile: Evidence<VersionedId>,
+    /// Declaration digest of a ledger that reads against its trace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declaration_sha256: Option<String>,
+    /// Recorded program and build identity of that ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<IdentityBinding>,
     /// Source observation digest for the bound records.
     pub observation_sha256: Evidence<String>,
     /// Per-property evidence. No declared history remains unknown.
@@ -648,6 +709,10 @@ pub enum CatalogEvidenceGap {
     ObservationDigestMismatch,
     /// The declaration has an invalid or ambiguous identity or position.
     InvalidDeclaration,
+    /// The trace ran a program or build the named declaration does not declare.
+    IdentityMismatched,
+    /// The ledger names a declaration without an established identity binding.
+    IdentityUnestablished,
 }
 
 /// Reference to a saved finding, independently of required-property positions.
@@ -790,6 +855,8 @@ impl PropertyCatalogRun {
             scenario_config_matches: Evidence::Unknown,
             has_applicable_verdicts: Evidence::Unknown,
             profile: Evidence::Unknown,
+            declaration_sha256: None,
+            identity: None,
             observation_sha256: Evidence::Unknown,
             properties: Evidence::Unknown,
             evidence_gap: None,
@@ -874,7 +941,17 @@ impl PropertyCatalogRun {
             self.evidence_gap = Some(CatalogEvidenceGap::InvalidDeclaration);
         } else if trace.observation_sha256() != ledger.observation_sha256 {
             self.evidence_gap = Some(CatalogEvidenceGap::ObservationDigestMismatch);
+        } else if !ledger.permits_acceptance() {
+            self.declaration_sha256 = ledger.declaration_sha256.clone();
+            self.identity = ledger.identity;
+            self.evidence_gap = Some(if ledger.identity == Some(IdentityBinding::Mismatched) {
+                CatalogEvidenceGap::IdentityMismatched
+            } else {
+                CatalogEvidenceGap::IdentityUnestablished
+            });
         } else {
+            self.declaration_sha256 = ledger.declaration_sha256.clone();
+            self.identity = ledger.identity;
             self.profile = Evidence::observed(VersionedId {
                 id: ledger.profile_id.clone(),
                 version: ledger.profile_version.clone(),
@@ -900,6 +977,11 @@ impl PropertyCatalogRun {
         model: ObservationModel,
     ) -> Option<&'a [PropertyCatalogEntry]> {
         let provenance = self.provenance.value()?;
+        // A declaration read from bytes accepts only evidence that names those bytes, and
+        // evidence that names a declaration is not accepted without them.
+        if profile.declaration_sha256() != self.declaration_sha256.as_deref() {
+            return None;
+        }
         if self.scenario_config_matches.value() != Some(&true)
             || self.target.value() != Some(&profile.target.target_id)
             || self.observation_model.value() != Some(&model)
@@ -1560,6 +1642,8 @@ impl ExecutionTrace {
             profile_version: profile_version.into(),
             observation_sha256: self.observation_sha256(),
             properties: Vec::new(),
+            declaration_sha256: None,
+            identity: None,
         }
     }
 

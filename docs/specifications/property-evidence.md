@@ -40,6 +40,8 @@ For completeness, start with an explicit versioned set of required properties an
 
 ## Campaign property catalog
 
+A ledger may also name its declaration bytes and record whether program and build identity matched them. A ledger that names a declaration without being bound to it has no accepted properties. [Declaration identity](declaration-identity.md)
+
 Q23 derives a standalone `campaign_property_catalog` with `schema_version: 1` from a saved campaign. The catalog retains the original target, campaign and scenario IDs, ordered run position and finding references. Its `source_campaign_sha256` hashes the canonical typed campaign JSON without a trailing newline. Each scoped run references the versioned declaration and the observation digest from Q04. The catalog reader checks its own kind and version. Existing campaign and report artifacts keep their ARTIFACT-1 schemas.
 
 | Count per property and run | Meaning |

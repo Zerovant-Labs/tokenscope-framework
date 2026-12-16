@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ModelError, ObservationModel, evidence_view::Evidence};
+use crate::{ModelError, ObservationModel, evidence_view::Evidence, trace::evidence_sha256};
 
 /// Version of the PROFILE-1 document format.
 pub const PROFILE_VERSION: u32 = 1;
@@ -133,6 +133,25 @@ pub enum ProfileArtifactKind {
     CompatibilityProfile,
 }
 
+/// Identity of the exact bytes a declaration was read from. Only
+/// [`CompatibilityProfile::from_json`] sets it. It does not take part in equality.
+#[derive(Debug, Clone, Default)]
+pub struct DeclarationSource(Option<SourceDigests>);
+
+#[derive(Debug, Clone)]
+struct SourceDigests {
+    bytes: String,
+    content: String,
+}
+
+impl PartialEq for DeclarationSource {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for DeclarationSource {}
+
 /// Versioned PROFILE-1 declaration. Reading a declaration validates its shape
 /// and identity fields. The disposition belongs to a separate assessment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,9 +177,25 @@ pub struct CompatibilityProfile {
     pub validity: ProfileValidity,
     /// Required PROPERTY-1 identities and evaluation positions.
     pub required_properties: Vec<ProfileRequirement>,
+    /// Source identity, never serialized. Use `Default::default()` when building a value.
+    #[serde(skip)]
+    pub source: DeclarationSource,
 }
 
 impl CompatibilityProfile {
+    /// SHA-256 of the exact bytes this declaration was read from. `None` when the value was
+    /// built or deserialized some other way, or changed after it was read.
+    pub fn declaration_sha256(&self) -> Option<&str> {
+        let source = self.source.0.as_ref()?;
+        (self.content_sha256()? == source.content).then_some(source.bytes.as_str())
+    }
+
+    fn content_sha256(&self) -> Option<String> {
+        serde_json::to_vec(self)
+            .ok()
+            .map(|bytes| evidence_sha256(&bytes))
+    }
+
     /// Read the discriminator and schema version before validating a v1 profile.
     pub fn from_json(input: &str) -> Result<Self, ModelError> {
         #[derive(Deserialize)]
@@ -172,8 +207,12 @@ impl CompatibilityProfile {
         match header.kind {
             ProfileArtifactKind::CompatibilityProfile => check_version(header.schema_version)?,
         }
-        let profile: Self = serde_json::from_str(input).map_err(malformed)?;
+        let mut profile: Self = serde_json::from_str(input).map_err(malformed)?;
         profile.validate()?;
+        profile.source = DeclarationSource(profile.content_sha256().map(|content| SourceDigests {
+            bytes: evidence_sha256(input.as_bytes()),
+            content,
+        }));
         Ok(profile)
     }
 
@@ -672,6 +711,7 @@ impl IssuerPolicyProfile {
             return invalid("runtime is not among the supported versions");
         }
         let bound = CompatibilityProfile {
+            source: Default::default(),
             kind: ProfileArtifactKind::CompatibilityProfile,
             schema_version: PROFILE_VERSION,
             profile,
@@ -841,6 +881,7 @@ mod tests {
 
     fn profile() -> CompatibilityProfile {
         CompatibilityProfile {
+            source: Default::default(),
             kind: ProfileArtifactKind::CompatibilityProfile,
             schema_version: PROFILE_VERSION,
             profile: VersionedId {
