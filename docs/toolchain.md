@@ -120,9 +120,17 @@ both controls.
 | --- | --- | --- | --- |
 | Pinned graph, Darwin 27.3 arm64 | Corrected corpus case | Pass | Pass in both independent captures. Canonical SHA-256 `a65f3a26551010e64c77951fcdd4529649984a806ff298351c8e4ebfd01a02d4`. |
 | Pinned graph, Darwin 27.3 arm64 | Vulnerable corpus case | Invariant violation | Invariant violation in both independent captures. Canonical SHA-256 `e105bab7bb2984844a85cc70d848c974145132d592940165cf29ccbb7b0542f5`. |
-| Pinned graph, Ubuntu x86-64 | Corrected and vulnerable cases | Pass and invariant violation | Unmeasured in the local review. The hosted workflow retains the result and identity for each executed check. |
+| Pinned graph, hosted Ubuntu 24.04 x86-64 | Corrected corpus case | Pass | Pass in [run 49481748025](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/49481748025) at `6cb6062`. Canonical SHA-256 `a65f3a26551010e64c77951fcdd4529649984a806ff298351c8e4ebfd01a02d4`, equal to Darwin. |
+| Pinned graph, hosted Ubuntu 24.04 x86-64 | Vulnerable corpus case | Invariant violation | Invariant violation in the same run. Canonical SHA-256 `e105bab7bb2984844a85cc70d848c974145132d592940165cf29ccbb7b0542f5`, equal to Darwin. |
 | Other Mollusk, compiler or feature-set revisions | Corrected and vulnerable cases | Same declared case expectations | Unmeasured. |
 | Local Agave validator | Validator fidelity controls | Separate transaction-level expectations | See the E13 evidence when available. |
+
+The Ubuntu rows record the E11 and E12 hosted capture of 2026-12-15, which this table omitted when first published.
+Raw JSON differs from Darwin only in `host_os` and `host_arch`. The Ubuntu raw SHA-256 digests are
+`1802ebe1c1b86ace644596472dccdd54bfae161ca8c3c640986d8467a53cf42e` (corrected) and
+`9707726955a3269267a70689c531b427bd5746fcf48975e7a630244790c86e64` (vulnerable). The V14 verifier also passed
+against the saved Darwin and downloaded Ubuntu directories ([PR #12](https://github.com/Zerovant-Labs/tokenscope-framework/pull/12)).
+The local Agave control used Agave 3.1.11 (`f3d3324c`), a different runtime from the pinned graph.
 
 Linux CI captures these controls during its existing workspace test command
 and retains the small synthetic receipt and campaign JSON as

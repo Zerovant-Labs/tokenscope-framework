@@ -462,7 +462,7 @@ needs its own inventory, composition matrix and dated evidence, so these results
 | Compiler | Rust 1.99.0 (`b940084d7`), [toolchain file](../rust-toolchain.toml) | Pinned |
 | macOS arm64 (Darwin) | Extension tests without SBF fixtures, local run 2026-12-16: `ext_compat` 31 of 32, `ext_cpi_guard` 4, `ext_default_state` 15, `ext_delegates` 7, `ext_memo_transfer` 8, `ext_multisig` 8, `ext_pausable` 9, `ext_pointers` 19, `transfer_fee` 18. The one `ext_compat` failure is the fixture-dependent round 3 test | Observed locally |
 | macOS arm64, SBF-fixture tests | `ext_cpi_forwarder` (13), `ext_transfer_hook` (13) and `round3_extensions_compose_pointers_fees_memo_and_cpi_guard` need the built fixtures. They were not run in the 2026-12-16 session because Anza platform-tools v1.58 is absent and the fixtures were not built. The X06 results above come from the framework-19 session that built them | Not measured in this session |
-| Linux x86-64 (Ubuntu 24.04) | The [CI workflow](../.github/workflows/ci.yml) builds the fixtures and runs `cargo test --locked --workspace`. Cite the workflow run of the exact revision before relying on it | Per run, not recorded here |
+| Linux x86-64 (Ubuntu 24.04) | [Run 49909578526](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/49909578526) at `517d5d4`, 2026-12-16 UTC, with built fixtures: `ext_compat` 33, `ext_cpi_forwarder` 13, `ext_cpi_guard` 4, `ext_default_state` 15, `ext_delegates` 7, `ext_memo_transfer` 8, `ext_multisig` 8, `ext_pausable` 9, `ext_pointers` 19, `ext_transfer_hook` 13, `transfer_fee` 18, all passed | Measured on hosted CI |
 | Other OS or architecture | None | Unmeasured |
 | `sbf-coverage` feature | Opt-in, exercised only by `ext_memo_transfer` in CI. Not part of the support statements | Out of scope |
 | Local Agave validator or mainnet | Not used for the extension rows | Out of scope |
@@ -488,31 +488,32 @@ or host is a different row and starts as untested.
 | Engine | `mollusk-svm` 0.16.2, debug profile | Cargo pin |
 | Compiler | Rust 1.99.0 | [toolchain file](../rust-toolchain.toml) |
 | Host measured | macOS (Darwin) arm64 | Local run 2026-12-16 |
-| Host not measured | Linux x86-64 for the 2026-12-16 additions | Hosted workflow run required |
+| Host measured | Linux x86-64 (Ubuntu 24.04) | [Hosted run 49909578526](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/49909578526) at `517d5d4`, including the SBF-fixture tests |
+| Host not measured | Every other operating system and architecture | None |
 
-Evidence state: **Accepted** means merged to `main` through a reviewed pull request. **Submitted** means the
-tests exist on a pull request that has not been accepted, so the row must be read as pending until that
-merge and the repository lead's M04 decision. No M04 run is recorded here.
+Evidence state: **Measured** means the tests are merged to `main` and passed on the hosts above. **Unsupported**
+means no support is claimed. **Not measured** means no test exists for the row. None of these states is an owner
+acceptance of the implementing task; acceptance is recorded separately, and this page does not record it.
 
 | Extension or combination | Expected result on this identity | Expected rejection | Evidence state |
 |---|---|---|---|
-| TransferFeeConfig, withheld fees, harvest and withdrawal | Fee arithmetic, 2-epoch delay, authority control | `OwnerMismatch` 4, `TransferFeeExceedsMaximum` 30, `FeeMismatch` 32, `NoAuthorityExists` 29 | Accepted |
-| Freeze and thaw, DefaultAccountState | Lifecycle, rotation, renunciation, fee and pause compositions | `AccountFrozen` 17, `MintCannotFreeze` 16, `OwnerMismatch` 4 | Accepted |
-| Pausable | Transfer, mint and burn gated, authority rotation and renunciation | `MintPaused` 67, `OwnerMismatch` 4 | Accepted |
-| TransferHook (fixture hook) | Two layouts resolve, seven classified unsupported | Hook `Custom(100)`, `NotEnoughAccountKeys`, unchanged state | Accepted. Fixture tests not re-run on 2026-12-16 |
-| CPI Guard, Memo, Delegates, PermanentDelegate, Multisig | As in the sections above | `CpiGuard*` 41 to 47, `NoMemo` 36, `OwnerMismatch` 4 | Accepted. Fixture tests not re-run on 2026-12-16 |
-| Pointers (metadata, group, member) | Initialization, update, rotation, coexistence | `OwnerMismatch` 4, `NoAuthorityExists` 29 | Accepted |
-| NonTransferable | Mint and burn permitted, transfer denied | `NonTransferable` 37 | Submitted (X15) |
-| ImmutableOwner | Owner change denied, mutable control succeeds | `ImmutableOwner` 34 | Submitted (X16) |
-| MintCloseAuthority | Closes at zero supply with the authority | `MintHasSupply` 28, `OwnerMismatch` 4 | Submitted (X17) |
-| Account closure and reallocation | Lamport-conserving closure, exact reallocation, rollback | `NonNativeHasBalance` 11, `AccountHasWithheldTransferFees` 35 | Submitted (X18) |
-| InterestBearingConfig | Display amounts at stated clocks and rates | `OwnerMismatch` 4 | Submitted (X19) |
-| ScaledUiAmount | Truncating display conversion, scheduled multiplier | `OwnerMismatch` 4, zero multiplier rejected | Submitted (X20) |
-| TokenMetadata | Record contents and update authority apart from the pointer | 901952959 to 901952962, 22, 51 | Submitted (X21) |
-| TokenGroup, TokenGroupMember | Size limits, numbering, immutability | 3406457176 to 3406457181, 22, 51 | Submitted (X22) |
-| All 66 pairs of the 12 builder-backed mint extensions | 65 accepted, 1 rejected | `InvalidExtensionCombination` 51 | Accepted |
+| TransferFeeConfig, withheld fees, harvest and withdrawal | Fee arithmetic, 2-epoch delay, authority control | `OwnerMismatch` 4, `TransferFeeExceedsMaximum` 30, `FeeMismatch` 32, `NoAuthorityExists` 29 | Measured |
+| Freeze and thaw, DefaultAccountState | Lifecycle, rotation, renunciation, fee and pause compositions | `AccountFrozen` 17, `MintCannotFreeze` 16, `OwnerMismatch` 4 | Measured |
+| Pausable | Transfer, mint and burn gated, authority rotation and renunciation | `MintPaused` 67, `OwnerMismatch` 4 | Measured |
+| TransferHook (fixture hook) | Two layouts resolve, seven classified unsupported | Hook `Custom(100)`, `NotEnoughAccountKeys`, unchanged state | Measured. Fixture tests passed on hosted Linux; not re-run on macOS on 2026-12-16 |
+| CPI Guard, Memo, Delegates, PermanentDelegate, Multisig | As in the sections above | `CpiGuard*` 41 to 47, `NoMemo` 36, `OwnerMismatch` 4 | Measured. Fixture tests passed on hosted Linux; not re-run on macOS on 2026-12-16 |
+| Pointers (metadata, group, member) | Initialization, update, rotation, coexistence | `OwnerMismatch` 4, `NoAuthorityExists` 29 | Measured |
+| NonTransferable | Mint and burn permitted, transfer denied | `NonTransferable` 37 | Measured (X15) |
+| ImmutableOwner | Owner change denied, mutable control succeeds | `ImmutableOwner` 34 | Measured (X16) |
+| MintCloseAuthority | Closes at zero supply with the authority | `MintHasSupply` 28, `OwnerMismatch` 4 | Measured (X17) |
+| Account closure and reallocation | Lamport-conserving closure, exact reallocation, rollback | `NonNativeHasBalance` 11, `AccountHasWithheldTransferFees` 35 | Measured (X18) |
+| InterestBearingConfig | Display amounts at stated clocks and rates | `OwnerMismatch` 4 | Measured (X19) |
+| ScaledUiAmount | Truncating display conversion, scheduled multiplier | `OwnerMismatch` 4, zero multiplier rejected | Measured (X20) |
+| TokenMetadata | Record contents and update authority apart from the pointer | 901952959 to 901952962, 22, 51 | Measured (X21) |
+| TokenGroup, TokenGroupMember | Size limits, numbering, immutability | 3406457176 to 3406457181, 22, 51 | Measured (X22) |
+| All 66 pairs of the 12 builder-backed mint extensions | 65 accepted, 1 rejected | `InvalidExtensionCombination` 51 | Measured |
 | Combinations of three or more extensions beyond the named sets | Untested | Not applicable | Not measured |
-| Confidential transfer extensions, `PermissionedBurn` | Unsupported | `InvalidInstruction` 12 for `PermissionedBurn` | Accepted (inventory) |
+| Confidential transfer extensions, `PermissionedBurn` | Unsupported | `InvalidInstruction` 12 for `PermissionedBurn` | Unsupported (inventory) |
 
 Official constraints tracked. These come from `check_for_invalid_mint_extension_combinations` in interface
 3.1.2 and are compared with the runtime in the composition matrix:
@@ -530,6 +531,9 @@ Stale statements corrected in this revision: the freeze-authority and pause-auth
 (framework-18), the TransferHook scope that predates the classified layouts (framework-19), and the
 "untested" and "unsupported" labels for NonTransferable, ImmutableOwner, MintCloseAuthority, interest
 accrual, UI-amount behavior, TokenMetadata and TokenGroup, which the framework-20 and framework-21 tests now cover.
+
+Corrected on 2026-12-17: rows X15 to X22 no longer read as pending, because their pull requests are merged, and
+Linux x86-64 is recorded as measured. The 2026-12-16 macOS observations above are unchanged.
 
 ## Version caveat
 
