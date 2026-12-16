@@ -30,10 +30,14 @@ CORPUS="$ROOT/fuzz/corpus/$TARGET"
 case "$SANITIZER" in
   none) SAN_FLAGS="" ;;
   address)
-    if ! echo 'fn main() {}' | rustc -Zsanitizer=address --target "$HOST" --crate-type bin -o /dev/null - >/dev/null 2>&1; then
+    # rustc creates temporary files beside its output, so the probe needs a writable directory.
+    PROBE=$(mktemp -d)
+    if ! echo 'fn main() {}' | rustc -Zsanitizer=address --target "$HOST" --crate-type bin -o "$PROBE/probe" - >/dev/null 2>&1; then
+      rm -rf "$PROBE"
       echo "unverified: AddressSanitizer is unsupported by $(rustc --version) on $HOST (needs a nightly compiler and a supported host)" >&2
       exit 3
     fi
+    rm -rf "$PROBE"
     SAN_FLAGS="-Zsanitizer=address" ;;
   *) echo "TOKENSCOPE_FUZZ_SANITIZER must be none or address" >&2; exit 2 ;;
 esac
