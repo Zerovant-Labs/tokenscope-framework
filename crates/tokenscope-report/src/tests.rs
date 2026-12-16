@@ -1037,7 +1037,7 @@ fn text_report_escapes_untrusted_strings() {
     let c = hostile_campaign();
     let text = render_text(&c);
     assert_no_raw_controls(&text);
-    assert!(text.contains(r"a\nFORGED\r\x1b[2J\u{9b}\u{202e}\u{2028}`<b>|[x](y)    z"));
+    assert!(text.contains(r"a\nFORGED\r\x1b[2J\u{9b}\u{202e}\u{2028}`<b>|[x](y)\tz"));
     for finding in c.findings() {
         assert_no_raw_controls(&render_finding_text(finding));
     }
@@ -1069,4 +1069,12 @@ fn escaping_keeps_ordinary_text_and_structured_formats() {
     let hostile = hostile_campaign();
     let report: Report = serde_json::from_str(&render_json(&hostile)).unwrap();
     assert_eq!(report.runs[0].name, HOSTILE);
+}
+
+#[test]
+fn text_report_shows_invisible_characters_and_space_runs() {
+    let mut c = campaign();
+    c.runs[0].scenario.name = "a   pass\u{200b}\u{2060}\u{feff} b".into();
+    let text = render_text(&c);
+    assert!(text.contains(r"a \x20\x20pass\u{200b}\u{2060}\u{feff} b"));
 }

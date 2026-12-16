@@ -1211,26 +1211,33 @@ fn outcome_label(o: OutcomeClass) -> &'static str {
     }
 }
 
-/// Make an artifact string safe to print on one line: controls, line separators and
-/// direction overrides become visible escapes, and tabs become spaces.
+/// Make an artifact string safe to print on one line: controls, line separators, direction
+/// overrides and invisible spacing become visible escapes. So does every space after the
+/// first in a run, so that a value cannot imitate the report's columns.
 fn visible(value: &str) -> String {
     let mut shown = String::with_capacity(value.len());
+    let mut after_space = false;
     for ch in value.chars() {
         match ch {
-            '\t' => shown.push_str("    "),
+            ' ' if after_space => shown.push_str("\\x20"),
+            '\t' => shown.push_str("\\t"),
             '\n' => shown.push_str("\\n"),
             '\r' => shown.push_str("\\r"),
             '\0'..='\x1f' | '\x7f' => write!(shown, "\\x{:02x}", u32::from(ch)).unwrap(),
             '\u{80}'..='\u{9f}'
             | '\u{61c}'
+            | '\u{200b}'
             | '\u{200e}'
             | '\u{200f}'
             | '\u{2028}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}' => {
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}' => {
                 write!(shown, "\\u{{{:x}}}", u32::from(ch)).unwrap();
             }
             _ => shown.push(ch),
         }
+        after_space = ch == ' ';
     }
     shown
 }
