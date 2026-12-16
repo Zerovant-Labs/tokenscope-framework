@@ -4,6 +4,8 @@ Framework owns the profile declaration and the disposition of a scoped assessmen
 
 ## Declaration
 
+A declaration read from bytes accepts only evidence recorded under those bytes with matching program and build identity. [Declaration identity](declaration-identity.md)
+
 A standalone JSON declaration has `kind: "compatibility_profile"` and `schema_version: 1`. The `profile.id` and `profile.version` identify an immutable declaration. This version is independent of the artifact schema and the PROPERTY-1 definition versions.
 
 | Field | Meaning |

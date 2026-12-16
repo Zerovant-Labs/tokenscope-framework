@@ -652,6 +652,12 @@ pub struct RequiredPropertiesView {
     pub profile_version: String,
     /// Digest binding this evidence to the observed steps.
     pub observation_sha256: String,
+    /// SHA-256 of the exact declaration bytes, when the producer recorded it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub declaration_sha256: Option<String>,
+    /// Recorded program and build identity against that declaration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::IdentityBinding>,
     /// Whether every required position is accounted for.
     pub complete: bool,
     /// Whether all supported required expectations were satisfied.
@@ -1209,6 +1215,8 @@ fn project_required(
         profile_id: scoped.profile_id,
         profile_version: scoped.profile_version,
         observation_sha256: scoped.observation_sha256,
+        declaration_sha256: scoped.declaration_sha256,
+        identity: scoped.identity,
         complete,
         satisfied: Evidence::optional(satisfied, Evidence::Unknown),
         applicable_positions: count(applicable_positions as u128),
@@ -1862,6 +1870,18 @@ fn check_saved_traces(
             (!scope.is_empty()).then_some(scope)
         }
         match (requirements(left), requirements(right)) {
+            _ if left.declaration_sha256 != right.declaration_sha256
+                && left.declaration_sha256.is_some()
+                && right.declaration_sha256.is_some() =>
+            {
+                result.issue(run, "required_properties", Incompatible)
+            }
+            _ if left.declaration_sha256 != right.declaration_sha256
+                || !left.permits_acceptance()
+                || !right.permits_acceptance() =>
+            {
+                result.issue(run, "required_properties", Unavailable)
+            }
             (Some(a), Some(b)) if a == b => {}
             (Some(_), Some(_)) => result.issue(run, "required_properties", Incompatible),
             _ => result.issue(run, "required_properties", Unavailable),

@@ -818,6 +818,7 @@ fn redact_run(run: &RunRecord) -> RedactedRun {
             .required_property_evidence
             .as_ref()
             .filter(|evidence| evidence.observation_sha256 == trace.observation_sha256())
+            .filter(|evidence| evidence.permits_acceptance())
     });
     let required_positions = match (trace, evidence) {
         (Some(trace), Some(evidence)) => evidence

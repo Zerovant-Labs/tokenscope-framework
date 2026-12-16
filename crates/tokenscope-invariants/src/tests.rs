@@ -1453,6 +1453,7 @@ mod property_catalog_tests {
         let evidence = trace.required_property_evidence.as_mut().unwrap();
         evidence.observation_sha256 = digest;
         let profile = CompatibilityProfile {
+            source: Default::default(),
             kind: ProfileArtifactKind::CompatibilityProfile,
             schema_version: PROFILE_VERSION,
             profile: VersionedId {

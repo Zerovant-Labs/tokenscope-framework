@@ -17,8 +17,9 @@ use tokenscope_model::compatibility_profile::{
     ProfileScope, PropertyIdentity, PropertyProducer, UnlistedExtensions,
 };
 use tokenscope_model::{
-    Action, ExecutionTrace, Finding, ModelError, ObservationModel, OutcomeClass, Reproduction,
-    SCHEMA_VERSION, Scenario, Severity, StateDelta, StepObservation, StepRecord, StepStatus,
+    Action, ExecutionProvenance, ExecutionTrace, Finding, IdentityBinding, ModelError,
+    ObservationModel, OutcomeClass, Reproduction, SCHEMA_VERSION, Scenario, Severity, StateDelta,
+    StepObservation, StepRecord, StepStatus,
 };
 
 /// Documentation of one invariant.
@@ -1671,6 +1672,44 @@ pub struct PropertyRequirements {
     model: ObservationModel,
     scenario_ids: Option<BTreeSet<String>>,
     properties: Vec<RequiredProperty>,
+    declaration: Option<DeclaredIdentity>,
+}
+
+/// What a declaration read from bytes says about identity.
+#[derive(Debug, Clone)]
+struct DeclaredIdentity {
+    sha256: String,
+    program_id: String,
+    elf_sha256: String,
+    lock_sha256: String,
+}
+
+impl DeclaredIdentity {
+    /// Compare with the digests the adapter recorded for the programs it loaded.
+    fn binding(&self, provenance: Option<&ExecutionProvenance>) -> IdentityBinding {
+        let digest = |value: &str| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        };
+        let program = provenance.and_then(|p| {
+            match p.program_elf_sha256.get(&self.program_id) {
+                Some(value) => digest(value).then(|| *value == self.elf_sha256),
+                // Other programs were recorded, so the declared one was not loaded.
+                None => (!p.program_elf_sha256.is_empty()).then_some(false),
+            }
+        });
+        let lock = provenance
+            .map(|p| p.runtime_dependency_lock_sha256.as_str())
+            .filter(|value| digest(value))
+            .map(|value| value == self.lock_sha256);
+        match (program, lock) {
+            (Some(false), _) | (_, Some(false)) => IdentityBinding::Mismatched,
+            (Some(true), Some(true)) => IdentityBinding::Bound,
+            _ => IdentityBinding::Unestablished,
+        }
+    }
 }
 
 impl PropertyRequirements {
@@ -1725,11 +1764,16 @@ impl PropertyRequirements {
             model,
             scenario_ids: None,
             properties,
+            declaration: None,
         })
     }
 
     /// Record a PROFILE-1 campaign declaration only for its named scenarios.
-    /// Assessment of binary, runtime and issuer-policy identity is separate.
+    ///
+    /// For a declaration read with [`CompatibilityProfile::from_json`], each ledger also
+    /// records the digest of those bytes and how the trace's program and dependency lock
+    /// compared. The comparison happens after the run and does not stop it. Runtime and
+    /// issuer-policy identity are assessed separately.
     pub fn from_profile(profile: &CompatibilityProfile) -> Result<Self, ModelError> {
         profile.validate()?;
         let ProfileScope::Campaign {
@@ -1763,6 +1807,12 @@ impl PropertyRequirements {
             properties,
         )?;
         requirements.scenario_ids = Some(scenario_ids.iter().cloned().collect());
+        requirements.declaration = profile.declaration_sha256().map(|sha256| DeclaredIdentity {
+            sha256: sha256.into(),
+            program_id: profile.target.program_id.clone(),
+            elf_sha256: profile.target.elf_sha256.clone(),
+            lock_sha256: profile.runtime.dependency_lock_sha256.clone(),
+        });
         Ok(requirements)
     }
 }
@@ -1940,6 +1990,10 @@ impl InvariantRegistry {
             &requirements.profile_id,
             &requirements.profile_version,
         );
+        if let Some(declared) = &requirements.declaration {
+            evidence.declaration_sha256 = Some(declared.sha256.clone());
+            evidence.identity = Some(declared.binding(trace.provenance.as_ref()));
+        }
         for requirement in &requirements.properties {
             let record = evidence.require(
                 &requirement.property_id,
