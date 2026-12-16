@@ -22,8 +22,9 @@ pub use generic_sbf::{
 };
 use std::sync::OnceLock;
 pub use strict_config::{
-    ConfigDiagnostic, ConfigError, ConfigErrorKind, MAX_CONFIG_DOCUMENT_BYTES, MAX_PROGRAM_BYTES,
-    MAX_TOTAL_PROGRAM_BYTES, ProgramByteBudget, parse_strict_config, read_strict_config,
+    ConfigDiagnostic, ConfigError, ConfigErrorKind, MAX_CONFIG_DOCUMENT_BYTES, MAX_CONFIG_VALUES,
+    MAX_PROGRAM_BYTES, MAX_TOTAL_PROGRAM_BYTES, ProgramByteBudget, parse_strict_config,
+    read_strict_config,
 };
 use tokenscope_executor::ExecError;
 use tokenscope_model::evidence_view::Evidence;

@@ -13,7 +13,7 @@ returns an equal value for every accepted document.
 
 | Code | Rejected input |
 |---|---|
-| `too_large` | A document over 32 MiB |
+| `too_large` | A document over 32 MiB, or with more than 262144 JSON values |
 | `syntax` | Anything other than one JSON value: comments, a byte-order mark, trailing data, invalid UTF-8, nesting past the `serde_json` limit |
 | `duplicate_key` | An object that repeats a key, at any depth |
 | `schema` | A missing field, a wrong type, or a struct written as an array |
@@ -79,7 +79,38 @@ replaces `elf_path` with an empty string, should stay on the legacy reader.
 loading only. They are not compute, memory or time limits on execution, and
 nothing here isolates a program.
 
-Parsing memory grows well past the document size. A 32 MiB document made almost
-entirely of small numbers peaked at about 1.8 GB resident and took about two
-seconds in a release build on an Apple silicon Mac. A consumer with a tighter
-memory budget should pass a smaller input.
+## Parsing resource limits
+
+Two independent limits apply. `MAX_CONFIG_DOCUMENT_BYTES` stays at 32 MiB.
+`MAX_CONFIG_VALUES` allows 262144 JSON values: every object, array and scalar,
+not counting keys. It is checked during the first scan, before the typed value
+is built. Memory follows the number of values more than the number of bytes,
+while large strings such as `data_hex` cost about their own size.
+
+The value limit is a new rejection: a document under 32 MiB that holds more
+values is refused with `too_large`, and the legacy reader still accepts it. The
+tracked example and demo specs hold a few hundred values each. A consumer should
+show the message as it stands, so the two limits are not confused.
+
+### Measurements
+
+Peak resident memory of one reader call per process, from
+`examples/strict_config_memory.rs`, release build, Apple silicon Mac. "Before"
+is the reader without the value limit. Peaks include the input document, which
+the baseline run (generator only) puts at 34 MiB for most 32 MiB cases and
+66 MiB for `string`.
+
+| Case | Input | Before | After |
+|---|---|---|---|
+| `numbers`: one array of zeros | 32 MiB | 1188 MiB, 1.9 s, accepted | 44 MiB, `too_large` |
+| `calls`: empty call objects | 32 MiB | 3039 MiB, 10.2 s, accepted | 44 MiB, `too_large` |
+| `accounts`: minimal accounts | 32 MiB | 3554 MiB, 7.9 s, rejected | 124 MiB, `too_large` |
+| `unknown`: distinct unknown keys | 32 MiB | 607 MiB, 2.4 s, rejected | 65 MiB, `too_large` |
+| `string`: one `data_hex` | 32 MiB | 146 MiB, 0.1 s, accepted | 146 MiB, 0.1 s, accepted |
+| `scaled-numbers`: 250000 zeros | 0.5 MB | 20 MiB | 20 MiB |
+| `scaled-calls`: 250000 empty calls | 0.75 MB | 234 MiB | 234 MiB |
+| `scaled-accounts`: 125000 accounts | 1.6 MB | 423 MiB | 423 MiB |
+
+These are synthetic shapes on one platform, not a proven upper bound. Allow
+well over 423 MiB where a document combines many small objects with large
+strings. The limit bounds this reader only; it is not a process memory limit.

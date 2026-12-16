@@ -30,6 +30,13 @@ pub const MAX_PROGRAM_BYTES: u64 = 16 * 1024 * 1024;
 /// Largest sum of all program files a consumer should load for one document (64 MiB).
 pub const MAX_TOTAL_PROGRAM_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Most JSON values (objects, arrays and scalars; keys are not counted) in one document.
+///
+/// Parsing memory follows the number of values more than the number of bytes: 32 MiB of minimal
+/// objects is millions of heap structures. This bounds that separately from the byte budget, so
+/// large strings such as account data are not affected.
+pub const MAX_CONFIG_VALUES: usize = 256 * 1024;
+
 const MAX_DIAGNOSTICS: usize = 32;
 // A valid document needs far fewer: only fields left out of serialization at their default.
 const MAX_FIELD_PROBES: usize = 256;
@@ -41,7 +48,7 @@ const MAX_TEXT: usize = 256;
 pub enum ConfigErrorKind {
     /// The document could not be read.
     Io,
-    /// A document or program byte budget was exceeded.
+    /// A document byte, document value or program byte budget was exceeded.
     TooLarge,
     /// The bytes are not one well-formed JSON value.
     Syntax,
@@ -244,16 +251,39 @@ fn child(path: &str, key: &str) -> String {
     format!("{path}/{}", clip(key).replace('~', "~0").replace('/', "~1"))
 }
 
-/// Builds a [`Value`] while refusing repeated keys, which `Value` itself would silently merge.
-struct Unique<'a> {
+/// Why the first scan stopped, when the cause is not a JSON syntax error.
+struct Refusal {
+    kind: ConfigErrorKind,
     path: String,
-    duplicate: &'a mut Option<String>,
 }
+
+/// State shared down the first scan.
+#[derive(Default)]
+struct Scan {
+    /// Position of the value being read; a path string is only built to report a problem.
+    at: Vec<Step>,
+    values: usize,
+    refusal: Option<Refusal>,
+}
+
+/// Builds a [`Value`] while refusing repeated keys, which `Value` itself would silently merge,
+/// and stopping at [`MAX_CONFIG_VALUES`] before anything larger is allocated.
+struct Unique<'a>(&'a mut Scan);
 
 impl<'de> DeserializeSeed<'de> for Unique<'_> {
     type Value = Value;
 
     fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+        self.0.values += 1;
+        if self.0.values > MAX_CONFIG_VALUES {
+            self.0.refusal = Some(Refusal {
+                kind: ConfigErrorKind::TooLarge,
+                path: String::new(),
+            });
+            return Err(D::Error::custom(format!(
+                "document holds more than {MAX_CONFIG_VALUES} JSON values"
+            )));
+        }
         d.deserialize_any(self)
     }
 }
@@ -291,27 +321,30 @@ impl<'de> Visitor<'de> for Unique<'_> {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
         let mut items = Vec::new();
-        while let Some(item) = seq.next_element_seed(Unique {
-            path: format!("{}/{}", self.path, items.len()),
-            duplicate: &mut *self.duplicate,
-        })? {
-            items.push(item);
+        loop {
+            self.0.at.push(Step::Index(items.len()));
+            let item = seq.next_element_seed(Unique(&mut *self.0))?;
+            self.0.at.pop();
+            match item {
+                Some(item) => items.push(item),
+                None => return Ok(Value::Array(items)),
+            }
         }
-        Ok(Value::Array(items))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
         let mut object = Map::new();
         while let Some(key) = map.next_key::<String>()? {
-            let path = child(&self.path, &key);
+            self.0.at.push(Step::Key(key.clone()));
             if object.contains_key(&key) {
-                *self.duplicate = Some(path);
+                self.0.refusal = Some(Refusal {
+                    kind: ConfigErrorKind::DuplicateKey,
+                    path: pointer(&self.0.at),
+                });
                 return Err(A::Error::custom("duplicate object key"));
             }
-            let value = map.next_value_seed(Unique {
-                path,
-                duplicate: &mut *self.duplicate,
-            })?;
+            let value = map.next_value_seed(Unique(&mut *self.0))?;
+            self.0.at.pop();
             object.insert(key, value);
         }
         Ok(Value::Object(object))
@@ -319,16 +352,13 @@ impl<'de> Visitor<'de> for Unique<'_> {
 }
 
 fn parse_unique(bytes: &[u8]) -> Result<Value, ConfigError> {
-    let mut duplicate = None;
+    let mut scan = Scan::default();
     let mut de = serde_json::Deserializer::from_slice(bytes);
-    let seed = Unique {
-        path: String::new(),
-        duplicate: &mut duplicate,
-    };
-    seed.deserialize(&mut de)
+    Unique(&mut scan)
+        .deserialize(&mut de)
         .and_then(|value| de.end().map(|()| value))
-        .map_err(|e| match duplicate {
-            Some(path) => at_position(ConfigErrorKind::DuplicateKey, &path, &e),
+        .map_err(|e| match scan.refusal {
+            Some(refusal) => at_position(refusal.kind, &refusal.path, &e),
             None => at_position(ConfigErrorKind::Syntax, "", &e),
         })
 }
@@ -406,6 +436,7 @@ fn reject_unknown_fields(document: &mut Value, spec: &GenericBatchSpec) -> Resul
         &mut missing,
         &mut report,
     );
+    drop(output);
 
     // A key can be absent from the output because the schema omits a default value. No schema
     // field accepts a fraction, so a defined field rejects one and an unknown field ignores it.
