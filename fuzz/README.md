@@ -82,16 +82,20 @@ it prints `unverified: ...` and exits 3. It never falls back to an unsanitized r
 |---|---|---|---|
 | SanitizerCoverage only (`sanitizer=none`), `parse_scenario`, 20 s, seed 7 | rustc 1.99.0 (`b940084d7`) stable | aarch64-apple-darwin | Completed. 1,007,814 executions in 21 s, edge coverage 2,003, 24 seed files to a 1,662-entry corpus, no crash or artifact |
 | AddressSanitizer requested, `parse_scenario` | rustc 1.99.0 stable | aarch64-apple-darwin | **Unverified.** The compiler rejects `-Zsanitizer=address` (stable). The script exited 3 before building |
-| AddressSanitizer on a nightly compiler | None installed here | None | **Unverified.** No nightly toolchain was available. The script's enabled path and `cargo +nightly fuzz` have not been run on any host |
+| AddressSanitizer on a nightly compiler, 2026-12-15 | None installed then | None | **Unverified** at that date. No nightly toolchain was available |
+| AddressSanitizer, all eight wrappers, 2026-12-17 | rustc 1.102.0-nightly (`995a63205`) | aarch64-apple-darwin | Completed. See [the sanitizer run](#compatible-sanitizer-setup-v13) |
 
 Seed corpus for this run: 24 files, SHA-256 of the sorted file digests
 `ca70148b62bb286bb1f7abee12dc28560109c596d9d3570606952a28187fad0f`. The script reads the committed seeds and writes new
 inputs to a scratch directory.
 
-Reading the results: the stable run shows that the parser body survives about a million mutated inputs under
-SanitizerCoverage with debug assertions on. It does not show absence of memory errors that AddressSanitizer would catch.
-Safe Rust and the pinned parser dependencies reduce that class of defect, but this record does not measure it. Any
-sanitizer claim stays unverified until a supported configuration has run.
+Reading the results: the 2026-12-15 stable run shows that the parser body survives about a million mutated inputs under
+SanitizerCoverage with debug assertions on. It says nothing about memory errors. AddressSanitizer evidence is the
+2026-12-17 run below and applies only to the configuration recorded there.
+
+The probe behind the script's "unverified" result used to write to `/dev/null`. `rustc` creates temporary files beside
+its output, so the probe failed with any compiler on macOS, including a nightly one. It now writes to a temporary
+directory. The stable result above is unchanged: stable still rejects the sanitizer and exits 3.
 
 ## Sustained first-party run (V12)
 
@@ -129,30 +133,78 @@ script revision that lacked the seed and configuration record, so I discarded it
 
 ## Compatible sanitizer setup (V13)
 
-Date 2026-12-15. This section records what a supported AddressSanitizer run needs, what was checked on this host and
-what stays unverified. No sanitizer run took place.
+Date 2026-12-17. AddressSanitizer ran on all eight wrappers. Inputs are the committed seed corpus and mutations of it.
+No on-chain program code or external target was instrumented or fuzzed.
 
-| Check | Result |
+### Configuration
+
+| Item | Value |
 |---|---|
-| Pinned compiler: [`rust-toolchain.toml`](../rust-toolchain.toml) and CI use Rust 1.99.0 stable | AddressSanitizer is not available there. `rustc -Zsanitizer=address` and `cargo fuzz build parse_scenario` both fail with "the option `Z` is only accepted on the nightly compiler" |
-| Installed toolchains | 1.84.0, 1.93.1, 1.98.0, 1.98.1, 1.99.0 and stable. No nightly |
-| `cargo-fuzz` | 0.13.2 is installed. It adds `-Zsanitizer=address`, so it needs a nightly compiler |
-| `scripts/fuzz.sh` with `TOKENSCOPE_FUZZ_SANITIZER=address` | Exits 3 with "unverified" on this setup. Its enabled path has not run |
-| Host | aarch64-apple-darwin. Upstream support for AddressSanitizer on this target was not checked against a toolchain here |
-| Fuzz dependency lock | [`fuzz/Cargo.lock`](Cargo.lock) is detached and pins `libfuzzer-sys` 0.4.13. [R12](../docs/dependency-review.md#r12--detached-dependency-scopes) reviewed it, and the Dalek 4.1.3 advisory still applies to it |
+| Source | Framework `50425c1d1cfd5f2bbed8545c1249974d32f16942` with the probe fix in `scripts/fuzz.sh` |
+| Compiler | rustc 1.102.0-nightly, `995a63205eff9820d50bcdd66137a222c8f67cc2` (toolchain `nightly-2026-12-15`, LLVM 23.1.7), `rust-src` |
+| Host and target | aarch64-apple-darwin, macOS 27.3 |
+| Sanitizer | `-Zsanitizer=address` with the SanitizerCoverage flags and `-Cdebug-assertions` set by the script |
+| Standard library | Rebuilt and instrumented with `CARGO_UNSTABLE_BUILD_STD=std,panic_unwind` |
+| Dalek backend | `serial`, as emitted by the `curve25519-dalek` build script on this target |
+| Lock | Detached `fuzz/Cargo.lock`, `--locked`, SHA-256 `fadbe0ac24d2bda6e96cbdb36ac1cac67d22214c5e4c4e727b2e2ca208b1e570` |
+| Runtime options | `ASAN_OPTIONS` unset. Leak detection is not listed as supported on this target and was not enabled |
+| `cargo-fuzz` | 0.13.2. `cargo fuzz build parse_scenario` succeeds with this nightly; the runs below used `scripts/fuzz.sh` |
 
-### Requirements for a supported run
+The [Rust sanitizer documentation](https://doc.rust-lang.org/beta/unstable-book/compiler-flags/sanitizer.html) lists
+AddressSanitizer for aarch64-apple-darwin, and the
+[cargo-fuzz setup guide](https://rust-fuzz.github.io/book/cargo-fuzz/setup.html) requires a nightly compiler.
 
-1. A nightly compiler selected by an exact dated version, recorded with the result. It sits outside the pinned
-   Rust 1.99.0 toolchain, so installing it is a decision for the repository lead, not part of a routine run.
-2. A host the compiler lists as supporting AddressSanitizer. Record `rustc -vV` and the host triple.
-3. The detached `fuzz/Cargo.lock` with `--locked`, and no change to `Cargo.lock` or the product lock.
-4. For `replay_scenario` with the `engine` feature on nightly, set `--cfg curve25519_dalek_backend="serial"`, as
-   described in the dependency review, because the AVX-512 backend in Dalek 4.1.3 is affected.
-5. The same bounded procedure as V12 with the `fuzz-config:` record showing `sanitizer=address`.
-6. Treat every other configuration as unverified: a stable compiler, an unlisted host, or a toolchain whose
-   sanitizer runtime fails to link.
+Instrumentation checks: each fuzz binary links the ASan runtime library and contains `__asan_` symbols. A separate
+control program with a deliberate one-byte heap over-read, built with the same compiler and flag, was stopped with
+`heap-buffer-overflow`.
 
-Decision: the sustained sanitizer run is not authorized or run here. The stable SanitizerCoverage results in V12 stand
-for what they measure and say nothing about memory errors an AddressSanitizer run would find. Do not describe the
-first-party targets as sanitizer-verified until a run records the configuration above.
+### Results
+
+A 10 second smoke run of every wrapper (without the rebuilt standard library) completed first. The sustained run then
+repeated the V12 procedure: 60 s per wrapper, seed 7, `-max_len=65536`, in sequence.
+
+| Target | Seed files / bytes (digest prefix) | Executions | Edge cov (start -> end) | Corpus (end) | Peak RSS | Crashes and ASan reports |
+|---|---|---:|---|---:|---:|---:|
+| `parse_scenario` | 24 / 9,760 (`ca70148b62bb`) | 923,201 | 1,306 -> 3,252 | 1,876 | 721 MB | 0 |
+| `parse_finding` | 8 / 18,766 (`24178da00b97`) | 884,125 | 1,168 -> 3,236 | 1,761 | 620 MB | 0 |
+| `parse_campaign` | 1 / 27,669 (`58e1eac5986e`) | 636,684 | 2,595 -> 5,302 | 1,864 | 673 MB | 0 |
+| `parse_corpus_case` | 2 / 1,246 (`d7feac84b00a`) | 914,427 | 1,037 -> 2,937 | 1,694 | 759 MB | 0 |
+| `evaluate_trace` | 6 / 21,211 (`2341dc2667d0`) | 800,482 | 1,618 -> 3,684 | 1,822 | 718 MB | 0 |
+| `shrink_scenario` | 24 / 9,760 (`ca70148b62bb`) | 846,966 | 938 -> 2,914 | 1,873 | 687 MB | 0 |
+| `reference_model_scenario` | 24 / 9,760 (`ca70148b62bb`) | 894,488 | 799 -> 2,821 | 1,821 | 776 MB | 0 |
+| `replay_scenario` | 6 / 2,047 (`f4990098a8a7`) | 285,716 | 7,469 -> 9,040 | 1,284 | 502 MB | 0 |
+
+Total: 6,186,089 executions. Edge counts and execution rates are not comparable with V12, because instrumentation
+differs. `replay_scenario` ran with the `engine` feature and SBF fixtures that passed `scripts/verify-programs.py`.
+
+### Reproducing
+
+Run from the repository root. The two `export` lines for `RUSTUP_HOME` and `CARGO_HOME` keep the nightly toolchain out
+of the normal installation; `rustup` must already be on `PATH`.
+
+```sh
+export RUSTUP_HOME="$(mktemp -d)" CARGO_HOME="$(mktemp -d)"
+rustup toolchain install nightly-2026-12-15 --profile minimal --component rust-src --no-self-update
+export RUSTUP_TOOLCHAIN=nightly-2026-12-15
+export CARGO_UNSTABLE_BUILD_STD=std,panic_unwind
+export TOKENSCOPE_FUZZ_SANITIZER=address TOKENSCOPE_FUZZ_SEED=7
+export TOKENSCOPE_PROGRAM_DIR="$PWD/target/sbf-programs"  # replay_scenario only
+for t in parse_scenario parse_finding parse_campaign parse_corpus_case \
+         evaluate_trace shrink_scenario reference_model_scenario replay_scenario; do
+  scripts/fuzz.sh "$t" 60 || break
+done
+```
+
+### Dependency policy
+
+`Cargo.lock`, `fuzz/Cargo.lock`, `rust-toolchain.toml` and the workspace manifests are unchanged. The CI `audit` job
+passed on the source revision, including its review of the detached fuzz lock. `cargo audit` was not rerun locally. The
+Dalek 4.1.3 and unmaintained-package findings recorded in
+[R12](../docs/dependency-review.md#r12--detached-dependency-scopes) still apply.
+
+### Limits
+
+This is about eight minutes of fuzzing on one host and one compiler. A clean run makes no claim that the components
+are free of memory errors. On-chain SBF code, native code compiled by build scripts, leak detection and every other
+host, including x86-64 Linux, remain unverified. CI still runs stable without a sanitizer. A run with a different
+compiler or host needs its own record.

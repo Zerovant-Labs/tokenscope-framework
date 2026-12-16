@@ -161,6 +161,7 @@ extension for this exact identity. Notes for reproducing it:
 Framework pins Rust 1.99.0 stable for every build, test and CI job. AddressSanitizer needs a nightly compiler, which
 is outside that pin. A sanitizer run therefore needs a separately recorded nightly version, a supported host and the
 detached `fuzz/Cargo.lock`, and it never changes the product lock. On the pinned stable compiler `scripts/fuzz.sh` reports
-a sanitizer request as unverified and exits 3 without running. The recorded verification and the checklist are in the
+a sanitizer request as unverified and exits 3 without running. A recorded AddressSanitizer run on aarch64-apple-darwin
+with `nightly-2026-12-15`, its isolated installation steps and its limits are in the
 [fuzzing guide](../fuzz/README.md#compatible-sanitizer-setup-v13). The hosted CI smoke test remains a 30 second stable
 SanitizerCoverage run without a sanitizer.
