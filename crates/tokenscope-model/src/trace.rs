@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::compatibility_profile::{
     CompatibilityProfile, ObservedProfileContext, PROFILE_VERSION, ProfileAssessment,
-    ProfileEvidence, ProfileScope, PropertyIdentity, PropertyProducer, VersionedId,
+    ProfileEvidence, ProfileScope, ProfileTarget, PropertyIdentity, PropertyProducer, VersionedId,
 };
 use crate::evidence_view::Evidence;
 use crate::{Action, Campaign, ModelError, OutcomeClass, RawSnapshot, RunRecord, SCHEMA_VERSION};
@@ -372,11 +372,11 @@ pub struct RequiredPropertyEvidence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IdentityBinding {
-    /// The declared program digest and dependency lock digest both matched.
+    /// The declared primary program ID, ELF digest and dependency lock digest matched.
     Bound,
-    /// A recorded digest differs, or the declared program was not among those loaded.
+    /// An identified primary program or a known digest did not match.
     Mismatched,
-    /// A digest needed for the comparison was not recorded.
+    /// The required program or build identity could not be established.
     Unestablished,
 }
 
@@ -413,8 +413,9 @@ impl RequiredPropertyEvidence {
         }
     }
 
-    /// False when the ledger names a declaration but is not bound to it. A ledger that names
-    /// none makes no identity claim and returns true.
+    /// Check the recorded binding fields in isolation. Historical ledgers return true.
+    /// Readers with a trace should also check its recorded identity, and readers with a
+    /// declaration should validate that identity against the declaration itself.
     pub fn permits_acceptance(&self) -> bool {
         match (&self.declaration_sha256, self.identity) {
             (None, None) => true,
@@ -941,30 +942,30 @@ impl PropertyCatalogRun {
             self.evidence_gap = Some(CatalogEvidenceGap::InvalidDeclaration);
         } else if trace.observation_sha256() != ledger.observation_sha256 {
             self.evidence_gap = Some(CatalogEvidenceGap::ObservationDigestMismatch);
-        } else if !ledger.permits_acceptance() {
-            self.declaration_sha256 = ledger.declaration_sha256.clone();
-            self.identity = ledger.identity;
-            self.evidence_gap = Some(if ledger.identity == Some(IdentityBinding::Mismatched) {
-                CatalogEvidenceGap::IdentityMismatched
-            } else {
-                CatalogEvidenceGap::IdentityUnestablished
-            });
         } else {
             self.declaration_sha256 = ledger.declaration_sha256.clone();
-            self.identity = ledger.identity;
-            self.profile = Evidence::observed(VersionedId {
-                id: ledger.profile_id.clone(),
-                version: ledger.profile_version.clone(),
-            });
-            self.observation_sha256 = Evidence::observed(ledger.observation_sha256.clone());
-            self.properties = Evidence::observed(
-                ledger
-                    .properties
-                    .iter()
-                    .map(|property| PropertyCatalogEntry::from_property(trace, property))
-                    .collect(),
-            );
-            return;
+            self.identity = trace.required_property_identity();
+            self.evidence_gap = match self.identity {
+                Some(IdentityBinding::Mismatched) => Some(CatalogEvidenceGap::IdentityMismatched),
+                Some(IdentityBinding::Unestablished) => {
+                    Some(CatalogEvidenceGap::IdentityUnestablished)
+                }
+                _ => {
+                    self.profile = Evidence::observed(VersionedId {
+                        id: ledger.profile_id.clone(),
+                        version: ledger.profile_version.clone(),
+                    });
+                    self.observation_sha256 = Evidence::observed(ledger.observation_sha256.clone());
+                    self.properties = Evidence::observed(
+                        ledger
+                            .properties
+                            .iter()
+                            .map(|property| PropertyCatalogEntry::from_property(trace, property))
+                            .collect(),
+                    );
+                    return;
+                }
+            };
         }
         self.profile = Evidence::Unavailable;
         self.properties = Evidence::Unavailable;
@@ -974,22 +975,33 @@ impl PropertyCatalogRun {
     fn matching_properties<'a>(
         &'a self,
         profile: &CompatibilityProfile,
+        declaration_sha256: Option<&str>,
         model: ObservationModel,
+        trace: &ExecutionTrace,
     ) -> Option<&'a [PropertyCatalogEntry]> {
         let provenance = self.provenance.value()?;
         // A declaration read from bytes accepts only evidence that names those bytes, and
         // evidence that names a declaration is not accepted without them.
-        if profile.declaration_sha256() != self.declaration_sha256.as_deref() {
+        if declaration_sha256 != self.declaration_sha256.as_deref() {
             return None;
         }
         if self.scenario_config_matches.value() != Some(&true)
             || self.target.value() != Some(&profile.target.target_id)
             || self.observation_model.value() != Some(&model)
             || self.profile.value() != Some(&profile.profile)
-            || provenance
-                .program_elf_sha256
-                .get(&profile.target.program_id)
-                != Some(&profile.target.elf_sha256)
+        {
+            return None;
+        }
+        if declaration_sha256.is_some() {
+            if trace.declaration_identity(&profile.target, &profile.runtime.dependency_lock_sha256)
+                != IdentityBinding::Bound
+            {
+                return None;
+            }
+        } else if provenance
+            .program_elf_sha256
+            .get(&profile.target.program_id)
+            != Some(&profile.target.elf_sha256)
             || provenance.runtime_dependency_lock_sha256 != profile.runtime.dependency_lock_sha256
         {
             return None;
@@ -1134,7 +1146,11 @@ impl PropertyEvidenceCatalog {
         serde_json::from_str(input).map_err(invalid)
     }
 
-    fn evidence_for(&self, profile: &CompatibilityProfile) -> Evidence<ProfileEvidence> {
+    fn evidence_for(
+        &self,
+        campaign: &Campaign,
+        profile: &CompatibilityProfile,
+    ) -> Evidence<ProfileEvidence> {
         let ProfileScope::Campaign {
             observation_model,
             scenario_ids,
@@ -1147,30 +1163,38 @@ impl PropertyEvidenceCatalog {
         }
         let mut matching_runs = BTreeSet::new();
         let mut complete = true;
-        let mut applicable = false;
+        let mut applicable_runs = BTreeSet::new();
         let mut has_in_scope_runs = false;
         let scenarios: BTreeSet<_> = scenario_ids.iter().collect();
-        for run in self
+        let declaration_sha256 = profile.declaration_sha256();
+        for (run, original) in self
             .runs
             .iter()
-            .filter(|run| scenarios.contains(&run.scenario_id))
+            .zip(&campaign.runs)
+            .filter(|(run, _)| scenarios.contains(&run.scenario_id))
         {
             has_in_scope_runs = true;
-            let Some(properties) = run.matching_properties(profile, *observation_model) else {
+            let Some(properties) = original.trace.as_ref().and_then(|trace| {
+                run.matching_properties(profile, declaration_sha256, *observation_model, trace)
+            }) else {
                 complete = false;
                 continue;
             };
             matching_runs.insert(&run.scenario_id);
-            complete &= !matches!(
-                run.outcome,
-                OutcomeClass::SetupError | OutcomeClass::ExecutionFailure
-            );
+            if declaration_sha256.is_none() {
+                complete &= !matches!(
+                    run.outcome,
+                    OutcomeClass::SetupError | OutcomeClass::ExecutionFailure
+                );
+            }
             for property in properties {
                 if property.counts.violated != 0 {
                     return Evidence::observed(ProfileEvidence::Violated);
                 }
                 complete &= property.counts.is_complete();
-                applicable |= property.counts.held != 0;
+                if property.counts.held != 0 {
+                    applicable_runs.insert(&run.scenario_id);
+                }
             }
         }
         if !has_in_scope_runs {
@@ -1181,10 +1205,12 @@ impl PropertyEvidenceCatalog {
         }
         if !complete || matching_runs != scenarios {
             Evidence::observed(ProfileEvidence::Incomplete)
-        } else if applicable {
-            Evidence::observed(ProfileEvidence::Satisfied)
-        } else {
+        } else if applicable_runs.is_empty() {
             Evidence::observed(ProfileEvidence::NoApplicableVerdicts)
+        } else if declaration_sha256.is_some() && applicable_runs != scenarios {
+            Evidence::observed(ProfileEvidence::Incomplete)
+        } else {
+            Evidence::observed(ProfileEvidence::Satisfied)
         }
     }
 }
@@ -1223,7 +1249,8 @@ impl Campaign {
     ) -> Result<ScopedPropertyAssessment, ModelError> {
         profile.validate()?;
         let catalog = self.property_evidence_catalog()?;
-        let assessment = profile.assess(observed, catalog.evidence_for(profile), assessed_at)?;
+        let assessment =
+            profile.assess(observed, catalog.evidence_for(self, profile), assessed_at)?;
         Ok(ScopedPropertyAssessment {
             kind: CampaignAssessmentKind::CampaignCompatibilityAssessment,
             schema_version: PROFILE_VERSION,
@@ -1459,6 +1486,129 @@ impl ExecutionTrace {
             instruction_coverage: None,
             has_applicable_verdicts: None,
             required_property_evidence: None,
+        }
+    }
+
+    fn supports_declaration_identity(&self) -> bool {
+        self.observation_model == ObservationModel::Escrow
+            && matches!(
+                self.target.as_str(),
+                "demo-escrow-vulnerable" | "demo-escrow-corrected"
+            )
+    }
+
+    fn primary_program_id(&self) -> Option<&str> {
+        // The built-in escrow traces name the primary account separately from loaded
+        // dependencies. A loaded companion is never a substitute for that account.
+        if !self.supports_declaration_identity() {
+            return None;
+        }
+        let mut programs = self
+            .accounts
+            .iter()
+            .filter(|account| account.label == "program");
+        let address = programs.next()?.address.as_str();
+        (programs.next().is_none() && !address.trim().is_empty()).then_some(address)
+    }
+
+    fn program_elf_identity(&self, program_id: &str) -> Option<&str> {
+        sha256_identity(
+            self.provenance
+                .as_ref()?
+                .program_elf_sha256
+                .get(program_id)?,
+        )
+    }
+
+    fn runtime_lock_identity(&self) -> Option<&str> {
+        sha256_identity(&self.provenance.as_ref()?.runtime_dependency_lock_sha256)
+    }
+
+    /// Compare a declaration with observations from a built-in escrow trace.
+    /// A known difference takes precedence over an unavailable fingerprint.
+    /// This is a post-execution data check.
+    pub fn declaration_identity(
+        &self,
+        target: &ProfileTarget,
+        lock_sha256: &str,
+    ) -> IdentityBinding {
+        use IdentityMatch::{Different, Equal};
+
+        if !self.supports_declaration_identity() {
+            return IdentityBinding::Unestablished;
+        }
+        let program_id = self.primary_program_id();
+        let program = compare_known(program_id, Some(target.program_id.as_str()));
+        let elf = compare_known(
+            program_id.and_then(|id| self.program_elf_identity(id)),
+            sha256_identity(&target.elf_sha256),
+        );
+        let lock = compare_known(self.runtime_lock_identity(), sha256_identity(lock_sha256));
+        if self.target != target.target_id || [program, elf, lock].contains(&Different) {
+            IdentityBinding::Mismatched
+        } else if [program, elf, lock] == [Equal; 3] {
+            IdentityBinding::Bound
+        } else {
+            IdentityBinding::Unestablished
+        }
+    }
+
+    /// Binding state supported by the ledger and its provenance when the declaration
+    /// itself is unavailable. A bound claim still needs checking against the declaration
+    /// to establish identity for that particular file.
+    pub fn required_property_identity(&self) -> Option<IdentityBinding> {
+        let ledger = self.required_property_evidence.as_ref()?;
+        match ledger.identity {
+            None if ledger.declaration_sha256.is_none() => None,
+            Some(IdentityBinding::Mismatched) => Some(IdentityBinding::Mismatched),
+            Some(IdentityBinding::Bound)
+                if ledger.permits_acceptance()
+                    && self
+                        .primary_program_id()
+                        .and_then(|id| self.program_elf_identity(id))
+                        .is_some()
+                    && self.runtime_lock_identity().is_some() =>
+            {
+                Some(IdentityBinding::Bound)
+            }
+            _ => Some(IdentityBinding::Unestablished),
+        }
+    }
+
+    /// Compare declaration bindings before comparing recorded property verdicts.
+    /// Two historical traces have no declaration binding to compare.
+    pub fn compare_required_property_declarations(&self, other: &Self) -> IdentityMatch {
+        fn digest(trace: &ExecutionTrace) -> Option<&str> {
+            trace
+                .required_property_evidence
+                .as_ref()
+                .and_then(|ledger| ledger.declaration_sha256.as_deref())
+                .and_then(sha256_identity)
+        }
+        fn observation_bound(trace: &ExecutionTrace) -> bool {
+            trace
+                .required_property_evidence
+                .as_ref()
+                .is_some_and(|ledger| ledger.observation_sha256 == trace.observation_sha256())
+        }
+        match (
+            self.required_property_identity(),
+            other.required_property_identity(),
+        ) {
+            (None, None) => IdentityMatch::Equal,
+            _ if matches!(
+                compare_known(digest(self), digest(other)),
+                IdentityMatch::Different
+            ) =>
+            {
+                IdentityMatch::Different
+            }
+            (Some(IdentityBinding::Bound), Some(IdentityBinding::Bound))
+                if observation_bound(self) && observation_bound(other) =>
+            {
+                IdentityMatch::Equal
+            }
+            _ => IdentityMatch::Unavailable,
         }
     }
 

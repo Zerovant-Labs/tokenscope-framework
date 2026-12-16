@@ -141,6 +141,11 @@ pub fn compare_replay_evidence(
             Different
         },
     );
+    let declarations = left.compare_required_property_declarations(right);
+    if declarations != Equal {
+        comparison.identity.insert("property_scope", declarations);
+        return comparison;
+    }
     fn property<'a>(
         trace: &'a tokenscope_model::ExecutionTrace,
         id: &str,

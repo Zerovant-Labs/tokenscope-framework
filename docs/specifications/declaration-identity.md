@@ -1,152 +1,171 @@
 # Declaration identity v1
 
-A required-property ledger can name the exact declaration it was recorded under
-and say whether the run's program and build matched it. Planning revision:
-`TS-R2-7CB93BB6-P01`. This answers items A and C of the Framework amendment in
-the product's `required-property-evidence-integration.md` (at `82f20ae`). Item B
-is a [proposal](#proposed-pre-execution-check) and is not implemented.
+Planning revision `TS-R2-7CB93BB6-P01`. This contract completes the data-only
+portion of the [Master amendment](https://github.com/Zerovant-Labs/tokenscope/blob/673539e63caa2317249222de6d79664cb801a22a/docs/decisions/required-property-evidence-integration.md#required-framework-amendment-dependency-request)
+for the owned `demo-escrow-vulnerable` and `demo-escrow-corrected` controls.
+It implements A, provides the synthetic cases in C, and implements B's recorded
+identity states and report-time validation. B's campaign-wide pre-execution
+refusal remains a [blocker](#pre-execution-blocker).
 
-## Recorded fields
+## Fields and source compatibility
 
-Both are optional additions to `required_property_evidence` in schema v1.
-
-| Field | Meaning |
+| Schema v1 location | Additive fields |
 | --- | --- |
-| `declaration_sha256` | SHA-256 of the exact bytes passed to `CompatibilityProfile::from_json` |
-| `identity` | `bound`, `mismatched` or `unestablished` |
+| ARTIFACT-1 trace `required_property_evidence` | `declaration_sha256`, `identity` |
+| PROPERTY-1 `campaign_property_catalog.runs[]` | `declaration_sha256`, `identity`; `evidence_gap` can be `identity_mismatched` or `identity_unestablished` |
+| VIEW-1 `execution.required_properties.value` | `declaration_sha256`, `identity`, with the same existing completeness and satisfaction fields |
 
-The Framework computes the digest while reading the bytes, and
-`PropertyRequirements::from_profile` carries it into each ledger. There is no
-setter. A declaration built in code, deserialized without `from_json`, produced
-by `IssuerPolicyProfile::bind`, or changed after reading has no digest, and
-records neither field.
+`CompatibilityProfile::from_json` hashes the exact UTF-8 input bytes, including
+whitespace and the final newline. `PropertyRequirements::from_profile` carries
+that lowercase SHA-256 into ledgers for the declared target, observation model
+and scenario IDs. `CompatibilityProfile::declaration_sha256` returns no digest
+for values built in code, deserialized directly, produced by
+`IssuerPolicyProfile::bind`, or whose current content differs from what was read.
+A declaration without a digest records neither field.
 
-`identity` compares the trace's recorded provenance with the declaration's
-`target.program_id`, `target.elf_sha256` and `runtime.dependency_lock_sha256`:
+Rust struct literals must supply `CompatibilityProfile::source` with
+`Default::default()` and initialize the two optional fields on
+`RequiredPropertyEvidence`, `PropertyCatalogRun` and `RequiredPropertiesView`.
+Exhaustive matches on `CatalogEvidenceGap` must handle the two new variants.
+`source` is excluded from JSON and value equality. The corrective revision
+adds data-only methods on `ExecutionTrace` and uses the schema-v1 fields above.
 
-- `mismatched`: either digest differs, or other programs were recorded and the
-  declared one was not.
-- `unestablished`: nothing differs, and a digest needed for the comparison was
-  not recorded. A lock recorded as `unavailable` is the usual cause.
-- `bound`: both matched.
+## Identity and evidence
 
-The comparison happens after the run. It does not stop or change execution.
+**Declaration bytes.** `RequiredPropertyEvidence::declaration_match` returns
+`Matching` for equal digests, `Mismatched` for different digests and
+`Unavailable` if either digest is absent or malformed. Equal profile IDs and
+versions do not establish a match.
 
-## Declaration match
+**Recorded program and build.** The built-in escrow trace identifies its primary
+program through one nonempty `accounts[]` entry labeled `program`. The check
+compares that ID, the ELF digest for that ID in `provenance.program_elf_sha256`
+and `provenance.runtime_dependency_lock_sha256` with the declaration. A loaded
+Token-2022 program or transfer hook cannot stand in for the primary program.
 
-`RequiredPropertyEvidence::declaration_match` compares a ledger with a
-declaration the reader holds: `matching`, `mismatched`, or `unavailable` when
-either side has no digest.
-
-## What accepts the evidence
-
-A ledger that names a declaration and is not `bound` is not accepted.
-
-| Reader | Effect |
+| `identity` | Interpretation |
 | --- | --- |
-| `is_complete`, `is_satisfied` | Incomplete, and never satisfied. A recorded violation still reads as violated |
-| Property catalog | `properties` unavailable, gap `identity_mismatched` or `identity_unestablished` |
-| Strict JUnit | A passing run is `inconclusive` |
-| Profile assessment | With a declaration read from bytes, only a `bound` ledger with the same digest counts. A ledger with a digest does not count for a declaration without one |
-| VIEW-1 | Exposes both fields. `complete` is false and `satisfied` is not true |
-| Saved comparison | Different digests are `incompatible`. One missing digest, or an unbound side, is `unavailable` |
+| `bound` | The primary program ID, ELF digest and build-lock digest all match. |
+| `mismatched` | A recorded primary program ID or a valid digest differs. A known mismatch takes precedence over missing information. |
+| `unestablished` | Required identity is absent, ambiguous or malformed, or the trace is outside the supported built-in controls. A missing primary digest stays unestablished even if a companion's digest was recorded. |
 
-## Redaction
+**Observed evidence.** Use `Campaign::assess_compatibility_profile` with the
+saved campaign, the exact declaration, independently observed context and an
+explicit assessment time. It checks the stored digest and binding, recomputes
+program and lock identity from the trace, and checks scenario configuration,
+model, profile version, observation digest, property identities, step positions,
+exclusion policy and validity. Every declared scenario needs a matching run and
+at least one applicable held verdict. Required positions must have affirmative
+verdicts or a permitted, reasoned exclusion. Unresolved evidence in an in-scope
+run keeps the scope incomplete, and a supported required violation fails it.
+Runtime name and version, issuer policy and scope remain separate observed
+context. The low-level `CompatibilityProfile::assess` expects evidence already
+vetted by its producer.
 
-Neither field is exported in the redacted report: the digest identifies a
-private declaration. A ledger that is not bound exports no required positions,
-and its details read `unavailable`.
+**Campaign disposition.** Master owns acceptance. It requires satisfied declared
+scope and rejects unexpected execution failure, setup error or recorded
+violation in any run, including undeclared runs, or a missing declared scenario.
+The recorded scenario outcome and expected rejection semantics stay intact.
+Framework's scoped result describes the required properties and can be
+`verified` or `restricted` while Master rejects the campaign.
 
-## Historical artifacts
+| Reader without declaration bytes | Behavior |
+| --- | --- |
+| Ledger `permits_acceptance`, `is_complete`, `is_satisfied` | Check stored fields in isolation. Ineligible evidence cannot be complete or satisfied. A recorded violation stays visible as violated. |
+| Property catalog and strict JUnit | The catalog also requires supporting primary-program and lock provenance for a `bound` claim. Unbound results have unavailable properties and an identity gap. Strict JUnit renders an affected passing run as inconclusive. |
+| VIEW-1 | Retains observed positions and the binding state. Unbound evidence has `complete: false` and never has `satisfied: true`. |
+| Saved and replay comparisons | Different known declaration digests are incompatible. Missing, stale or unbound evidence on either side makes comparison of declaration-bound property evidence unavailable. |
+| Redacted report | Omits both declaration fields. Unbound evidence contributes no required positions and its details are unavailable. |
 
-A ledger with neither field reads and serializes as before and gains neither.
-It makes no identity claim, so declaration-free readers, including strict JUnit,
-treat it as they did. A declaration-bound assessment does not count it.
+A standalone catalog, VIEW-1 projection or JUnit result describes the recorded
+claim. For acceptance against a supplied declaration, revalidate against the
+source trace. In particular, a saved `bound` claim from PR #30 can name a
+companion as the target. Its correction requires comparing the actual declaration
+with the primary program in the saved trace.
 
-## Compatibility
+## Historical behavior and integrity
 
-- A profile assessment with a declaration read by `from_json` now returns
-  `inconclusive` for ledgers recorded without a digest, including ones it
-  previously reported `verified` or `restricted`. Record again to bind them.
-- `CompatibilityProfile` has a new `source` field, and the ledger, catalog and
-  view structs have new fields. Code that builds them with struct literals must
-  add the fields. `CatalogEvidenceGap` has two new variants.
-- Earlier Framework revisions accept the new ledger fields, ignore them and drop
-  them on rewrite. A consumer on an earlier pin accepts a mismatched ledger.
+A schema-v1 ledger with neither field keeps its original serialization, catalog,
+VIEW-1, redaction and declaration-free JUnit interpretation. Historical evidence
+does not acquire a digest or bind to a supplied declaration. Requirements
+constructed without an exact byte source retain their prior scoped assessment
+behavior. Earlier Framework revisions can read the additive JSON and can lose
+the new fields on rewrite. Their permissive readers must not be used for
+declaration-bound acceptance. Rollback can use the original saved artifacts
+with their historical interpretation.
 
-## Limits of integrity verification
+The trace's `observation_sha256` covers the observation payload and provenance.
+It excludes the ledger. The recorded lock digest comes from the host via
+`set_runtime_dependency_lock_sha256`. Binding covers the declared primary ELF
+and host lock digest. It provides no attestation of companion ELFs, runtime
+name or version, issuer policy, or author review. To detect saved-file changes,
+retain an independently trusted whole-file or portable-package digest.
 
-- Nothing is signed. Anyone who can write a saved file can change its verdicts,
-  digest and identity together, or remove both fields so it reads as historical.
-- `observation_sha256` covers the observations and provenance, not the ledger.
-- The declaration digest shows which bytes were named. It does not show who
-  reviewed them or that they were reviewed.
-- Identity covers the declared program and the dependency lock. It does not
-  cover other loaded programs such as a transfer hook, the runtime name or
-  version, or the issuer policy. The lock digest is what the host application
-  supplied through `set_runtime_dependency_lock_sha256`.
+## Reviewed synthetic samples
 
-To detect alteration, keep the SHA-256 of the whole saved file somewhere its
-writer cannot reach, or use a portable evidence package and hold its digest.
+The existing samples were reviewed against their expected identity and evidence
+outcomes. They reproduce byte for byte from saved synthetic observations through
+the recording code. Their [SHA-256 manifest](../../fixtures/declaration-identity/SHA256SUMS)
+covers all seven files, including the historical input. Paths below are relative
+to `fixtures/declaration-identity/`.
 
-## Samples
-
-[`fixtures/declaration-identity`](../../fixtures/declaration-identity/SHA256SUMS)
-is synthetic and submitted for review. Each campaign is the saved
-`campaign-v1.json` observations re-evaluated by the recording code under a
-synthetic declaration and lock; nothing was executed to produce it. A test
-reproduces them byte for byte.
-
-| Case | Campaign | Declaration | Match, identity, assessment |
+| Case | Campaign | Declaration | Digest match / identity / scoped assessment |
 | --- | --- | --- | --- |
-| Matching | `campaign-bound-v1.json` | `declaration-v1.json` | matching, bound, verified |
-| Mismatched declaration | `campaign-bound-v1.json` | `declaration-edited-v1.json` (same version) | mismatched, bound, inconclusive |
-| Mismatched program | `campaign-mismatched-v1.json` | `declaration-other-binary-v1.json` | matching, mismatched, inconclusive |
-| Unbound | `campaign-unbound-v1.json` | `declaration-v1.json` | matching, unestablished, inconclusive |
-| Historical | `../saved-evidence/campaign-v1.json` | `declaration-v1.json` | unavailable, none, inconclusive |
+| Matching | `campaign-bound-v1.json` | `declaration-v1.json` | matching / bound / verified |
+| Edited declaration, same version | `campaign-bound-v1.json` | `declaration-edited-v1.json` | mismatched / bound to original / inconclusive |
+| Mismatched ELF | `campaign-mismatched-v1.json` | `declaration-other-binary-v1.json` | matching / mismatched / inconclusive |
+| Unestablished lock | `campaign-unbound-v1.json` | `declaration-v1.json` | matching / unestablished / inconclusive |
+| Historical ledger | `../saved-evidence/campaign-v1.json` | `declaration-v1.json` | unavailable / absent / inconclusive |
 
-The assessment column takes runtime and issuer policy as observed.
+Assessment uses the sample's synthetic target, runtime, issuer policy and scope
+as observed, at Unix time `2`. The bound passing sample is eligible for Master's
+proposed acceptance rule. This is a saved reporting control. The real-run control
+checks recorded identity on the existing escrow fixture and demonstrates that a
+known mismatch still executes on the current interface.
 
-## Proposed pre-execution check
+## Pre-execution blocker
 
-For separate review. Not implemented, and no file below is changed for it.
+The current escrow adapter reads its primary ELF inside each scenario run. It
+may also read a hook ELF during setup. Hashing a path in Master cannot guarantee
+which bytes Framework executes. The remaining B requirement is a single check
+of the whole campaign before any instructions, including setup instructions,
+using the primary bytes and lock that will actually be used.
 
-**Gap.** `identity` is written after the run, so a mismatched program still
-executes. The amendment asks for a refusal before any instruction, for the whole
-campaign, with the compared bytes being the executed bytes.
+**Proposed interface for separate approval.** Add
+`EscrowAdapter::prepare_campaign(&[Scenario]) -> Result<PreparedEscrow, ExecError>`.
+The prepared adapter owns immutable ELF buffers and the recorded lock, and
+implements the existing `TargetAdapter` run interface over those buffers. Add
+`Engine::run_campaign_checked` for the two built-in escrow targets, returning
+`Result<Option<Campaign>, CheckedCampaignError>` with the existing ordered
+serial or bounded parallel behavior and cancellation semantics. Validate the
+whole scenario set and compare the attached declaration with the prepared
+primary program, ELF and lock before setup or worker dispatch. A known mismatch
+returns a typed refusal with no campaign. Unestablished identity can run with its
+recorded status. The check and trace provenance use the same buffers and lock.
+The existing `run_*` interfaces remain available.
 
-**Design.**
-
-1. `TargetAdapter` gains a method with a default of "cannot pin". The escrow
-   adapter implements it: read each program once, and return their digests with
-   an adapter that executes those buffers instead of reading the files again.
-2. `Engine` gains `run_campaign_checked`, returning
-   `Result<Campaign, IdentityRefusal>`. It pins once, compares the program and
-   lock with the requirements, and returns `Err` on a mismatch before running
-   any scenario. Unestablished identity runs and is recorded as such. An adapter
-   that cannot pin is unestablished.
-3. Existing `run_*` methods keep their behavior.
-
-| File | Change |
+| Exact future file claim | Proposed change |
 | --- | --- |
-| `crates/tokenscope-adapter/src/lib.rs` | Pinning method on `TargetAdapter` |
-| `crates/tokenscope-adapter/src/escrow.rs` | Pin and execute the same buffers |
-| `crates/tokenscope-core/src/lib.rs` | `run_campaign_checked` and the refusal type |
-| `crates/tokenscope-core/tests/declaration_identity.rs` | Mismatched program and lock execute nothing; serial and parallel agree |
-| `docs/specifications/declaration-identity.md` | Contract |
+| `crates/tokenscope-adapter/src/escrow.rs` | Prepare primary and needed hook ELF buffers and route prepared execution through them. |
+| `crates/tokenscope-adapter/src/lib.rs` | Export the prepared escrow type and provide its implementation of the existing trait. |
+| `crates/tokenscope-invariants/src/lib.rs` | Expose read-only expected program, ELF and lock from byte-derived requirements for preflight. |
+| `crates/tokenscope-core/src/lib.rs` | Add the checked entry point, refusal type and prepared serial/parallel dispatch. |
+| `crates/tokenscope-core/tests/declaration_identity.rs` | Assert zero execution on ELF and lock mismatch, pinned-buffer execution, unestablished recording and serial/parallel parity. |
+| `docs/specifications/declaration-identity.md` | Record the accepted checked execution contract and scope. |
 
-**To decide.** Whether spec-driven SBF targets are in scope; they need
-`generic_sbf.rs` too and are left out above. Whether a declaration should name
-companion programs such as the transfer hook, which PROFILE-1 cannot express.
+Spec-driven generic targets and declaration binding of companion programs have
+no implementation claim in this proposal.
 
-## Consumer handoff
+## HANDOFF-1 consumer amendments
 
-For Master. No consumer code or pin changes here.
+Producer `tokenscope-framework` for Master PR #50. Base revision
+`21328294d12a1fac1f94fc9278cd446b7bd79ca0` (Framework PR #30 merge).
+The corrective PR records the immutable tested revision, its Framework CI
+and the reviewer disposition. The interface is Declaration identity v1 using
+ARTIFACT-1, PROPERTY-1, PROFILE-1 and VIEW-1 schema v1.
 
-1. Read the declaration with `from_json` from the file's bytes, for recording
-   and for assessment. Set the dependency lock digest before running.
-2. The product's own completeness report reads the property catalog, so an
-   unbound ledger already shows as unavailable there. Show the gap.
-3. A claim about a specific declaration must also require `matching`. The
-   catalog carries `declaration_sha256` for that; counts alone do not check it.
-4. Recording that refuses before execution waits for the proposal above.
+| Consumer | Required amendment before adoption |
+| --- | --- |
+| Master · `tokenscope:V08` | Preserve and hash original declaration bytes, set the effective lock digest and use the full saved-campaign assessment. Report declaration identity, declared scope and campaign disposition separately. Apply the all-run outcome gate and keep the legacy report default. Keep pre-execution recording blocked until the checked owned-control interface is accepted. Update FORMAT and the V08 record through the separate adoption process. |
+| Scan · `tokenscope-scan:X28` | Preserve the observed target, program, runtime and lock as observations. An `IssuerPolicyProfile::bind` result is an in-memory declaration and carries no exact-byte identity. Use the accepted Framework assessment and matching saved declaration and campaign for any declaration-bound result. Metadata matches and generic or batch controls supply no campaign binding. |
+| Web · `tokenscope-web:WEB10`, `tokenscope-web:WEB12` | Read the optional ledger, catalog and VIEW-1 fields and both identity gaps. Show original outcomes, missing identity and the Framework assessment independently. A declaration-specific positive result requires the Framework-validated source and exact declaration digest and at least one held verdict in each declared scenario. Preserve historical and redacted display and gate scoped comparisons on compatible identity. |

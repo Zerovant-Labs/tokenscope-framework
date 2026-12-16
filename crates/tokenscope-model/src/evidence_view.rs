@@ -1157,6 +1157,7 @@ fn project_required(
     use crate::RequiredPropertyOutcome;
 
     let mut scoped = evidence.clone();
+    scoped.identity = trace.required_property_identity();
     let positions = scoped
         .properties
         .iter_mut()
@@ -1836,6 +1837,17 @@ fn check_saved_traces(
     {
         result.issue(run, "step_scope", Incompatible);
     }
+    match left.compare_required_property_declarations(right) {
+        IdentityMatch::Equal => {}
+        IdentityMatch::Different => {
+            result.issue(run, "required_properties", Incompatible);
+            return;
+        }
+        IdentityMatch::Unavailable => {
+            result.issue(run, "required_properties", Unavailable);
+            return;
+        }
+    }
     if let Some((left, right)) = left
         .required_property_evidence
         .as_ref()
@@ -1870,18 +1882,6 @@ fn check_saved_traces(
             (!scope.is_empty()).then_some(scope)
         }
         match (requirements(left), requirements(right)) {
-            _ if left.declaration_sha256 != right.declaration_sha256
-                && left.declaration_sha256.is_some()
-                && right.declaration_sha256.is_some() =>
-            {
-                result.issue(run, "required_properties", Incompatible)
-            }
-            _ if left.declaration_sha256 != right.declaration_sha256
-                || !left.permits_acceptance()
-                || !right.permits_acceptance() =>
-            {
-                result.issue(run, "required_properties", Unavailable)
-            }
             (Some(a), Some(b)) if a == b => {}
             (Some(_), Some(_)) => result.issue(run, "required_properties", Incompatible),
             _ => result.issue(run, "required_properties", Unavailable),
