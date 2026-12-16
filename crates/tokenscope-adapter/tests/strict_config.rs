@@ -4,8 +4,9 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use tokenscope_adapter::{
-    ConfigError, ConfigErrorKind, GenericBatchSpec, MAX_CONFIG_DOCUMENT_BYTES, MAX_PROGRAM_BYTES,
-    MAX_TOTAL_PROGRAM_BYTES, ProgramByteBudget, parse_strict_config, read_strict_config,
+    ConfigError, ConfigErrorKind, GenericBatchSpec, MAX_CONFIG_DOCUMENT_BYTES, MAX_CONFIG_VALUES,
+    MAX_PROGRAM_BYTES, MAX_TOTAL_PROGRAM_BYTES, ProgramByteBudget, parse_strict_config,
+    read_strict_config,
 };
 
 /// Every object in the schema appears at least once. No referenced file exists.
@@ -276,4 +277,23 @@ fn enforces_the_document_and_program_budgets() {
     }
     assert!(budget.admit(1).is_err());
     assert_eq!(budget.total(), MAX_TOTAL_PROGRAM_BYTES);
+}
+
+#[test]
+fn bounds_the_number_of_values_without_lowering_the_byte_budget() {
+    let calls = |count: usize| {
+        let items = vec!["{}"; count].join(",");
+        format!(r#"{{"config":{{"target_id":"t","elf_path":"x"}},"calls":[{items}]}}"#)
+    };
+    // The document, `config`, its two strings and `calls` are the other five values.
+    let spec = parse_strict_config(calls(MAX_CONFIG_VALUES - 5).as_bytes()).unwrap();
+    assert_eq!(spec.calls.len(), MAX_CONFIG_VALUES - 5);
+    let error = parse_strict_config(calls(MAX_CONFIG_VALUES - 4).as_bytes()).unwrap_err();
+    assert_eq!(error.diagnostics[0].kind, ConfigErrorKind::TooLarge);
+    assert!(error.diagnostics[0].column.is_some());
+
+    // Few values, many bytes: account data is not affected by the value limit.
+    let mut document = full();
+    document["calls"][0]["data_hex"] = json!("00".repeat(8 * 1024 * 1024));
+    assert!(parse(&document).is_ok());
 }
