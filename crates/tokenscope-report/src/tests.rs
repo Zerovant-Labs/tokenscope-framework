@@ -986,3 +986,87 @@ fn saved_comparison_preserves_unavailable_redacted_and_missing_identity() {
     assert_eq!(result.eligibility, ComparisonEligibility::Missing);
     assert!(result.differences.is_empty());
 }
+
+const HOSTILE: &str = "a\nFORGED\r\x1b[2J\u{9b}\u{202e}\u{2028}`<b>|[x](y)\tz";
+
+fn hostile_campaign() -> Campaign {
+    let mut s = scenario(HOSTILE);
+    s.target = HOSTILE.into();
+    let mut f = finding(&s);
+    f.id = HOSTILE.into();
+    f.invariant_id = HOSTILE.into();
+    f.target = HOSTILE.into();
+    f.scenario_id = HOSTILE.into();
+    f.expected = HOSTILE.into();
+    f.observed = HOSTILE.into();
+    f.severity_rationale = HOSTILE.into();
+    f.reproduction.command = HOSTILE.into();
+    f.deltas[0].label = HOSTILE.into();
+    f.deltas[0].account = HOSTILE.into();
+    let run = |outcome, setup_error: Option<&str>, findings| RunRecord {
+        scenario_id: HOSTILE.into(),
+        scenario: s.clone(),
+        outcome,
+        setup_error: setup_error.map(Into::into),
+        trace: None,
+        findings,
+    };
+    let mut c = Campaign::new(
+        HOSTILE.into(),
+        4,
+        vec![
+            run(OutcomeClass::InvariantViolation, None, vec![f]),
+            run(OutcomeClass::SetupError, Some(HOSTILE), vec![]),
+        ],
+    );
+    c.id = HOSTILE.into();
+    c
+}
+
+fn assert_no_raw_controls(output: &str) {
+    assert!(
+        !output
+            .chars()
+            .any(|ch| { (ch.is_control() && ch != '\n') || matches!(ch, '\u{202e}' | '\u{2028}') })
+    );
+    assert!(!output.lines().any(|line| line.starts_with("FORGED")));
+}
+
+#[test]
+fn text_report_escapes_untrusted_strings() {
+    let c = hostile_campaign();
+    let text = render_text(&c);
+    assert_no_raw_controls(&text);
+    assert!(text.contains(r"a\nFORGED\r\x1b[2J\u{9b}\u{202e}\u{2028}`<b>|[x](y)    z"));
+    for finding in c.findings() {
+        assert_no_raw_controls(&render_finding_text(finding));
+    }
+}
+
+#[test]
+fn markdown_report_escapes_untrusted_strings() {
+    let markdown = render_markdown(&hostile_campaign());
+    assert_no_raw_controls(&markdown);
+    assert!(markdown.contains(r"&lt;b>\|\[x\](y)"));
+}
+
+#[test]
+fn markdown_code_spans_and_fences_outlast_embedded_backticks() {
+    let mut c = campaign();
+    c.runs[0].findings[0].target = "`<img>`".into();
+    c.runs[0].findings[0].reproduction.command = "````".into();
+    let markdown = render_markdown(&c);
+    assert!(markdown.contains("* **Target:** `` `<img>` ``\n"));
+    assert!(markdown.contains("\n`````sh\n````\n`````\n"));
+}
+
+#[test]
+fn escaping_keeps_ordinary_text_and_structured_formats() {
+    let mut c = campaign();
+    c.runs[0].scenario.name = "vault_amount é 👩\u{200d}💻".into();
+    assert!(render_text(&c).contains("vault_amount é 👩\u{200d}💻"));
+    assert!(render_markdown(&c).contains("| vault_amount é 👩\u{200d}💻 |"));
+    let hostile = hostile_campaign();
+    let report: Report = serde_json::from_str(&render_json(&hostile)).unwrap();
+    assert_eq!(report.runs[0].name, HOSTILE);
+}

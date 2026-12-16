@@ -1211,21 +1211,113 @@ fn outcome_label(o: OutcomeClass) -> &'static str {
     }
 }
 
+/// Make an artifact string safe to print on one line: controls, line separators and
+/// direction overrides become visible escapes, and tabs become spaces.
+fn visible(value: &str) -> String {
+    let mut shown = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\t' => shown.push_str("    "),
+            '\n' => shown.push_str("\\n"),
+            '\r' => shown.push_str("\\r"),
+            '\0'..='\x1f' | '\x7f' => write!(shown, "\\x{:02x}", u32::from(ch)).unwrap(),
+            '\u{80}'..='\u{9f}'
+            | '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => {
+                write!(shown, "\\u{{{:x}}}", u32::from(ch)).unwrap();
+            }
+            _ => shown.push(ch),
+        }
+    }
+    shown
+}
+
+/// Escape an artifact string placed in Markdown prose or a table cell.
+fn markdown_text(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    let shown = visible(value);
+    let mut chars = shown.chars().peekable();
+    let mut previous = None;
+    while let Some(ch) = chars.next() {
+        // An underscore inside a word cannot start emphasis.
+        let in_word = ch == '_'
+            && previous.is_some_and(char::is_alphanumeric)
+            && chars.peek().is_some_and(|next| next.is_alphanumeric());
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '\\' | '`' | '*' | '[' | ']' | '|' | '~' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            '_' if !in_word => escaped.push_str("\\_"),
+            _ => escaped.push(ch),
+        }
+        previous = Some(ch);
+    }
+    escaped
+}
+
+fn longest_backtick_run(value: &str) -> usize {
+    value.split(|ch| ch != '`').map(str::len).max().unwrap_or(0)
+}
+
+/// Wrap an artifact string in a code span that its own backticks cannot close.
+fn markdown_code(value: &str) -> String {
+    let shown = visible(value);
+    let fence = "`".repeat(longest_backtick_run(&shown) + 1);
+    let pad = if shown.starts_with('`') || shown.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{shown}{pad}{fence}")
+}
+
+/// A code span in a table cell. A pipe would split the cell, and escaping it inside a
+/// code span is renderer-dependent, so such values are written as escaped text.
+fn markdown_cell_code(value: &str) -> String {
+    if value.contains('|') {
+        markdown_text(value)
+    } else {
+        markdown_code(value)
+    }
+}
+
 /// Render one finding for humans.
 pub fn render_finding_text(f: &Finding) -> String {
     let mut s = format!(
         "{} {} [{:?}] target={} scenario={} seed={}\n  expected: {}\n  observed: {}\n",
-        f.id, f.invariant_id, f.severity, f.target, f.scenario_id, f.seed, f.expected, f.observed
+        visible(&f.id),
+        visible(&f.invariant_id),
+        f.severity,
+        visible(&f.target),
+        visible(&f.scenario_id),
+        f.seed,
+        visible(&f.expected),
+        visible(&f.observed)
     );
     s.push_str("  evidence:\n");
     for d in &f.deltas {
         s.push_str(&format!(
             "    {} {} -> {} ({})\n",
-            d.label, d.before, d.after, d.account
+            visible(&d.label),
+            d.before,
+            d.after,
+            visible(&d.account)
         ));
     }
-    s.push_str(&format!("  severity rationale: {}\n", f.severity_rationale));
-    s.push_str(&format!("  reproduce: {}\n", f.reproduction.command));
+    s.push_str(&format!(
+        "  severity rationale: {}\n",
+        visible(&f.severity_rationale)
+    ));
+    s.push_str(&format!(
+        "  reproduce: {}\n",
+        visible(&f.reproduction.command)
+    ));
     if let Some(m) = &f.minimized {
         s.push_str(&format!(
             "  minimized scenario: {} ({} action(s))\n",
@@ -1252,8 +1344,8 @@ fn render_text_from(report: &CampaignReport<'_>) -> String {
     };
     let mut s = format!(
         "TokenScope campaign {}\ntarget: {}   seed: {}\nexecuted {} | pass {} | execution failures {} | invariant violations {} | setup errors {} | findings {}{}\n\nRuns:\n",
-        c.id,
-        c.target,
+        visible(&c.id),
+        visible(&c.target),
         c.seed,
         t.executed,
         t.passed,
@@ -1271,10 +1363,10 @@ fn render_text_from(report: &CampaignReport<'_>) -> String {
         s.push_str(&format!(
             "  {:<22} {:<32} {}{}  ({})\n",
             outcome_label(facts.outcome),
-            r.scenario.name,
-            r.scenario_id,
+            visible(&r.scenario.name),
+            visible(&r.scenario_id),
             cu_str,
-            run_detail(r, facts)
+            visible(&run_detail(r, facts))
         ));
     }
     if t.findings > 0 {
@@ -1306,8 +1398,8 @@ fn render_markdown_from(report: &CampaignReport<'_>) -> String {
         "# TokenScope Campaign Report\n\n\
         | Metric | Value |\n\
         |---|---|\n\
-        | **Campaign ID** | `{}` |\n\
-        | **Target** | `{}` |\n\
+        | **Campaign ID** | {} |\n\
+        | **Target** | {} |\n\
         | **Deterministic Seed** | `{}` |\n\
         | **Tool Version** | `tokenscope {}` |\n\
         | **Total Executed** | {} |\n\
@@ -1320,8 +1412,8 @@ fn render_markdown_from(report: &CampaignReport<'_>) -> String {
         ## Runs\n\n\
         | Scenario ID | Name | Outcome | Compute Units | Detail |\n\
         |---|---|---|---|---|\n",
-        c.id,
-        c.target,
+        markdown_cell_code(&c.id),
+        markdown_cell_code(&c.target),
         c.seed,
         TOOL_VERSION,
         t.executed,
@@ -1339,12 +1431,12 @@ fn render_markdown_from(report: &CampaignReport<'_>) -> String {
             .compute_units
             .map_or_else(|| "unavailable".into(), |cu| format!("`{cu} CU`"));
         s.push_str(&format!(
-            "| `{}` | {} | `{}` | {} | {} |\n",
-            r.scenario_id,
-            r.scenario.name.replace('|', "\\|"),
+            "| {} | {} | `{}` | {} | {} |\n",
+            markdown_cell_code(&r.scenario_id),
+            markdown_text(&r.scenario.name),
             outcome_label(facts.outcome),
             cu_val,
-            detail.replace('|', "\\|")
+            markdown_text(&detail)
         ));
     }
 
@@ -1352,21 +1444,21 @@ fn render_markdown_from(report: &CampaignReport<'_>) -> String {
         s.push_str("\n## Invariant Violations and Findings\n\n");
         for f in c.findings() {
             s.push_str(&format!(
-                "### `{}`: {} [{:?}]\n\n\
-                * **Target:** `{}`\n\
-                * **Scenario:** `{}` (seed: `{}`)\n\
+                "### {}: {} [{:?}]\n\n\
+                * **Target:** {}\n\
+                * **Scenario:** {} (seed: `{}`)\n\
                 * **Expected:** {}\n\
                 * **Observed:** {}\n\
                 * **Severity Rationale:** {}\n\n",
-                f.id,
-                f.invariant_id,
+                markdown_code(&f.id),
+                markdown_text(&f.invariant_id),
                 f.severity,
-                f.target,
-                f.scenario_id,
+                markdown_code(&f.target),
+                markdown_code(&f.scenario_id),
                 f.seed,
-                f.expected,
-                f.observed,
-                f.severity_rationale
+                markdown_text(&f.expected),
+                markdown_text(&f.observed),
+                markdown_text(&f.severity_rationale)
             ));
 
             if !f.deltas.is_empty() {
@@ -1374,16 +1466,21 @@ fn render_markdown_from(report: &CampaignReport<'_>) -> String {
                 for d in &f.deltas {
                     let diff = (d.after as i128) - (d.before as i128);
                     s.push_str(&format!(
-                        "| `{}` | `{}` | {} | {} | {} |\n",
-                        d.account, d.label, d.before, d.after, diff
+                        "| {} | {} | {} | {} | {} |\n",
+                        markdown_cell_code(&d.account),
+                        markdown_cell_code(&d.label),
+                        d.before,
+                        d.after,
+                        diff
                     ));
                 }
                 s.push('\n');
             }
 
+            let command = visible(&f.reproduction.command);
+            let fence = "`".repeat((longest_backtick_run(&command) + 1).max(3));
             s.push_str(&format!(
-                "#### Reproduction\n\n```sh\n{}\n```\n\n",
-                f.reproduction.command
+                "#### Reproduction\n\n{fence}sh\n{command}\n{fence}\n\n"
             ));
 
             if let Some(m) = &f.minimized {
