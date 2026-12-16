@@ -25,7 +25,7 @@ external package entries. The stable host audit remains a separate gate.
 | Lock | Entries | Reviewed disposition |
 | --- | ---: | --- |
 | [Fuzz](../fuzz/Cargo.lock) | 357 | Detached harness and engine-enabled targets. Dalek 4.1.3 remains reported. The four unmaintained warnings match the host. Stable replay and the existing fuzz smoke have their own coverage. |
-| [Anchor demo](../demo/escrow-anchor/Cargo.lock) | 429 | Detached Anchor fixture and test inputs. Dalek 4.1.3 and the scoped `ecdsa` 0.17.0 finding remain reported. The four shared unmaintained warnings and the Anchor-only `ansi_term` warning remain visible. |
+| [Anchor demo](../demo/escrow-anchor/Cargo.lock) | 429 | Detached Anchor fixture and test inputs. Dalek 4.1.3 remains reported and `ecdsa` 0.17.0 is reported as yanked. Its earlier advisory is withdrawn (see below). The four shared unmaintained warnings and the Anchor-only `ansi_term` warning remain visible. |
 | [Escrow fixture](../programs/demo-escrow/Cargo.lock) | 25 | Native fixture lock, audited by the on-chain step. |
 | [Forwarder fixture](../programs/demo-forwarder/Cargo.lock) | 21 | Native fixture lock, audited by the on-chain step. |
 | [Hook fixture](../programs/demo-hook/Cargo.lock) | 21 | Native fixture lock, audited by the on-chain step. |
@@ -49,7 +49,14 @@ the demo's LiteSVM development dependency. The locked graph contains no
 lock. RustCrypto fixed the issue in `ecdsa` 0.17.1. The dependency owner
 should evaluate a locked upgrade and rerun the Anchor fixture checks in a
 dependency change. Reassess immediately if the locked graph or curve usage
-changes. [First hosted report](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/49479422082) · [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0675.html) · [RustCrypto changelog](https://github.com/RustCrypto/signatures/blob/master/ecdsa/CHANGELOG.md#0171-2026-12-09)
+changes.
+
+Update 2026-12-17: the paragraph above records the first hosted report. RustSec marks `RUSTSEC-2026-0675`
+withdrawn as of 2026-12-15, and the hosted audit at Framework `517d5d4`
+([run 49909578526](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/49909578526)) no longer
+reports it. That run still reports `ecdsa` 0.17.0 as yanked, and the lock is unchanged. The withdrawal is not
+evidence that 0.17.0 behaves correctly: the upstream fix is still in 0.17.1. The workflow's reviewed set still
+lists the withdrawn ID; it has no effect while the audit does not report it. [First hosted report](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/49479422082) · [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0675.html) · [RustCrypto changelog](https://github.com/RustCrypto/signatures/blob/master/ecdsa/CHANGELOG.md#0171-2026-12-09)
 
 ## R13 · Stable host warnings and tool installation
 
