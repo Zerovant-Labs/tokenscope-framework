@@ -8,6 +8,7 @@
 mod escrow;
 pub mod generic_checks;
 pub mod generic_sbf;
+pub mod strict_config;
 
 pub use escrow::{EscrowAdapter, EscrowFlavor, default_program_dir};
 pub use generic_checks::{
@@ -20,6 +21,10 @@ pub use generic_sbf::{
     SbfRpcHandler, SbfRpcRequest, SeedSpec, U64FieldSpec,
 };
 use std::sync::OnceLock;
+pub use strict_config::{
+    ConfigDiagnostic, ConfigError, ConfigErrorKind, MAX_CONFIG_DOCUMENT_BYTES, MAX_PROGRAM_BYTES,
+    MAX_TOTAL_PROGRAM_BYTES, ProgramByteBudget, parse_strict_config, read_strict_config,
+};
 use tokenscope_executor::ExecError;
 use tokenscope_model::evidence_view::Evidence;
 use tokenscope_model::trace::{ExecutionEnvironment, PROVENANCE_VERSION, RuntimeEnvironment};

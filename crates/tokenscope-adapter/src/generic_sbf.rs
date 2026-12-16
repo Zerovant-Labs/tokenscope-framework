@@ -371,7 +371,7 @@ pub struct GenericSbfSession {
     next_snap_id: u64,
 }
 
-fn decode_hex(raw: &str) -> Result<Vec<u8>, ExecError> {
+pub(crate) fn decode_hex(raw: &str) -> Result<Vec<u8>, ExecError> {
     let s = raw.trim().strip_prefix("0x").unwrap_or(raw.trim());
     if !s.len().is_multiple_of(2) {
         return Err(ExecError::Setup {
