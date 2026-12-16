@@ -1795,3 +1795,602 @@ mod s08_transaction_consistency {
         assert!(message.contains("missing from the cache"), "{message}");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Q24 / V20 at the finding and report layers. Q24's divergence evaluation lives in the adapter
+// crate. Here the real engine, the extended registry and the report generator are scored against
+// expectations written before they were run (`fixtures/evaluation/`, see the evaluation guide).
+// ---------------------------------------------------------------------------------------------
+mod finding_accuracy {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use tokenscope_core::{Engine, FnInvariant, PropertyRequirements, RequiredProperty};
+    use tokenscope_invariants::{ACCT_001, InvariantRegistry, Verdict};
+    use tokenscope_model::{
+        Action, Campaign, ExecutionTrace, ObservationModel, OutcomeClass, RunRecord, Scenario,
+        Snapshot, StepRecord, StepStatus, trace::evidence_sha256,
+    };
+    use tokenscope_report::{
+        Report, render_json, render_junit, render_markdown, render_sarif, render_text,
+    };
+
+    const Q24_SHA256: &str = "453e2efa7079c64416575579658b9e2df6296110271259adaac22f7a2e26e187";
+    const EXPECTED: &str = include_str!("../../../fixtures/evaluation/findings-labels.tsv");
+    const CASES: &str = include_str!("../../../fixtures/evaluation/invariant-cases.tsv");
+    const VERSION: &str = "tokenscope-framework/escrow/v1";
+
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+    struct Confusion {
+        tp: u32,
+        fp: u32,
+        fn_: u32,
+        tn: u32,
+    }
+
+    impl Confusion {
+        fn add(&mut self, expected: bool, predicted: bool) {
+            match (expected, predicted) {
+                (true, true) => self.tp += 1,
+                (false, true) => self.fp += 1,
+                (true, false) => self.fn_ += 1,
+                (false, false) => self.tn += 1,
+            }
+        }
+        fn total(items: impl IntoIterator<Item = Confusion>) -> Confusion {
+            items
+                .into_iter()
+                .fold(Confusion::default(), |a, b| Confusion {
+                    tp: a.tp + b.tp,
+                    fp: a.fp + b.fp,
+                    fn_: a.fn_ + b.fn_,
+                    tn: a.tn + b.tn,
+                })
+        }
+    }
+
+    /// One run's reported findings: invariant ID to state deltas.
+    type Findings = BTreeMap<String, BTreeMap<String, (u64, u64)>>;
+
+    struct Expected {
+        id: &'static str,
+        outcome: &'static str,
+        rejections: usize,
+        /// Per step: success flag and one of `h`, `v`, `-` per invariant.
+        steps: Vec<(bool, Vec<char>)>,
+        /// Invariant ID to the state deltas of its first violating step.
+        findings: BTreeMap<&'static str, BTreeMap<String, (u64, u64)>>,
+        scenario: Scenario,
+    }
+
+    fn invariant_ids() -> Vec<&'static str> {
+        EXPECTED
+            .lines()
+            .find_map(|line| line.strip_prefix("# invariants "))
+            .unwrap()
+            .split(' ')
+            .collect()
+    }
+
+    fn expectations() -> Vec<Expected> {
+        EXPECTED
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| {
+                let f: Vec<&'static str> = line.split('\t').collect();
+                let steps = f[3]
+                    .split(',')
+                    .map(|s| (s.starts_with('S'), s[1..].chars().collect()))
+                    .collect();
+                let findings = f[4]
+                    .split('|')
+                    .filter(|finding| *finding != "-")
+                    .map(|finding| {
+                        let (head, deltas) = finding.split_once(':').unwrap();
+                        let deltas = deltas
+                            .split(';')
+                            .map(|delta| {
+                                let (label, values) = delta.split_once('=').unwrap();
+                                let (before, after) = values.split_once('>').unwrap();
+                                let values = (before.parse().unwrap(), after.parse().unwrap());
+                                (label.to_string(), values)
+                            })
+                            .collect();
+                        (head.split_once('@').unwrap().0, deltas)
+                    })
+                    .collect();
+                Expected {
+                    id: f[0],
+                    outcome: f[1],
+                    rejections: f[2].parse().unwrap(),
+                    steps,
+                    findings,
+                    scenario: Scenario::from_json(f[5]).unwrap(),
+                }
+            })
+            .collect()
+    }
+
+    /// Run one item through the real engine, requiring every property at every step and at one
+    /// position past the end, which must be recorded as missing.
+    fn execute(expected: &Expected) -> RunRecord {
+        let positions: Vec<usize> = (0..=expected.steps.len()).collect();
+        let properties = invariant_ids()
+            .iter()
+            .map(|id| RequiredProperty {
+                property_id: (*id).into(),
+                definition_version: VERSION.into(),
+                step_positions: positions.clone(),
+                allow_inapplicable: true,
+            })
+            .collect();
+        let requirements = PropertyRequirements::new(
+            "q24-evaluation",
+            "1",
+            expected.scenario.target.clone(),
+            ObservationModel::Escrow,
+            properties,
+        )
+        .unwrap();
+        let run = Engine::with_extended_invariants()
+            .with_property_requirements(requirements)
+            .run_scenario(&expected.scenario);
+        assert_eq!(run.setup_error, None, "{}", expected.id);
+        run
+    }
+
+    fn outcome_name(outcome: OutcomeClass) -> &'static str {
+        match outcome {
+            OutcomeClass::Pass => "pass",
+            OutcomeClass::ExecutionFailure => "execution_failure",
+            OutcomeClass::InvariantViolation => "invariant_violation",
+            OutcomeClass::SetupError => "setup_error",
+            OutcomeClass::SuspectedVulnerability => "suspected_vulnerability",
+        }
+    }
+
+    /// Wilson 95% interval. `None` without a denominator: the rate is then unmeasured.
+    fn wilson(successes: u32, n: u32) -> Option<(f64, f64)> {
+        if n == 0 {
+            return None;
+        }
+        let (p, n, z) = (
+            f64::from(successes) / f64::from(n),
+            f64::from(n),
+            1.959_964_f64,
+        );
+        let centre = (p + z * z / (2.0 * n)) / (1.0 + z * z / n);
+        let half = z * (p * (1.0 - p) / n + z * z / (4.0 * n * n)).sqrt() / (1.0 + z * z / n);
+        Some(((centre - half).max(0.0), (centre + half).min(1.0)))
+    }
+
+    fn print(label: &str, c: Confusion) {
+        let interval = |k, n| {
+            wilson(k, n).map_or_else(
+                || "unmeasured".to_string(),
+                |(l, h)| format!("{l:.3}-{h:.3}"),
+            )
+        };
+        eprintln!(
+            "{label}: tp {} fp {} fn {} tn {} | sensitivity {} | specificity {}",
+            c.tp,
+            c.fp,
+            c.fn_,
+            c.tn,
+            interval(c.tp, c.tp + c.fn_),
+            interval(c.tn, c.tn + c.fp)
+        );
+    }
+
+    /// Finding presence per item and invariant, plus findings whose deltas differ from expectation.
+    fn score_findings(
+        expected: &[Expected],
+        reported: &[Findings],
+    ) -> (BTreeMap<&'static str, Confusion>, u32, u32) {
+        let mut per_invariant = BTreeMap::<&'static str, Confusion>::new();
+        let (mut exact, mut wrong) = (0, 0);
+        for (expected, reported) in expected.iter().zip(reported) {
+            for id in invariant_ids() {
+                per_invariant.entry(id).or_default().add(
+                    expected.findings.contains_key(id),
+                    reported.contains_key(id),
+                );
+                if let (Some(want), Some(got)) = (expected.findings.get(id), reported.get(id)) {
+                    if want == got {
+                        exact += 1;
+                    } else {
+                        wrong += 1;
+                        eprintln!(
+                            "evidence differs: {} {id}: {want:?} != {got:?}",
+                            expected.id
+                        );
+                    }
+                }
+            }
+        }
+        (per_invariant, exact, wrong)
+    }
+
+    #[test]
+    fn q24_findings_and_reports_are_scored_against_prior_expectations() {
+        assert_eq!(
+            evidence_sha256(include_bytes!("../../../fixtures/evaluation/labels.json")),
+            Q24_SHA256
+        );
+        assert!(EXPECTED.starts_with(&format!(
+            "# q24-findings-expectations revision 1; source labels.json sha256 {Q24_SHA256}"
+        )));
+        let expected = expectations();
+        let ids = invariant_ids();
+        assert_eq!((expected.len(), ids.len()), (72, 13));
+        let runs: Vec<RunRecord> = expected.iter().map(execute).collect();
+
+        // Layer: per-step verdicts, and the required-property ledger the report is built from.
+        let registry = InvariantRegistry::with_extended_invariants();
+        let mut steps = BTreeMap::<&str, Confusion>::new();
+        let mut classes = BTreeMap::<(char, char), u32>::new();
+        let mut ledger = BTreeMap::<(&str, &str), u32>::new();
+        for (expected, run) in expected.iter().zip(&runs) {
+            let trace = run.trace.as_ref().unwrap();
+            assert_eq!(trace.steps.len(), expected.steps.len(), "{}", expected.id);
+            for (step, (succeeded, _)) in trace.steps.iter().zip(&expected.steps) {
+                assert_eq!(
+                    matches!(step.status, StepStatus::Ok),
+                    *succeeded,
+                    "{}",
+                    expected.id
+                );
+            }
+            for evaluation in registry.evaluate(trace) {
+                let column = ids
+                    .iter()
+                    .position(|id| *id == evaluation.invariant_id)
+                    .unwrap();
+                let want = expected.steps[evaluation.step_index].1[column];
+                let got = match evaluation.verdict {
+                    Verdict::Held => 'h',
+                    Verdict::Violated { .. } => 'v',
+                    Verdict::NotApplicable => '-',
+                };
+                steps
+                    .entry(ids[column])
+                    .or_default()
+                    .add(want == 'v', got == 'v');
+                *classes.entry((want, got)).or_default() += 1;
+            }
+            for record in &trace
+                .required_property_evidence
+                .as_ref()
+                .unwrap()
+                .properties
+            {
+                let column = ids.iter().position(|id| *id == record.property_id).unwrap();
+                for position in &record.positions {
+                    let want = match expected.steps.get(position.step_index) {
+                        None => "missing",
+                        Some((_, verdicts)) => match verdicts[column] {
+                            'h' => "held",
+                            'v' => "violated",
+                            _ => "inapplicable",
+                        },
+                    };
+                    *ledger.entry((want, position.status())).or_default() += 1;
+                }
+            }
+        }
+
+        // Layer: the final report. Two campaigns, one per escrow flavor.
+        let mut outcomes = BTreeMap::<(String, String), u32>::new();
+        let mut reported = Vec::new();
+        let (mut report_findings, mut rejections_right) = (0, 0);
+        // Held, violated, inapplicable and missing positions published by the report catalog.
+        let mut published = [0usize; 4];
+        for (chunk_expected, chunk_runs) in by_target(&expected, &runs) {
+            let campaign = Campaign::new(
+                chunk_expected[0].scenario.target.clone(),
+                24,
+                chunk_runs.clone(),
+            );
+            let report = Report::from_json(&render_json(&campaign)).unwrap();
+            let (text, markdown) = (render_text(&campaign), render_markdown(&campaign));
+            let sarif = render_sarif(&campaign);
+            let junit = render_junit(&campaign);
+            for (expected, summary) in chunk_expected.iter().zip(&report.runs) {
+                assert_eq!(summary.scenario_id, expected.scenario.id());
+                *outcomes
+                    .entry((
+                        expected.outcome.into(),
+                        outcome_name(summary.outcome).into(),
+                    ))
+                    .or_default() += 1;
+                rejections_right +=
+                    u32::from(summary.expected_rejections == Some(expected.rejections));
+                let mut findings = BTreeMap::new();
+                for finding in report
+                    .findings
+                    .iter()
+                    .filter(|f| f.scenario_id == summary.scenario_id)
+                {
+                    assert!(summary.finding_ids.contains(&finding.id));
+                    assert!(text.contains(&finding.id) && markdown.contains(&finding.id));
+                    assert!(sarif.contains(&finding.id));
+                    let deltas = finding
+                        .deltas
+                        .iter()
+                        .map(|d| (d.label.clone(), (d.before, d.after)))
+                        .collect();
+                    assert!(
+                        findings
+                            .insert(finding.invariant_id.clone(), deltas)
+                            .is_none()
+                    );
+                }
+                reported.push(findings);
+            }
+            report_findings += report.findings.len();
+            assert_eq!(sarif.matches("\"ruleId\"").count(), report.findings.len());
+            let violating = chunk_expected
+                .iter()
+                .filter(|e| e.outcome == "invariant_violation")
+                .count();
+            assert_eq!(report.totals.invariant_violations, violating);
+            assert_eq!(junit.matches("<failure").count(), violating);
+            let catalog = campaign.property_evidence_catalog().unwrap();
+            assert_eq!(catalog.runs.len(), chunk_runs.len());
+            for run in &catalog.runs {
+                for entry in run.properties.value().unwrap() {
+                    let c = entry.counts;
+                    published[0] += c.held;
+                    published[1] += c.violated;
+                    published[2] += c.inapplicable;
+                    published[3] += c.missing;
+                }
+            }
+        }
+        // Expectation order and report order agree because both follow target then item order.
+        let ordered: Vec<Expected> = by_target(&expectations(), &runs)
+            .into_iter()
+            .flat_map(|(chunk, _)| chunk)
+            .collect();
+        let (findings, exact, wrong) = score_findings(&ordered, &reported);
+
+        for id in &ids {
+            print(&format!("step {id}"), steps[id]);
+        }
+        for id in &ids {
+            print(&format!("finding {id}"), findings[id]);
+        }
+        print("step pooled", Confusion::total(steps.values().copied()));
+        print(
+            "finding pooled",
+            Confusion::total(findings.values().copied()),
+        );
+        eprintln!("step classes (expected, actual): {classes:?}");
+        eprintln!("ledger (expected, recorded): {ledger:?}");
+        eprintln!("report outcomes (expected, reported): {outcomes:?}");
+        eprintln!(
+            "report findings {report_findings}, evidence exact {exact}, wrong {wrong}, rejection counts right {rejections_right}/72"
+        );
+
+        // The recorded measurement (docs/guides/evaluation.md). A change here is a new result.
+        let measured = |tp, tn| Confusion {
+            tp,
+            fp: 0,
+            fn_: 0,
+            tn,
+        };
+        assert_eq!(
+            Confusion::total(steps.values().copied()),
+            measured(48, 1590)
+        );
+        assert_eq!(
+            Confusion::total(findings.values().copied()),
+            measured(43, 893)
+        );
+        let positives: Vec<(&str, u32)> = findings
+            .iter()
+            .filter(|(_, c)| c.tp > 0)
+            .map(|(id, c)| (*id, c.tp))
+            .collect();
+        assert_eq!(
+            positives,
+            [
+                ("INV-ACCT-001", 17),
+                ("INV-CUST-001", 2),
+                ("INV-DILUT-001", 2),
+                ("INV-SOLV-001", 18),
+                ("INV-ZERO-001", 4),
+            ]
+        );
+        assert!(classes.keys().all(|(want, got)| want == got));
+        assert!(ledger.keys().all(|(want, got)| want == got));
+        assert!(outcomes.keys().all(|(want, got)| want == got));
+        assert_eq!(published, [352, 48, 1238, 936]);
+        assert_eq!(
+            (report_findings, exact, wrong, rejections_right),
+            (43, 43, 0, 72)
+        );
+    }
+
+    /// Split items into one group per target, keeping item order inside each group.
+    fn by_target(
+        expected: &[Expected],
+        runs: &[RunRecord],
+    ) -> Vec<(Vec<Expected>, Vec<RunRecord>)> {
+        let targets: BTreeSet<&str> = expected
+            .iter()
+            .map(|e| e.scenario.target.as_str())
+            .collect();
+        targets
+            .into_iter()
+            .map(|target| {
+                expectations()
+                    .into_iter()
+                    .zip(runs.iter().cloned())
+                    .filter(|(e, _)| e.scenario.target == target)
+                    .unzip()
+            })
+            .collect()
+    }
+
+    fn snapshot(fields: &str) -> Snapshot {
+        let mut s = Snapshot::default();
+        for field in fields.split(',').filter(|f| *f != "-") {
+            let (name, value) = field.split_once('=').unwrap();
+            let number = || value.parse::<u64>().unwrap();
+            let flag = || value.parse::<bool>().unwrap();
+            match name {
+                "vault_amount" => s.vault_amount = number(),
+                "vault_withheld" => s.vault_withheld = Some(number()),
+                "escrow_recorded" => s.escrow_recorded = number(),
+                "depositor_balance" => s.depositor_balance = number(),
+                "destination_balance" => s.destination_balance = number(),
+                "attacker_balance" => s.attacker_balance = number(),
+                "depositor_frozen" => s.depositor_frozen = flag(),
+                "mint_paused" => s.mint_paused = Some(flag()),
+                "source_cpi_guard" => s.source_cpi_guard = flag(),
+                "hook_invocations" => s.hook_invocations = Some(number()),
+                other => panic!("unknown snapshot field {other}"),
+            }
+        }
+        s
+    }
+
+    /// Score the synthetic single-step cases against `registry`.
+    fn score_cases(
+        registry: &InvariantRegistry,
+    ) -> (BTreeMap<String, Confusion>, Vec<String>, u32) {
+        let mut per_invariant = BTreeMap::<String, Confusion>::new();
+        let mut disagreements = Vec::new();
+        let mut cases = 0;
+        for line in CASES.lines().filter(|line| !line.starts_with('#')) {
+            let f: Vec<&str> = line.split('\t').collect();
+            let amount = f[4].parse().unwrap();
+            let action = match f[3] {
+                "deposit" => Action::Deposit { amount },
+                "withdraw" => Action::Withdraw,
+                "pause" => Action::Pause,
+                "unauthorized_withdraw" => Action::UnauthorizedWithdraw,
+                "reinit_escrow" => Action::ReinitEscrow,
+                "delegate_transfer" => Action::DelegateTransfer { amount },
+                "permanent_delegate_drain" => Action::PermanentDelegateDrain { amount },
+                other => panic!("unknown action {other}"),
+            };
+            let before = snapshot(f[6]);
+            let mut trace = ExecutionTrace::new(
+                format!("case-{}", f[0]),
+                "demo-escrow-corrected".into(),
+                before,
+                Vec::new(),
+            );
+            trace.steps = vec![StepRecord {
+                index: 0,
+                action,
+                before,
+                after: snapshot(f[7]),
+                status: if f[5] == "true" {
+                    StepStatus::Ok
+                } else {
+                    StepStatus::Failed {
+                        error: "synthetic".into(),
+                    }
+                },
+                logs: Vec::new(),
+                compute_units: 0,
+                raw_before: None,
+                raw_after: None,
+                observation: None,
+            }];
+            let got = registry
+                .evaluate(&trace)
+                .into_iter()
+                .find(|e| e.invariant_id == f[1])
+                .map(|e| match e.verdict {
+                    Verdict::Held => "held",
+                    Verdict::Violated { .. } => "violated",
+                    Verdict::NotApplicable => "inapplicable",
+                });
+            let Some(got) = got else { continue };
+            cases += 1;
+            per_invariant
+                .entry(f[1].into())
+                .or_default()
+                .add(f[2] == "violated", got == "violated");
+            if got != f[2] {
+                disagreements.push(format!("{}: expected {}, got {got}", f[0], f[2]));
+            }
+        }
+        (per_invariant, disagreements, cases)
+    }
+
+    #[test]
+    fn q24_synthetic_cases_score_every_invariant() {
+        let (per_invariant, disagreements, cases) =
+            score_cases(&InvariantRegistry::with_extended_invariants());
+        for (id, confusion) in &per_invariant {
+            print(&format!("case {id}"), *confusion);
+        }
+        print(
+            "case pooled",
+            Confusion::total(per_invariant.values().copied()),
+        );
+        eprintln!("cases {cases}, disagreements {disagreements:?}");
+        assert_eq!((cases, disagreements), (52, Vec::new()));
+    }
+
+    /// The scoring must report a defective evaluator, a tampered report and wrong labels.
+    #[test]
+    fn q24_negative_controls_detect_incorrect_classifications() {
+        fn held(_: &StepRecord) -> Verdict {
+            Verdict::Held
+        }
+        fn violated(_: &StepRecord) -> Verdict {
+            Verdict::Violated {
+                observed: "control".into(),
+            }
+        }
+        let acct = |check: fn(&StepRecord) -> Verdict| {
+            let mut registry = InvariantRegistry::empty();
+            registry.register(FnInvariant::new(ACCT_001, check));
+            score_cases(&registry).0["INV-ACCT-001"]
+        };
+        let silent = acct(held);
+        assert_eq!((silent.tp, silent.fn_), (0, 2));
+        let noisy = acct(violated);
+        assert_eq!((noisy.fp, noisy.tn), (2, 0));
+
+        // A report that repeats the expectations scores clean, then each tampering shows up.
+        let expected = expectations();
+        let faithful: Vec<Findings> = expected
+            .iter()
+            .map(|e| {
+                e.findings
+                    .iter()
+                    .map(|(id, deltas)| ((*id).to_string(), deltas.clone()))
+                    .collect()
+            })
+            .collect();
+        let (clean, exact, wrong) = score_findings(&expected, &faithful);
+        let clean = Confusion::total(clean.into_values());
+        assert_eq!((clean.fp, clean.fn_, wrong), (0, 0, 0));
+        assert_eq!(exact, clean.tp);
+        let target = faithful.iter().position(|f| !f.is_empty()).unwrap();
+        let id = faithful[target].keys().next().unwrap().clone();
+
+        let mut tampered = faithful.clone();
+        tampered[target]
+            .get_mut(&id)
+            .unwrap()
+            .get_mut("vault_amount")
+            .unwrap()
+            .1 += 1;
+        assert_eq!(score_findings(&expected, &tampered).2, 1);
+        let mut dropped = faithful.clone();
+        dropped[target].remove(&id);
+        let dropped = Confusion::total(score_findings(&expected, &dropped).0.into_values());
+        assert_eq!(dropped.fn_, 1);
+        let mut invented = faithful;
+        invented[target].insert("INV-HOOK-001".into(), BTreeMap::new());
+        let invented = Confusion::total(score_findings(&expected, &invented).0.into_values());
+        assert_eq!(invented.fp, 1);
+    }
+}

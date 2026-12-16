@@ -128,7 +128,8 @@ Wilson implementation passes on 0/55, 17/17 and 0/0.
   only. They do not describe accuracy in general.
 * The evaluation measures the divergence detector. It does not measure invariant findings (`INV-*`) or the report's finding
   classification. The adapter test crate has no dependency on the invariant registry, and adding one is outside this task's
-  file claim. Finding-level accuracy is unmeasured.
+  file claim. Finding-level accuracy is unmeasured by this Q24 measurement; it is measured separately in
+  [finding and report accuracy](#finding-and-report-accuracy-q24-and-v20).
 * The corrected escrow is labeled `conforms` everywhere. A true defect in it on these scenarios would appear as a false
   positive, so a zero count is evidence only for the listed scenarios.
 
@@ -163,3 +164,99 @@ divergence detector made no error, with the stated uncertainty".
 
 Rerun: `cargo test -p tokenscope-adapter --test reference_differential q24`. The repository lead decides acceptance. M04 was
 not executed. The lead decides whether the new fixture counts as a composed input.
+
+## Finding and report accuracy (Q24 and V20)
+
+Date 2026-12-17, macOS arm64, Rust 1.99.0, the pinned Token-2022 ELF and built escrow fixtures. The divergence result
+above is unchanged and is a separate layer: a divergence from the reference model is not the same claim as an invariant
+violation. The evaluation is the `finding_accuracy` module in
+[`acceptance.rs`](../../crates/tokenscope-core/tests/acceptance.rs). It runs the real engine with the 13-invariant
+extended registry and builds the real report.
+
+### Expected outcomes
+
+[`derive_findings_labels.py`](../../fixtures/evaluation/derive_findings_labels.py) writes
+[`findings-labels.tsv`](../../fixtures/evaluation/findings-labels.tsv): for every step of the 72 Q24 items, whether it
+succeeds and whether each invariant is held, violated or inapplicable, then the expected findings, their state deltas,
+the run outcome and the number of expected rejections. The script implements the rules in
+[invariants.md](../invariants.md) and each scenario's construction. It reads the scenarios, not the Q24 labels, the
+engine or any output. [`invariant-cases.tsv`](../../fixtures/evaluation/invariant-cases.tsv) holds 52 hand-written
+single-step cases, two violated, one held and one inapplicable for each invariant.
+
+Both sets were committed (`8e377af`, as JSON) before the engine was first compared with them. They were later rewritten
+as TSV, checked field by field against that commit, so the Rust test needs no new dependency. No label, expectation or
+invariant was changed after the first run.
+
+The labels are not independent adjudication. One author wrote them from the same specification the invariants
+implement, and had read the registry and finding-construction code, including which state fields a finding carries.
+
+### Results
+
+A positive is a `violated` verdict or a reported finding. Intervals are 95% Wilson.
+
+| Layer | Unit and denominator | TP | FP | FN | TN | Sensitivity | Specificity |
+|---|---|---:|---:|---:|---:|---|---|
+| Invariant verdicts | 126 steps x 13 = 1,638 | 48 | 0 | 0 | 1,590 | 0.926 to 1.000 | 0.998 to 1.000 |
+| Reported findings | 72 items x 13 = 936 | 43 | 0 | 0 | 893 | 0.918 to 1.000 | 0.996 to 1.000 |
+| Synthetic cases | 52 cases | 26 | 0 | 0 | 26 | 0.871 to 1.000 | 0.871 to 1.000 |
+
+Verdict classes agree on all 1,638 step verdicts (352 held, 48 violated, 1,238 inapplicable), so of the 400 applicable
+verdicts none is wrong. Most negatives are inapplicable steps, which makes the pooled specificity easy to overstate.
+
+Required-property evidence was declared for every invariant at every step and at one position past the end. The
+recorded ledger and the counts published by the report's property catalog match: 352 held, 48 violated, 1,238
+inapplicable and 936 missing.
+
+The report was scored separately for each escrow target:
+
+| Report item | Agreement |
+|---|---|
+| Run outcome | 72 of 72 (38 pass, 20 invariant violation, 14 execution failure) |
+| Findings in the JSON report | 43 of 43, none extra |
+| State deltas of each finding (labels, before and after values) | 43 of 43 exact |
+| Expected-rejection counts | 72 of 72 |
+| Finding IDs present in text, Markdown and SARIF | All. SARIF result count equals the finding count |
+| JUnit failures | Equal the violating runs |
+
+### Per invariant
+
+Step verdicts on the real engine. A violated count of zero means the real-engine sensitivity is **unmeasured**.
+
+| Invariant | Held | Violated | Inapplicable | Sensitivity on real runs | Synthetic violated cases detected |
+|---|---:|---:|---:|---|---|
+| ACCT | 30 | 18 | 78 | 18 of 18 | 2 of 2 |
+| SOLV | 70 | 22 | 34 | 22 of 22 | 2 of 2 |
+| ZERO | 48 | 4 | 74 | 4 of 4 | 2 of 2 |
+| CUST | 84 | 2 | 40 | 2 of 2 | 2 of 2 |
+| DILUT | 6 | 2 | 118 | 2 of 2 | 2 of 2 |
+| ATOM | 34 | 0 | 92 | Unmeasured | 2 of 2 |
+| CONS | 48 | 0 | 78 | Unmeasured | 2 of 2 |
+| AUTH | 18 | 0 | 108 | Unmeasured | 2 of 2 |
+| SYMM | 4 | 0 | 122 | Unmeasured | 2 of 2 |
+| PAUSE | 2 | 0 | 124 | Unmeasured | 2 of 2 |
+| FREEZE | 4 | 0 | 122 | Unmeasured | 2 of 2 |
+| CPI | 2 | 0 | 124 | Unmeasured | 2 of 2 |
+| HOOK | 2 | 0 | 124 | Unmeasured | 2 of 2 |
+
+With two positives, a sensitivity of 2 of 2 has a 95% interval of 0.342 to 1.000.
+
+### Negative controls
+
+The test fails the scoring deliberately: an evaluator that never reports `INV-ACCT-001` yields two false negatives; one
+that always reports it yields two false positives; an altered delta is counted as wrong evidence; a dropped finding is a
+false negative and an invented one a false positive.
+
+### Limits
+
+* The data is synthetic and the items are not independent: 36 scenarios run on two escrows, and 13 invariants share each
+  step. The intervals describe these cases and are narrower than independent observations would justify.
+* Agreement shows the implementation matches this reading of the specification. It cannot show the specification is
+  right.
+* Real-engine detection is measured only for ACCT, SOLV, ZERO, CUST and DILUT. The synthetic cases exercise the other
+  predicates on hand-built observations, not on a defective program.
+* Only the escrow observation model is covered. Generic targets, batch checks, AutoScan, the opt-in LIFE, GOV, RECON and
+  PRIV invariants, severity, finding prose, the redacted report and programs other than the two demo escrows are not.
+* One host was measured locally. Hosted CI runs the same test on Linux x86-64.
+
+Rerun: `cargo test -p tokenscope-core --test acceptance finding_accuracy -- --nocapture` with built fixtures, and
+`python3 -I fixtures/evaluation/derive_findings_labels.py` to regenerate the expectations.
