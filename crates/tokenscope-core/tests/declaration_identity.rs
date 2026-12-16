@@ -1,8 +1,23 @@
-//! Declaration identity over the checked-in synthetic samples.
+//! Declaration identity over saved samples and live built-in escrow campaigns.
 
-use std::{num::NonZeroUsize, sync::atomic::AtomicBool};
+use std::{
+    fs,
+    num::NonZeroUsize,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
 
-use tokenscope_invariants::{InvariantRegistry, PropertyRequirements};
+use tokenscope_adapter::{
+    EscrowAdapter, EscrowFlavor, ExecError, default_program_dir, set_runtime_dependency_lock_sha256,
+};
+use tokenscope_core::{CheckedCampaignError, Engine, TargetAdapter};
+use tokenscope_executor::{demo_hook_program_id, derive_address};
+use tokenscope_invariants::{
+    ACCT_001, Invariant, InvariantDef, InvariantRegistry, PropertyRequirements, Verdict,
+};
 use tokenscope_model::compatibility_profile::{
     CompatibilityDisposition, CompatibilityProfile, ObservedProfileContext,
 };
@@ -11,7 +26,8 @@ use tokenscope_model::evidence_view::{
 };
 use tokenscope_model::trace::{CatalogEvidenceGap, IdentityMatch, evidence_sha256};
 use tokenscope_model::{
-    Campaign, DeclarationMatch, IdentityBinding, OutcomeClass, RequiredPropertyEvidence,
+    Campaign, DeclarationMatch, IdentityBinding, MintExtension, OutcomeClass,
+    RequiredPropertyEvidence, Scenario, StepRecord,
 };
 use tokenscope_report::{
     JunitPolicy, build_redacted_report, render_junit_with_policy, render_property_catalog_json,
@@ -29,6 +45,10 @@ const MISMATCHED: &str =
     include_str!("../../../fixtures/declaration-identity/campaign-mismatched-v1.json");
 const UNBOUND: &str =
     include_str!("../../../fixtures/declaration-identity/campaign-unbound-v1.json");
+const CORRECTED_ELF: &str = "demo_escrow_corrected.so";
+const VULNERABLE_ELF: &str = "demo_escrow_vulnerable.so";
+const HOOK_ELF: &str = "demo_hook.so";
+const TEST_LOCK: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
 fn declaration(text: &str) -> CompatibilityProfile {
     CompatibilityProfile::from_json(text).unwrap()
@@ -433,23 +453,22 @@ fn strict_junit_and_redaction_do_not_accept_unbound_evidence() {
 /// Uses the built SBF fixtures: the comparison is with the bytes the adapter loaded.
 #[test]
 fn a_real_run_binds_only_to_the_executed_program_and_lock() {
-    let lock: &'static str = "1111111111111111111111111111111111111111111111111111111111111111";
-    tokenscope_adapter::set_runtime_dependency_lock_sha256(lock).unwrap();
-    let elf =
-        std::fs::read(tokenscope_adapter::default_program_dir().join("demo_escrow_corrected.so"))
-            .expect("build with scripts/build-programs.sh");
-    let scenario = Campaign::from_json(HISTORICAL).unwrap().runs[0]
-        .scenario
-        .clone();
+    set_runtime_dependency_lock_sha256(TEST_LOCK).unwrap();
+    let elf = fixture_elf(CORRECTED_ELF);
+    let scenario = real_scenario();
     let saved_elf = declaration(DECLARED).target.elf_sha256;
     let scenarios = [scenario.clone(), scenario];
     for (elf_sha256, expected_lock, identity) in [
         (
             evidence_sha256(&elf),
-            lock.to_owned(),
+            TEST_LOCK.to_owned(),
             IdentityBinding::Bound,
         ),
-        ("3".repeat(64), lock.to_owned(), IdentityBinding::Mismatched),
+        (
+            "3".repeat(64),
+            TEST_LOCK.to_owned(),
+            IdentityBinding::Mismatched,
+        ),
         (
             evidence_sha256(&elf),
             "2".repeat(64),
@@ -458,9 +477,9 @@ fn a_real_run_binds_only_to_the_executed_program_and_lock() {
     ] {
         let text = DECLARED
             .replace(&saved_elf, &elf_sha256)
-            .replace(lock, &expected_lock);
+            .replace(TEST_LOCK, &expected_lock);
         let requirements = PropertyRequirements::from_profile(&declaration(&text)).unwrap();
-        let engine = tokenscope_core::Engine::new().with_property_requirements(requirements);
+        let engine = Engine::new().with_property_requirements(requirements);
         let target = &scenarios[0].target;
         let serial = engine.run_campaign(target, 0, &scenarios);
         let parallel = engine
@@ -480,6 +499,383 @@ fn a_real_run_binds_only_to_the_executed_program_and_lock() {
             Some(evidence_sha256(text.as_bytes()))
         );
     }
+}
+
+fn real_scenario() -> Scenario {
+    Campaign::from_json(HISTORICAL)
+        .unwrap()
+        .runs
+        .remove(0)
+        .scenario
+}
+
+fn fixture_elf(name: &str) -> Vec<u8> {
+    fs::read(default_program_dir().join(name)).expect("build with scripts/build-programs.sh")
+}
+
+fn real_declaration(scenarios: &[Scenario], elf: &[u8]) -> String {
+    let template = declaration(DECLARED);
+    let target = &scenarios[0].target;
+    let program = derive_address(&format!("program/{target}")).to_string();
+    let scenario_ids = scenarios
+        .iter()
+        .map(|s| format!("\"{}\"", s.id()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    DECLARED
+        .replace(&template.target.target_id, target)
+        .replace(&template.target.program_id, &program)
+        .replace(&template.target.elf_sha256, &evidence_sha256(elf))
+        .replace("\"sc_887f80cfe420065b\"", &scenario_ids)
+}
+
+fn declared_engine(dir: &Path, text: &str) -> Engine {
+    Engine::with_program_dir(dir)
+        .with_property_requirements(PropertyRequirements::from_profile(&declaration(text)).unwrap())
+}
+
+fn run_checked(
+    engine: &Engine,
+    scenarios: &[Scenario],
+    jobs: NonZeroUsize,
+) -> Result<Option<Campaign>, CheckedCampaignError> {
+    engine.run_campaign_checked(
+        &scenarios[0].target,
+        0,
+        scenarios,
+        jobs,
+        &AtomicBool::new(false),
+    )
+}
+
+// The primary ELF is loaded before the first setup instruction. This input panics in
+// that loader if dispatch starts, so a typed refusal also proves setup was never reached.
+const NO_DISPATCH_ELF: &[u8] = b"not an ELF: dispatch must not attempt to load these bytes";
+
+#[test]
+fn checked_refuses_primary_elf_mismatch_before_setup() {
+    set_runtime_dependency_lock_sha256(TEST_LOCK).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(CORRECTED_ELF), NO_DISPATCH_ELF).unwrap();
+    let scenarios = [real_scenario()];
+    let text = real_declaration(&scenarios, &fixture_elf(CORRECTED_ELF));
+    let engine = declared_engine(dir.path(), &text);
+    let error = run_checked(&engine, &scenarios, NonZeroUsize::MIN).unwrap_err();
+    assert_eq!(
+        error,
+        CheckedCampaignError::IdentityMismatch {
+            field: "elf_sha256",
+            expected: declaration(&text).target.elf_sha256,
+            actual: evidence_sha256(NO_DISPATCH_ELF),
+        }
+    );
+}
+
+#[test]
+fn checked_refuses_effective_lock_mismatch_before_setup() {
+    set_runtime_dependency_lock_sha256(TEST_LOCK).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(CORRECTED_ELF), NO_DISPATCH_ELF).unwrap();
+    let scenarios = [real_scenario()];
+    let other_lock = "2f".repeat(32);
+    let text = real_declaration(&scenarios, NO_DISPATCH_ELF).replace(TEST_LOCK, &other_lock);
+    let engine = declared_engine(dir.path(), &text);
+    let error = run_checked(&engine, &scenarios, NonZeroUsize::MIN).unwrap_err();
+    assert_eq!(
+        error,
+        CheckedCampaignError::IdentityMismatch {
+            field: "dependency_lock_sha256",
+            expected: other_lock,
+            actual: TEST_LOCK.to_owned(),
+        }
+    );
+}
+
+#[test]
+fn checked_validates_later_scenarios_before_dispatching_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(CORRECTED_ELF), NO_DISPATCH_ELF).unwrap();
+    let first = real_scenario();
+    let mut wrong_target = first.clone();
+    wrong_target.target = EscrowFlavor::Vulnerable.target_id().into();
+    let mut invalid = first.clone();
+    invalid.actions.clear();
+    let mut needs_hook = first.clone();
+    needs_hook.extensions.push(MintExtension::TransferHook);
+    let engine = Engine::with_program_dir(dir.path());
+    for (later, expected_step) in [
+        (wrong_target, "select-target"),
+        (invalid, "validate-scenario"),
+        (needs_hook, "load-program"),
+    ] {
+        let scenarios = [first.clone(), later];
+        let error = run_checked(&engine, &scenarios, NonZeroUsize::new(2).unwrap()).unwrap_err();
+        assert!(matches!(
+            error,
+            CheckedCampaignError::Preparation(ExecError::Setup { step, .. })
+                if step == expected_step
+        ));
+    }
+}
+
+#[test]
+fn prepared_escrow_uses_original_primary_and_hook_after_files_change() {
+    set_runtime_dependency_lock_sha256(TEST_LOCK).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let primary = fixture_elf(CORRECTED_ELF);
+    let hook = fixture_elf(HOOK_ELF);
+    fs::write(dir.path().join(CORRECTED_ELF), &primary).unwrap();
+    fs::write(dir.path().join(HOOK_ELF), &hook).unwrap();
+    let first = real_scenario();
+    let mut hooked = first.clone();
+    hooked.extensions.push(MintExtension::TransferHook);
+    let scenarios = [first, hooked];
+    let text = real_declaration(&scenarios, &primary);
+    let engine = declared_engine(dir.path(), &text);
+    let adapter = EscrowAdapter::with_program_dir(EscrowFlavor::Corrected, dir.path());
+    let prepared = adapter.prepare_campaign(&scenarios).unwrap();
+    let profile = declaration(&text);
+    assert_eq!(prepared.target_id(), profile.target.target_id);
+    assert_eq!(prepared.primary_program_id(), profile.target.program_id);
+    assert_eq!(prepared.primary_elf_sha256(), profile.target.elf_sha256);
+    assert_eq!(prepared.runtime_dependency_lock_sha256(), Some(TEST_LOCK));
+    let target = &scenarios[0].target;
+    let expected = engine.run_campaign(target, 0, &scenarios);
+
+    fs::write(dir.path().join(CORRECTED_ELF), NO_DISPATCH_ELF).unwrap();
+    fs::remove_file(dir.path().join(HOOK_ELF)).unwrap();
+    let actual = engine.run_campaign_with_adapter(target, 0, &scenarios, &prepared);
+    assert_eq!(actual.to_json(), expected.to_json());
+    let trace = actual.runs[1].trace.as_ref().unwrap();
+    let provenance = trace.provenance.as_ref().unwrap();
+    assert_eq!(
+        provenance.program_elf_sha256[&prepared.primary_program_id()],
+        evidence_sha256(&primary)
+    );
+    assert_eq!(
+        provenance.program_elf_sha256[&demo_hook_program_id().to_string()],
+        evidence_sha256(&hook)
+    );
+    assert_eq!(
+        trace.required_property_identity(),
+        Some(IdentityBinding::Bound)
+    );
+}
+
+#[test]
+fn checked_refuses_companion_identity_even_when_the_hook_is_prepared() {
+    set_runtime_dependency_lock_sha256(TEST_LOCK).unwrap();
+    let mut scenario = real_scenario();
+    scenario.extensions.push(MintExtension::TransferHook);
+    let scenarios = [scenario];
+    let dir = default_program_dir();
+    let primary = fixture_elf(CORRECTED_ELF);
+    let hook = fixture_elf(HOOK_ELF);
+    let correct = real_declaration(&scenarios, &primary);
+    let primary_id = declaration(&correct).target.program_id;
+    let correct_id_wrong_elf = real_declaration(&scenarios, &hook);
+    let companion = correct_id_wrong_elf.replace(&primary_id, &demo_hook_program_id().to_string());
+    for (text, expected_field) in [
+        (companion, "program_id"),
+        (correct_id_wrong_elf, "elf_sha256"),
+    ] {
+        let engine = declared_engine(&dir, &text);
+        let error = run_checked(&engine, &scenarios, NonZeroUsize::MIN).unwrap_err();
+        assert!(
+            matches!(error, CheckedCampaignError::IdentityMismatch { field, .. } if field == expected_field)
+        );
+    }
+}
+
+#[test]
+fn checked_missing_lock_stays_unestablished_and_prepared_lock_stays_frozen() {
+    // Other live tests register the process-wide lock. Start this test alone in a fresh process.
+    const CHILD: &str = "TOKENSCOPE_TEST_UNREGISTERED_CAMPAIGN_LOCK";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "checked_missing_lock_stays_unestablished_and_prepared_lock_stays_frozen",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let dir = default_program_dir();
+    let scenarios = [real_scenario()];
+    let text = real_declaration(&scenarios, &fixture_elf(CORRECTED_ELF));
+    let profile = declaration(&text);
+    let engine = declared_engine(&dir, &text);
+    let adapter = EscrowAdapter::with_program_dir(EscrowFlavor::Corrected, dir);
+    let prepared = adapter.prepare_campaign(&scenarios).unwrap();
+    assert_eq!(prepared.runtime_dependency_lock_sha256(), None);
+    let target = &scenarios[0].target;
+    let checked = run_checked(&engine, &scenarios, NonZeroUsize::MIN)
+        .unwrap()
+        .unwrap();
+    assert_eq!(checked.runs[0].outcome, OutcomeClass::Pass);
+    assert_eq!(
+        ledger(&checked).identity,
+        Some(IdentityBinding::Unestablished)
+    );
+    assert_eq!(
+        ledger(&checked).declaration_match(&profile),
+        DeclarationMatch::Matching
+    );
+    assert!(!ledger(&checked).permits_acceptance());
+    assert_eq!(
+        disposition(&checked, &profile),
+        CompatibilityDisposition::Inconclusive
+    );
+
+    let mismatched_text = text.replace(&profile.target.elf_sha256, &"3".repeat(64));
+    let mismatch = declared_engine(&default_program_dir(), &mismatched_text);
+    assert!(matches!(
+        run_checked(&mismatch, &scenarios, NonZeroUsize::MIN),
+        Err(CheckedCampaignError::IdentityMismatch {
+            field: "elf_sha256",
+            ..
+        })
+    ));
+
+    set_runtime_dependency_lock_sha256(TEST_LOCK).unwrap();
+    let after_registration = engine.run_campaign_with_adapter(target, 0, &scenarios, &prepared);
+    assert_eq!(after_registration.to_json(), checked.to_json());
+
+    let mut in_memory = profile;
+    in_memory.source = Default::default();
+    let engine =
+        engine.with_property_requirements(PropertyRequirements::from_profile(&in_memory).unwrap());
+    let checked = run_checked(&engine, &scenarios, NonZeroUsize::MIN)
+        .unwrap()
+        .unwrap();
+    assert_eq!(ledger(&checked).declaration_sha256, None);
+    assert_eq!(
+        ledger(&checked).identity,
+        Some(IdentityBinding::Unestablished)
+    );
+    assert_eq!(
+        disposition(&checked, &in_memory),
+        CompatibilityDisposition::Inconclusive
+    );
+    let unchecked = engine.run_campaign(target, 0, &scenarios);
+    assert_eq!(ledger(&unchecked).identity, None);
+    assert_eq!(
+        disposition(&unchecked, &in_memory),
+        CompatibilityDisposition::Verified
+    );
+}
+
+#[test]
+fn checked_serial_and_parallel_match_ordered_unchecked_execution_for_both_flavors() {
+    set_runtime_dependency_lock_sha256(TEST_LOCK).unwrap();
+    for (flavor, name) in [
+        (EscrowFlavor::Corrected, CORRECTED_ELF),
+        (EscrowFlavor::Vulnerable, VULNERABLE_ELF),
+    ] {
+        let mut first = real_scenario();
+        first.target = flavor.target_id().into();
+        let mut second = first.clone();
+        second.seed += 1;
+        let mut third = first.clone();
+        third.name.push_str(" third");
+        third.extensions.push(MintExtension::TransferHook);
+        let scenarios = [first, second, third];
+        let text = real_declaration(&scenarios, &fixture_elf(name));
+        let engine = declared_engine(&default_program_dir(), &text);
+        let target = flavor.target_id();
+        let expected = engine.run_campaign(target, 0, &scenarios);
+        for jobs in [
+            NonZeroUsize::MIN,
+            NonZeroUsize::new(2).unwrap(),
+            NonZeroUsize::MAX,
+        ] {
+            let campaign = run_checked(&engine, &scenarios, jobs).unwrap().unwrap();
+            assert_eq!(campaign.to_json(), expected.to_json());
+            for (run, scenario) in campaign.runs.iter().zip(&scenarios) {
+                assert_eq!(&run.scenario, scenario);
+                let evidence = run
+                    .trace
+                    .as_ref()
+                    .unwrap()
+                    .required_property_evidence
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(evidence.identity, Some(IdentityBinding::Bound));
+                assert_eq!(
+                    evidence.declaration_sha256,
+                    Some(evidence_sha256(text.as_bytes()))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn checked_cancellation_skips_preparation_and_discards_partial_runs() {
+    struct CancelOnEvaluation {
+        flag: Arc<AtomicBool>,
+        steps: Arc<AtomicUsize>,
+    }
+
+    impl Invariant for CancelOnEvaluation {
+        fn def(&self) -> InvariantDef {
+            InvariantDef {
+                id: "CANCEL-TEST",
+                ..ACCT_001
+            }
+        }
+
+        fn evaluate(&self, _: &StepRecord) -> Verdict {
+            self.steps.fetch_add(1, Ordering::Relaxed);
+            self.flag.store(true, Ordering::Relaxed);
+            Verdict::NotApplicable
+        }
+    }
+
+    let scenario = real_scenario();
+    let empty_dir = tempfile::tempdir().unwrap();
+    assert!(
+        Engine::with_program_dir(empty_dir.path())
+            .run_campaign_checked(
+                &scenario.target,
+                0,
+                std::slice::from_ref(&scenario),
+                NonZeroUsize::new(2).unwrap(),
+                &AtomicBool::new(true)
+            )
+            .unwrap()
+            .is_none()
+    );
+
+    let flag = Arc::new(AtomicBool::new(false));
+    let steps = Arc::new(AtomicUsize::new(0));
+    let mut engine = Engine::new();
+    engine.register_invariant(CancelOnEvaluation {
+        flag: flag.clone(),
+        steps: steps.clone(),
+    });
+    let scenarios = [scenario.clone(), scenario];
+    assert!(
+        engine
+            .run_campaign_checked(
+                &scenarios[0].target,
+                0,
+                &scenarios,
+                NonZeroUsize::MIN,
+                &flag
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(steps.load(Ordering::Relaxed), scenarios[0].actions.len());
 }
 
 #[test]

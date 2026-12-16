@@ -1,11 +1,9 @@
 # Declaration identity v1
 
-Planning revision `TS-R2-7CB93BB6-P01`. This contract completes the data-only
-portion of the [Master amendment](https://github.com/Zerovant-Labs/tokenscope/blob/673539e63caa2317249222de6d79664cb801a22a/docs/decisions/required-property-evidence-integration.md#required-framework-amendment-dependency-request)
-for the owned `demo-escrow-vulnerable` and `demo-escrow-corrected` controls.
-It implements A, provides the synthetic cases in C, and implements B's recorded
-identity states and report-time validation. B's campaign-wide pre-execution
-refusal remains a [blocker](#pre-execution-blocker).
+Planning revision `TS-R2-7CB93BB6-P01`. This contract covers the identity fields,
+saved samples, report-time validation and [checked campaign execution](#checked-campaign-execution)
+for the `demo-escrow-vulnerable` and `demo-escrow-corrected` controls in the
+[Master amendment](https://github.com/Zerovant-Labs/tokenscope/blob/673539e63caa2317249222de6d79664cb801a22a/docs/decisions/required-property-evidence-integration.md#required-framework-amendment-dependency-request).
 
 ## Fields and source compatibility
 
@@ -21,7 +19,9 @@ that lowercase SHA-256 into ledgers for the declared target, observation model
 and scenario IDs. `CompatibilityProfile::declaration_sha256` returns no digest
 for values built in code, deserialized directly, produced by
 `IssuerPolicyProfile::bind`, or whose current content differs from what was read.
-A declaration without a digest records neither field.
+Unchecked execution with a declaration without a digest records neither field.
+Checked execution marks a resulting in-scope ledger `unestablished` and leaves
+the declaration digest absent.
 
 Rust struct literals must supply `CompatibilityProfile::source` with
 `Default::default()` and initialize the two optional fields on
@@ -89,9 +89,9 @@ A schema-v1 ledger with neither field keeps its original serialization, catalog,
 VIEW-1, redaction and declaration-free JUnit interpretation. Historical evidence
 does not acquire a digest or bind to a supplied declaration. Requirements
 constructed without an exact byte source retain their prior scoped assessment
-behavior. Earlier Framework revisions can read the additive JSON and can lose
-the new fields on rewrite. Their permissive readers must not be used for
-declaration-bound acceptance. Rollback can use the original saved artifacts
+behavior on unchecked execution. Earlier Framework revisions can read the
+additive JSON and can lose the new fields on rewrite. Declaration-bound acceptance
+requires a reader that validates these fields. Rollback can use the original saved artifacts
 with their historical interpretation.
 
 The trace's `observation_sha256` covers the observation payload and provenance.
@@ -119,42 +119,90 @@ to `fixtures/declaration-identity/`.
 
 Assessment uses the sample's synthetic target, runtime, issuer policy and scope
 as observed, at Unix time `2`. The bound passing sample is eligible for Master's
-proposed acceptance rule. This is a saved reporting control. The real-run control
-checks recorded identity on the existing escrow fixture and demonstrates that a
-known mismatch still executes on the current interface.
+proposed acceptance rule. The live tests exercise both built-in controls and
+check refusal on the checked path and recorded mismatched evidence on the
+unchecked path.
 
-## Pre-execution blocker
+<!-- Retain the anchor from the approved proposal. -->
+<a id="pre-execution-blocker"></a>
 
-The current escrow adapter reads its primary ELF inside each scenario run. It
-may also read a hook ELF during setup. Hashing a path in Master cannot guarantee
-which bytes Framework executes. The remaining B requirement is a single check
-of the whole campaign before any instructions, including setup instructions,
-using the primary bytes and lock that will actually be used.
+## Checked campaign execution
 
-**Proposed interface for separate approval.** Add
-`EscrowAdapter::prepare_campaign(&[Scenario]) -> Result<PreparedEscrow, ExecError>`.
-The prepared adapter owns immutable ELF buffers and the recorded lock, and
-implements the existing `TargetAdapter` run interface over those buffers. Add
-`Engine::run_campaign_checked` for the two built-in escrow targets, returning
-`Result<Option<Campaign>, CheckedCampaignError>` with the existing ordered
-serial or bounded parallel behavior and cancellation semantics. Validate the
-whole scenario set and compare the attached declaration with the prepared
-primary program, ELF and lock before setup or worker dispatch. A known mismatch
-returns a typed refusal with no campaign. Unestablished identity can run with its
-recorded status. The check and trace provenance use the same buffers and lock.
-The existing `run_*` interfaces remain available.
+`EscrowAdapter::prepare_campaign` validates every scenario and its target.
+It reads the primary ELF once, reads the hook ELF once when any scenario requests
+`TransferHook`, and captures the host's effective dependency lock digest. The
+returned `PreparedEscrow` implements `TargetAdapter` using those immutable buffers.
+Trace provenance uses the hash of the owned primary buffer, the captured lock and
+the hash of any hook buffer used by the harness. Source-file replacement or
+deletion after preparation cannot change the loaded bytes or their provenance.
 
-| Exact future file claim | Proposed change |
+```rust
+// tokenscope_adapter::EscrowAdapter
+pub fn prepare_campaign(&self, scenarios: &[Scenario]) -> Result<PreparedEscrow, ExecError>;
+
+// tokenscope_adapter::PreparedEscrow
+pub fn primary_program_id(&self) -> String;
+pub fn primary_elf_sha256(&self) -> &str;
+pub fn runtime_dependency_lock_sha256(&self) -> Option<&str>;
+
+// tokenscope_core::Engine
+pub fn run_campaign_checked(
+    &self,
+    target: &str,
+    seed: u64,
+    scenarios: &[Scenario],
+    jobs: NonZeroUsize,
+    cancelled: &AtomicBool,
+) -> Result<Option<Campaign>, CheckedCampaignError>;
+
+// tokenscope_invariants::PropertyRequirements
+pub fn declared_identity(&self) -> Option<(&ProfileTarget, &str)>;
+```
+
+Set the host's lock digest via `set_runtime_dependency_lock_sha256` and attach
+`PropertyRequirements::from_profile` from a `CompatibilityProfile::from_json`
+using the original declaration bytes. Then call `Engine::run_campaign_checked`.
+The engine selects the built-in adapter, prepares the entire scenario set and
+checks `target_id`, `program_id`, `elf_sha256` and `dependency_lock_sha256` before
+setup or worker dispatch. A known difference returns
+`CheckedCampaignError::IdentityMismatch { field, expected, actual }`. Invalid
+scenarios and unreadable required binaries return `Preparation(ExecError)`.
+Other campaign targets return `UnsupportedTarget(String)`.
+
+`Ok(Some(campaign))` carries ordered results with the existing worker bound.
+Use `NonZeroUsize::MIN` for serial execution. A cancelled run returns `Ok(None)`.
+In-flight scenarios finish, and cancelled campaigns produce no partial artifact.
+Missing lock identity can run and records `unestablished` for in-scope evidence.
+An independently known mismatch still refuses execution. The check covers all
+supplied scenarios, including ones outside the declared property scope. Use
+`Campaign::assess_compatibility_profile` afterward for scoped satisfaction and
+apply the all-run outcome gate separately for overall disposition.
+
+The checked interface covers the two built-in escrow adapters. Custom registration
+and generic SBF use the existing unchecked entry points. Hook bytes are
+prepared for execution and provenance. Declaration binding covers the
+primary escrow program and the host-registered lock. Preparation snapshots readable
+bytes. ELF loading and runtime setup use the existing harness. The checked data
+path uses ARTIFACT-1, PROPERTY-1, PROFILE-1 and VIEW-1 schema v1 and the existing
+identity states.
+
+### HANDOFF-1 for checked execution
+
+Producer base `2f14789c5fb161cd155032805d57f07c7d0a1b3b` (Framework PR #31 merge).
+The checked Framework PR carries the revision and verification receipts. This is
+a new component revision.
+
+| Consumer | Adoption |
 | --- | --- |
-| `crates/tokenscope-adapter/src/escrow.rs` | Prepare primary and needed hook ELF buffers and route prepared execution through them. |
-| `crates/tokenscope-adapter/src/lib.rs` | Export the prepared escrow type and provide its implementation of the existing trait. |
-| `crates/tokenscope-invariants/src/lib.rs` | Expose read-only expected program, ELF and lock from byte-derived requirements for preflight. |
-| `crates/tokenscope-core/src/lib.rs` | Add the checked entry point, refusal type and prepared serial/parallel dispatch. |
-| `crates/tokenscope-core/tests/declaration_identity.rs` | Assert zero execution on ELF and lock mismatch, pinned-buffer execution, unestablished recording and serial/parallel parity. |
-| `docs/specifications/declaration-identity.md` | Record the accepted checked execution contract and scope. |
+| Master V08 and Draft PR #50 | Call `Engine::run_campaign_checked` for both owned controls. Handle typed refusal and cancellation before recording an artifact. Preserve the original declaration bytes, revalidate saved evidence with the Framework assessment, and apply the separate campaign disposition gate. |
+| Scan compatibility adoption | Reuse the Framework-written campaign and exact declaration for the Framework assessment. Use the checked Framework entry point for any live recording of these built-in controls. Generic targets and in-memory policy bindings supply no declaration-bound evidence. |
 
-Spec-driven generic targets and declaration binding of companion programs have
-no implementation claim in this proposal.
+For rollback, retain the original declaration bytes and saved schema-v1 artifacts.
+Return the adopting integration to Framework `2f14789c5fb161cd155032805d57f07c7d0a1b3b`
+and disable checked declaration recording until the checked API is available
+again. Keep the existing assessment for saved evidence. The immutable Master
+M04-3 pin is independent of this revision.
+
 
 ## HANDOFF-1 consumer amendments
 
@@ -166,6 +214,6 @@ ARTIFACT-1, PROPERTY-1, PROFILE-1 and VIEW-1 schema v1.
 
 | Consumer | Required amendment before adoption |
 | --- | --- |
-| Master · `tokenscope:V08` | Preserve and hash original declaration bytes, set the effective lock digest and use the full saved-campaign assessment. Report declaration identity, declared scope and campaign disposition separately. Apply the all-run outcome gate and keep the legacy report default. Keep pre-execution recording blocked until the checked owned-control interface is accepted. Update FORMAT and the V08 record through the separate adoption process. |
+| Master · `tokenscope:V08` | Preserve and hash original declaration bytes, set the effective lock digest and use the full saved-campaign assessment. Report declaration identity, declared scope and campaign disposition separately. Apply the all-run outcome gate and keep the legacy report default. Adopt the checked owned-control interface before enabling checked recording. Update FORMAT and the V08 record through the separate adoption process. |
 | Scan · `tokenscope-scan:X28` | Preserve the observed target, program, runtime and lock as observations. An `IssuerPolicyProfile::bind` result is an in-memory declaration and carries no exact-byte identity. Use the accepted Framework assessment and matching saved declaration and campaign for any declaration-bound result. Metadata matches and generic or batch controls supply no campaign binding. |
 | Web · `tokenscope-web:WEB10`, `tokenscope-web:WEB12` | Read the optional ledger, catalog and VIEW-1 fields and both identity gaps. Show original outcomes, missing identity and the Framework assessment independently. A declaration-specific positive result requires the Framework-validated source and exact declaration digest and at least one held verdict in each declared scenario. Preserve historical and redacted display and gate scoped comparisons on compatible identity. |
