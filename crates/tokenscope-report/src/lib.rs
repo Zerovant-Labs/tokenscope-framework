@@ -20,8 +20,9 @@ use tokenscope_model::evidence_view::{
     totals_view, validate_source,
 };
 use tokenscope_model::{
-    Campaign, ExecutionProvenance, Finding, InstructionCoverageObservation, ModelError,
-    ObservationModel, OutcomeClass, RunRecord, SCHEMA_VERSION, Severity, StepStatus, Totals,
+    Campaign, ExecutionProvenance, Finding, IdentityBinding, InstructionCoverageObservation,
+    ModelError, ObservationModel, OutcomeClass, RunRecord, SCHEMA_VERSION, Severity, StepStatus,
+    Totals,
 };
 
 /// Version of the tool that produced a report.
@@ -818,7 +819,12 @@ fn redact_run(run: &RunRecord) -> RedactedRun {
             .required_property_evidence
             .as_ref()
             .filter(|evidence| evidence.observation_sha256 == trace.observation_sha256())
-            .filter(|evidence| evidence.permits_acceptance())
+            .filter(|_| {
+                matches!(
+                    trace.required_property_identity(),
+                    None | Some(IdentityBinding::Bound)
+                )
+            })
     });
     let required_positions = match (trace, evidence) {
         (Some(trace), Some(evidence)) => evidence
