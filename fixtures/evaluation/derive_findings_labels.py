@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Derive expected per-step invariant verdicts for the Q24 scenarios.
 
-Usage: python3 -I fixtures/evaluation/derive_findings_labels.py > fixtures/evaluation/findings-labels.json
+Usage: python3 -I fixtures/evaluation/derive_findings_labels.py > fixtures/evaluation/findings-labels.tsv
 
 The rules below are written from docs/invariants.md, Token-2022 transfer-fee arithmetic and each
 scenario's construction. The script reads only the scenarios in labels.json: not their Q24 labels,
@@ -148,12 +148,17 @@ for item in json.loads(source)["items"]:
         "findings": findings,
     })
 
-json.dump({
-    "dataset": "q24-findings-expectations",
-    "revision": 1,
-    "kind": "synthetic_owned_control",
-    "source_dataset_sha256": hashlib.sha256(source).hexdigest(),
-    "invariants": [f"INV-{n}-001" for n in INVARIANTS],
-    "items": items,
-}, fp=__import__("sys").stdout, indent=1)
-print()
+# One tab-separated row per item, so the Rust test needs no JSON parser of its own.
+code = {"held": "h", "violated": "v", "inapplicable": "-"}
+print("# q24-findings-expectations revision 1; source labels.json sha256 " + hashlib.sha256(source).hexdigest())
+print("# invariants " + " ".join(f"INV-{n}-001" for n in INVARIANTS))
+print("# id, outcome, expected rejections, steps (S or F then one verdict per invariant), findings, scenario")
+scenarios = {item["id"]: item["scenario"] for item in json.loads(source)["items"]}
+for item in items:
+    steps = ",".join(("S" if st["succeeded"] else "F") + "".join(code[st["verdicts"][n]] for n in INVARIANTS)
+                     for st in item["steps"])
+    findings = "|".join(
+        f'{f["invariant"]}@{f["step"]}:' + ";".join(f"{k}={v[0]}>{v[1]}" for k, v in f["deltas"].items())
+        for f in item["findings"]) or "-"
+    print("\t".join([item["id"], item["outcome"], str(item["expected_rejections"]), steps, findings,
+                     json.dumps(scenarios[item["id"]], separators=(",", ":"))]))
