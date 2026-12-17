@@ -44,6 +44,12 @@ A built-in campaign definition records, in the existing `reason` field of an ina
 
 The reason is absent when the evaluator cannot establish the exclusion: a step observation or raw account state that it needs was not captured, a transfer hook counter appears on one side only, or a quantity is negative. Such a position keeps its `inapplicable` verdict and stays incomplete. Held, violated, missing and unknown positions carry no exclusion reason. A custom invariant supplies its own reason through `inapplicability_reason`, and the default is none.
 
+A definition the observation model does not implement, such as `INV-CONS-001` on a generic trace, is unsupported and records no reason, so it can never count as excluded. In the generic model a flow that no observation recorded is not evidence that the quantity does not exist: a missing vault, liability or share pair records no reason.
+
+An excluded position is not a held verdict. Catalog counts keep `held` and `excluded` apart, and a property with no applicable position is never reported as satisfied, although a ledger or profile can be complete when another property held.
+
+A generic verdict reads what was captured. `INV-AUTH-001` can report `held` for a rejected step whose observation and raw state were not captured, and `INV-ATOM-001` can report it from raw state alone. The built-in generic adapter captures both. A consumer of traces from another producer must check that they are present.
+
 A reason never grants permission. The declaration's `allow_inapplicable` still decides whether the position is excluded. Saved ledgers are not rewritten and readers do not derive reasons, so an inapplicable position recorded without one stays incomplete. Producing reasons for an existing program requires a new run.
 
 ## Campaign property catalog

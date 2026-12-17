@@ -275,3 +275,55 @@ fn saved_evidence_without_reasons_stays_incomplete() {
     // Rendering leaves the loaded record as it was.
     assert_eq!(format!("{}\n", campaign.to_json()), UNREASONED);
 }
+
+/// Every built-in escrow definition, including the extended ones: an exclusion is counted apart
+/// from a held verdict, and a property with no applicable check is never reported as satisfied.
+#[test]
+fn extended_exclusions_are_not_held_verdicts() {
+    let registry = InvariantRegistry::with_extended_invariants();
+    let mut never_applied = 0;
+    for scenario in builtin_suite(CORRECTED) {
+        let mut trace = Engine::new().run_scenario(&scenario).trace.unwrap();
+        let properties = registry
+            .catalog()
+            .iter()
+            .map(|definition| RequiredProperty {
+                property_id: definition.id.into(),
+                definition_version: VERSION.into(),
+                step_positions: (0..trace.steps.len()).collect(),
+                allow_inapplicable: true,
+            })
+            .collect();
+        let requirements = PropertyRequirements::new(
+            "applicability-control",
+            "1",
+            CORRECTED,
+            ObservationModel::Escrow,
+            properties,
+        )
+        .unwrap();
+        registry.evaluate_with_requirements(&mut trace, Some(&requirements));
+        let ledger = trace.required_property_evidence.unwrap();
+        assert_eq!(ledger.properties.len(), 13);
+        for property in &ledger.properties {
+            let count = |wanted: fn(&RequiredPropertyOutcome) -> bool| {
+                property
+                    .positions
+                    .iter()
+                    .filter(|p| wanted(&p.outcome))
+                    .count()
+            };
+            let held = count(|o| *o == RequiredPropertyOutcome::Held);
+            let violated = count(|o| matches!(o, RequiredPropertyOutcome::Violated { .. }));
+            assert_eq!(property.applicable_positions(), held + violated);
+            let satisfied = match (held, violated) {
+                (0, 0) => None,
+                (_, 0) => Some(true),
+                _ => Some(false),
+            };
+            assert_eq!(property.is_satisfied(), satisfied);
+            never_applied += usize::from(held + violated == 0);
+        }
+    }
+    assert!(never_applied > 0);
+}
