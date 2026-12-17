@@ -1253,30 +1253,14 @@ fn hook_001(step: &StepRecord) -> Decision {
     }
 }
 
-const NO_GENERIC_DEFINITION: &str =
-    "the generic observation model has no definition of this property";
-
+// The generic model has no definition for these. That is missing support, not an exclusion a
+// declaration can accept, so no reason is recorded.
 fn never_applicable(_trace: &ExecutionTrace) -> Gate {
-    Err(Some(NO_GENERIC_DEFINITION))
+    Err(None)
 }
 
 fn not_applicable(_step: &StepRecord) -> Decision {
-    Err(Some(NO_GENERIC_DEFINITION))
-}
-
-/// A trace gate that no step met. The exclusion is established only when every step that could
-/// have met it carries an observation.
-fn unmet_observation_gate(
-    trace: &ExecutionTrace,
-    could_meet: fn(&StepRecord) -> bool,
-    reason: &'static str,
-) -> Gate {
-    let observed = trace
-        .steps
-        .iter()
-        .filter(|step| could_meet(step))
-        .all(|step| step.observation.is_some());
-    Err(observed.then_some(reason))
+    Err(None)
 }
 
 fn has_vault_claim_pair(obs: &StepObservation, claim_kinds: &[&str]) -> bool {
@@ -1400,11 +1384,7 @@ fn solv_001_generic_applicable(trace: &ExecutionTrace) -> Gate {
     if met {
         return Ok(());
     }
-    unmet_observation_gate(
-        trace,
-        |_| true,
-        "no step in this trace pairs a vault balance with a liability of the same asset",
-    )
+    Err(None)
 }
 
 fn solv_001_generic(step: &StepRecord) -> Decision {
@@ -1444,9 +1424,7 @@ fn solv_001_generic(step: &StepRecord) -> Decision {
     if checked {
         Ok(Verdict::Held)
     } else {
-        Err(Some(
-            "the step observation pairs no vault balance with a liability of the same asset",
-        ))
+        Err(None)
     }
 }
 
@@ -1467,11 +1445,13 @@ fn acct_001_generic_applicable(trace: &ExecutionTrace) -> Gate {
     if met {
         return Ok(());
     }
-    unmet_observation_gate(
-        trace,
-        |_| true,
-        "no step in this trace credits a liability paired with a vault balance of the same asset",
-    )
+    let paired_everywhere = trace.steps.iter().all(|s| {
+        s.observation
+            .as_ref()
+            .is_some_and(|obs| has_vault_claim_pair(obs, &["liability"]))
+    });
+    Err(paired_everywhere
+        .then_some("no step in this trace increases a liability paired with a vault balance"))
 }
 
 fn acct_001_generic(step: &StepRecord) -> Decision {
@@ -1510,9 +1490,8 @@ fn acct_001_generic(step: &StepRecord) -> Decision {
     if checked {
         Ok(Verdict::Held)
     } else {
-        Err(Some(
-            "the step observation pairs no liability credit with a vault balance of the same asset",
-        ))
+        Err(has_vault_claim_pair(obs, &["liability"])
+            .then_some("the liability paired with the vault did not increase in this step"))
     }
 }
 
@@ -1526,11 +1505,11 @@ fn zero_001_generic_applicable(trace: &ExecutionTrace) -> Gate {
     if met {
         return Ok(());
     }
-    unmet_observation_gate(
-        trace,
-        |s| s.action.amount().unwrap_or(0) > 0,
-        "no step in this trace has a non-zero amount with a tracked balance, liability or share flow",
-    )
+    let zero_amounts = trace
+        .steps
+        .iter()
+        .all(|s| s.action.amount().unwrap_or(0) == 0);
+    Err(zero_amounts.then_some("no step in this trace has a non-zero amount"))
 }
 
 fn zero_001_generic(step: &StepRecord) -> Decision {
@@ -1555,9 +1534,7 @@ fn zero_001_generic(step: &StepRecord) -> Decision {
         }
     }
     if !has_tracked {
-        return Err(Some(
-            "the step observation has no tracked balance, liability or share flow",
-        ));
+        return Err(None);
     }
     if has_nonzero_delta {
         Ok(Verdict::Held)
@@ -1580,11 +1557,7 @@ fn dilut_001_generic_applicable(trace: &ExecutionTrace) -> Gate {
     if met {
         return Ok(());
     }
-    unmet_observation_gate(
-        trace,
-        |_| true,
-        "no step in this trace pairs a vault balance with a claim of the same asset",
-    )
+    Err(None)
 }
 
 fn dilut_001_generic(step: &StepRecord) -> Decision {
@@ -1636,9 +1609,8 @@ fn dilut_001_generic(step: &StepRecord) -> Decision {
         // A negative quantity is a faulty observation, which excludes nothing.
         Err(None)
     } else {
-        Err(Some(
-            "the step observation shows no prior claim on a vault of the same asset",
-        ))
+        Err(has_vault_claim_pair(obs, &["liability", "shares"])
+            .then_some("the step observation shows no prior claim on a vault of the same asset"))
     }
 }
 

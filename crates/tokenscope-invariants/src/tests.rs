@@ -2398,17 +2398,72 @@ fn an_established_exclusion_names_the_unmet_precondition() {
     );
 
     let generic = generic_trace(vec![step(0, DEP, none(), none(), true)], vec![]);
-    for id in ["INV-CONS-001", "INV-CUST-001"] {
-        assert_excluded(
-            &generic,
-            id,
-            Some("the generic observation model has no definition of this property"),
-        );
-    }
     assert_excluded(
         &generic,
         "INV-AUTH-001",
         Some("no step in this trace requires rejection"),
+    );
+}
+
+#[test]
+fn an_unsupported_generic_definition_is_never_a_justified_exclusion() {
+    let generic = generic_trace(
+        vec![step(0, DEP, Snapshot::default(), Snapshot::default(), true)],
+        vec![],
+    );
+    for id in [
+        "INV-CONS-001",
+        "INV-CUST-001",
+        "INV-SYMM-001",
+        "INV-PAUSE-001",
+        "INV-FREEZE-001",
+        "INV-CPI-001",
+        "INV-HOOK-001",
+    ] {
+        assert_excluded(&generic, id, None);
+    }
+}
+
+#[test]
+fn a_flow_the_observation_never_recorded_excludes_nothing() {
+    // Observed, but only a vault balance: no liability or share claim was watched.
+    let mut deposit = step(0, DEP, Snapshot::default(), Snapshot::default(), true);
+    deposit.observation = Some(StepObservation {
+        value_flows: vec![flow("USD", "vault", "vault", "balance", 0, 1_000)],
+        ..StepObservation::default()
+    });
+    let vault_only = generic_trace(vec![deposit], vec![]);
+    for id in ["INV-ACCT-001", "INV-SOLV-001", "INV-DILUT-001"] {
+        assert_excluded(&vault_only, id, None);
+    }
+}
+
+#[test]
+fn a_recorded_value_can_establish_a_generic_exclusion() {
+    let mut withdraw = step(
+        0,
+        Action::Withdraw,
+        Snapshot::default(),
+        Snapshot::default(),
+        true,
+    );
+    withdraw.observation = Some(StepObservation {
+        value_flows: vec![
+            flow("USD", "vault", "vault", "balance", 1_000, 0),
+            flow("USD", "owed", "user", "liability", 1_000, 0),
+        ],
+        ..StepObservation::default()
+    });
+    let observed = generic_trace(vec![withdraw], vec![]);
+    assert_excluded(
+        &observed,
+        "INV-ACCT-001",
+        Some("no step in this trace increases a liability paired with a vault balance"),
+    );
+    assert_excluded(
+        &observed,
+        "INV-ZERO-001",
+        Some("no step in this trace has a non-zero amount"),
     );
 }
 
