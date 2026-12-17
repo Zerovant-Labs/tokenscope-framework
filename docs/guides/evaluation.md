@@ -258,5 +258,9 @@ false negative and an invented one a false positive.
   PRIV invariants, severity, finding prose, the redacted report and programs other than the two demo escrows are not.
 * One host was measured locally. Hosted CI runs the same test on Linux x86-64.
 
+Reproduced 2026-12-18 on the same host and toolchain (macOS arm64, Rust 1.99.0): the divergence test (17/0/0/55) and the three
+`finding_accuracy` tests gave identical counts, and regenerating the expectations left `findings-labels.tsv` unchanged. Only these
+targeted tests were run, not the full suite.
+
 Rerun: `cargo test -p tokenscope-core --test acceptance finding_accuracy -- --nocapture` with built fixtures, and
 `python3 -I fixtures/evaluation/derive_findings_labels.py` to regenerate the expectations.
