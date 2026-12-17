@@ -306,6 +306,22 @@ fn required_evidence_distinguishes_complete_held_and_complete_violated() {
     }
 }
 
+struct UnexplainedProperty;
+
+impl Invariant for UnexplainedProperty {
+    fn def(&self) -> InvariantDef {
+        ACCT_001
+    }
+
+    fn definition_version(&self, _: ObservationModel) -> Option<&'static str> {
+        Some(ESCROW_DEFINITION)
+    }
+
+    fn evaluate(&self, _: &tokenscope_model::StepRecord) -> Verdict {
+        Verdict::NotApplicable
+    }
+}
+
 struct ExcludedProperty;
 
 impl Invariant for ExcludedProperty {
@@ -362,6 +378,28 @@ fn required_evidence_accounts_for_only_authorized_exclusions() {
                 .unwrap(),
         );
     let evidence = run.trace.unwrap().required_property_evidence.unwrap();
+    assert_eq!(
+        evidence.properties[0].positions[0].outcome,
+        tokenscope_model::RequiredPropertyOutcome::Inapplicable {
+            reason: Some("the step action is not a deposit".into())
+        }
+    );
+    // Accounted for, with no applicable check, so nothing is established as satisfied.
+    assert!(evidence.is_complete());
+    assert_eq!(evidence.is_satisfied(), None);
+
+    // A producer that gives no reason stays incomplete even with permission to exclude.
+    let mut registry = InvariantRegistry::empty();
+    registry.register(UnexplainedProperty);
+    let mut property = required_acct(vec![0]);
+    property.allow_inapplicable = true;
+    let evidence = Engine::with_invariants(registry)
+        .with_property_requirements(requirements("custom-vault-target", vec![property]))
+        .run_scenario_with_adapter(&scenario, &MockVaultAdapter)
+        .trace
+        .unwrap()
+        .required_property_evidence
+        .unwrap();
     assert_eq!(evidence.properties[0].positions[0].status(), "inapplicable");
     assert!(!evidence.is_complete());
 }

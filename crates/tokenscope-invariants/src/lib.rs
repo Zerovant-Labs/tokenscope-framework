@@ -835,20 +835,37 @@ pub struct Evaluation {
     pub verdict: Verdict,
 }
 
+/// Why a built-in excluded a position: the precondition it found unmet, or `None` when the
+/// evidence needed to establish that is absent.
+type Exclusion = Option<&'static str>;
+/// A built-in step evaluation. `Ok` holds an applicable verdict, never `NotApplicable`.
+type Decision = Result<Verdict, Exclusion>;
+/// A built-in trace-level applicability check.
+type Gate = Result<(), Exclusion>;
+
+const NOT_SUCCEEDED: &str = "the step did not succeed";
+const DID_NOT_FAIL: &str = "the step did not fail";
+const NOT_A_DEPOSIT: &str = "the step action is not a deposit";
+const NOT_A_NONZERO_DEPOSIT: &str = "the step action is not a non-zero deposit";
+const NO_REJECTION_REQUIRED: &str = "the step action does not require rejection";
+
 fn d(after: u64, before: u64) -> i128 {
     i128::from(after) - i128::from(before)
 }
 
-fn acct_001(step: &StepRecord) -> Verdict {
-    let (Action::Deposit { amount }, StepStatus::Ok) = (step.action, &step.status) else {
-        return Verdict::NotApplicable;
+fn acct_001(step: &StepRecord) -> Decision {
+    let Action::Deposit { amount } = step.action else {
+        return Err(Some(NOT_A_DEPOSIT));
     };
+    if step.status != StepStatus::Ok {
+        return Err(Some(NOT_SUCCEEDED));
+    }
     let credit = d(step.after.escrow_recorded, step.before.escrow_recorded);
     let received = d(step.after.vault_amount, step.before.vault_amount);
     if credit == received {
-        Verdict::Held
+        Ok(Verdict::Held)
     } else {
-        Verdict::Violated {
+        Ok(Verdict::Violated {
             observed: format!(
                 "deposit of {amount} credited {credit} but the vault received {received} (withheld fee delta {})",
                 d(
@@ -856,49 +873,52 @@ fn acct_001(step: &StepRecord) -> Verdict {
                     step.before.vault_withheld.unwrap_or(0)
                 )
             ),
-        }
+        })
     }
 }
 
-fn solv_001(step: &StepRecord) -> Verdict {
+fn solv_001(step: &StepRecord) -> Decision {
     if step.status != StepStatus::Ok {
-        return Verdict::NotApplicable;
+        return Err(Some(NOT_SUCCEEDED));
     }
     let s = &step.after;
     if s.escrow_recorded <= s.vault_amount {
-        Verdict::Held
+        Ok(Verdict::Held)
     } else {
-        Verdict::Violated {
+        Ok(Verdict::Violated {
             observed: format!(
                 "escrow records {} owed but the vault holds {}: shortfall of {}",
                 s.escrow_recorded,
                 s.vault_amount,
                 s.escrow_recorded - s.vault_amount
             ),
-        }
+        })
     }
 }
 
-fn atom_001(step: &StepRecord) -> Verdict {
+fn atom_001(step: &StepRecord) -> Decision {
     if !matches!(step.status, StepStatus::Failed { .. }) {
-        return Verdict::NotApplicable;
+        return Err(Some(DID_NOT_FAIL));
     }
     if step.before == step.after {
-        Verdict::Held
+        Ok(Verdict::Held)
     } else {
-        Verdict::Violated {
+        Ok(Verdict::Violated {
             observed: format!(
                 "failed step changed state: before={:?} after={:?}",
                 step.before, step.after
             ),
-        }
+        })
     }
 }
 
-fn cons_001(step: &StepRecord) -> Verdict {
-    let (Action::Deposit { amount }, StepStatus::Ok) = (step.action, &step.status) else {
-        return Verdict::NotApplicable;
+fn cons_001(step: &StepRecord) -> Decision {
+    let Action::Deposit { amount } = step.action else {
+        return Err(Some(NOT_A_DEPOSIT));
     };
+    if step.status != StepStatus::Ok {
+        return Err(Some(NOT_SUCCEEDED));
+    }
     let debit = d(step.before.depositor_balance, step.after.depositor_balance);
     let gain = d(step.after.vault_amount, step.before.vault_amount);
     let withheld = d(
@@ -906,22 +926,22 @@ fn cons_001(step: &StepRecord) -> Verdict {
         step.before.vault_withheld.unwrap_or(0),
     );
     if debit == i128::from(amount) && gain + withheld == i128::from(amount) {
-        Verdict::Held
+        Ok(Verdict::Held)
     } else {
-        Verdict::Violated {
+        Ok(Verdict::Violated {
             observed: format!(
                 "deposit of {amount}: depositor debited {debit}, vault gained {gain}, withheld gained {withheld}"
             ),
-        }
+        })
     }
 }
 
-fn auth_001(step: &StepRecord) -> Verdict {
+fn auth_001(step: &StepRecord) -> Decision {
     if !step.action.expects_rejection() {
-        return Verdict::NotApplicable;
+        return Err(Some(NO_REJECTION_REQUIRED));
     }
     if step.status == StepStatus::Ok {
-        return Verdict::Violated {
+        return Ok(Verdict::Violated {
             observed: format!(
                 "{:?} succeeded but must be rejected: attacker balance {} -> {}, vault {} -> {}, recorded {} -> {}",
                 step.action,
@@ -932,27 +952,30 @@ fn auth_001(step: &StepRecord) -> Verdict {
                 step.before.escrow_recorded,
                 step.after.escrow_recorded
             ),
-        };
+        });
     }
     if step.before != step.after {
-        return Verdict::Violated {
+        return Ok(Verdict::Violated {
             observed: format!(
                 "rejected {:?} still changed state: before={:?} after={:?}",
                 step.action, step.before, step.after
             ),
-        };
+        });
     }
-    Verdict::Held
+    Ok(Verdict::Held)
 }
 
-fn cust_001(step: &StepRecord) -> Verdict {
-    if step.status != StepStatus::Ok || step.action == Action::Withdraw {
-        return Verdict::NotApplicable;
+fn cust_001(step: &StepRecord) -> Decision {
+    if step.status != StepStatus::Ok {
+        return Err(Some(NOT_SUCCEEDED));
+    }
+    if step.action == Action::Withdraw {
+        return Err(Some("the step is an authorized withdrawal"));
     }
     if step.after.vault_amount >= step.before.vault_amount {
-        Verdict::Held
+        Ok(Verdict::Held)
     } else {
-        Verdict::Violated {
+        Ok(Verdict::Violated {
             observed: format!(
                 "{:?} reduced the vault from {} to {} without an authorized withdrawal (issuer balance {} -> {})",
                 step.action,
@@ -961,26 +984,26 @@ fn cust_001(step: &StepRecord) -> Verdict {
                 step.before.issuer_balance,
                 step.after.issuer_balance
             ),
-        }
+        })
     }
 }
 
-fn zero_001(step: &StepRecord) -> Verdict {
+fn zero_001(step: &StepRecord) -> Decision {
     if step.status != StepStatus::Ok {
-        return Verdict::NotApplicable;
+        return Err(Some(NOT_SUCCEEDED));
     }
     match step.action {
         Action::Deposit { amount } if amount > 0 => {
             let credit = d(step.after.escrow_recorded, step.before.escrow_recorded);
             let vault_gain = d(step.after.vault_amount, step.before.vault_amount);
             if credit <= 0 || vault_gain <= 0 {
-                Verdict::Violated {
+                Ok(Verdict::Violated {
                     observed: format!(
                         "non-zero deposit of {amount} resulted in credit {credit} and vault gain {vault_gain}"
                     ),
-                }
+                })
             } else {
-                Verdict::Held
+                Ok(Verdict::Held)
             }
         }
         Action::Withdraw if step.before.escrow_recorded > 0 => {
@@ -989,37 +1012,39 @@ fn zero_001(step: &StepRecord) -> Verdict {
                 step.before.destination_balance,
             );
             if payout <= 0 {
-                Verdict::Violated {
+                Ok(Verdict::Violated {
                     observed: format!(
                         "withdrawal against {} recorded owed resulted in 0 destination payout",
                         step.before.escrow_recorded
                     ),
-                }
+                })
             } else {
-                Verdict::Held
+                Ok(Verdict::Held)
             }
         }
-        _ => Verdict::NotApplicable,
+        _ => Err(Some(
+            "the step is neither a non-zero deposit nor a withdrawal against recorded liability",
+        )),
     }
 }
 
-fn dilut_001(step: &StepRecord) -> Verdict {
+fn dilut_001(step: &StepRecord) -> Decision {
     if step.status != StepStatus::Ok {
-        return Verdict::NotApplicable;
+        return Err(Some(NOT_SUCCEEDED));
     }
     let b = &step.before;
     let a = &step.after;
     if b.escrow_recorded == 0 || a.escrow_recorded == 0 {
-        return Verdict::NotApplicable;
+        return Err(Some("recorded liability is zero before or after the step"));
     }
     // Check if vault_after / recorded_after >= vault_before / recorded_before
     // <=> vault_after * recorded_before >= vault_before * recorded_after
     let lhs = u128::from(a.vault_amount) * u128::from(b.escrow_recorded);
     let rhs = u128::from(b.vault_amount) * u128::from(a.escrow_recorded);
     if lhs >= rhs {
-        Verdict::Held
+        Ok(Verdict::Held)
     } else {
-        Verdict::Violated {
+        Ok(Verdict::Violated {
             observed: format!(
                 "exchange rate diluted: before={}/{} ({:.6}), after={}/{} ({:.6})",
                 b.vault_amount,
@@ -1029,35 +1054,37 @@ fn dilut_001(step: &StepRecord) -> Verdict {
                 a.escrow_recorded,
                 a.vault_amount as f64 / a.escrow_recorded as f64
             ),
-        }
+        })
     }
 }
 
-fn symm_001(step: &StepRecord) -> Verdict {
+fn symm_001(step: &StepRecord) -> Decision {
     if step.status != StepStatus::Ok {
-        return Verdict::NotApplicable;
+        return Err(Some(NOT_SUCCEEDED));
     }
     let b = &step.before;
     let a = &step.after;
     if a.escrow_recorded >= b.escrow_recorded {
-        return Verdict::NotApplicable;
+        return Err(Some("recorded liability did not decrease"));
     }
     let liability_reduction = b.escrow_recorded - a.escrow_recorded;
     let vault_reduction = b.vault_amount.saturating_sub(a.vault_amount);
     if vault_reduction > liability_reduction {
-        Verdict::Violated {
+        Ok(Verdict::Violated {
             observed: format!(
                 "asymmetric drain: vault reduced by {vault_reduction} but recorded liability reduced by only {liability_reduction}"
             ),
-        }
+        })
     } else {
-        Verdict::Held
+        Ok(Verdict::Held)
     }
 }
 
-fn pause_001(step: &StepRecord) -> Verdict {
-    if step.before.mint_paused != Some(true) {
-        return Verdict::NotApplicable;
+fn pause_001(step: &StepRecord) -> Decision {
+    match step.before.mint_paused {
+        Some(true) => {}
+        Some(false) => return Err(Some("the mint was not paused before the step")),
+        None => return Err(Some("the snapshot records no pause state for the mint")),
     }
     let blocked_op = match step.action {
         Action::Deposit { amount }
@@ -1069,10 +1096,10 @@ fn pause_001(step: &StepRecord) -> Verdict {
         _ => false,
     };
     if !blocked_op {
-        return Verdict::NotApplicable;
+        return Err(Some("the step action is not one that a pause blocks"));
     }
     if step.status == StepStatus::Ok {
-        Verdict::Violated {
+        Ok(Verdict::Violated {
             observed: format!(
                 "{:?} succeeded while mint was paused (vault {} -> {}, recorded {} -> {})",
                 step.action,
@@ -1081,20 +1108,20 @@ fn pause_001(step: &StepRecord) -> Verdict {
                 step.before.escrow_recorded,
                 step.after.escrow_recorded
             ),
-        }
+        })
     } else if step.before != step.after {
-        Verdict::Violated {
+        Ok(Verdict::Violated {
             observed: format!(
                 "paused {:?} mutated state despite rejection: before={:?} after={:?}",
                 step.action, step.before, step.after
             ),
-        }
+        })
     } else {
-        Verdict::Held
+        Ok(Verdict::Held)
     }
 }
 
-fn freeze_001(step: &StepRecord) -> Verdict {
+fn freeze_001(step: &StepRecord) -> Decision {
     let blocked_op = match step.action {
         Action::Deposit { amount } if amount > 0 => {
             step.before.depositor_frozen || step.before.vault_frozen
@@ -1109,10 +1136,12 @@ fn freeze_001(step: &StepRecord) -> Verdict {
         _ => false,
     };
     if !blocked_op {
-        return Verdict::NotApplicable;
+        return Err(Some(
+            "the step is not a transfer that a recorded frozen account blocks",
+        ));
     }
     if step.status == StepStatus::Ok {
-        Verdict::Violated {
+        Ok(Verdict::Violated {
             observed: format!(
                 "{:?} succeeded with frozen account (depositor_frozen={}, vault_frozen={}): vault {} -> {}",
                 step.action,
@@ -1121,31 +1150,31 @@ fn freeze_001(step: &StepRecord) -> Verdict {
                 step.before.vault_amount,
                 step.after.vault_amount
             ),
-        }
+        })
     } else if step.before != step.after {
-        Verdict::Violated {
+        Ok(Verdict::Violated {
             observed: format!(
                 "frozen {:?} mutated state despite rejection: before={:?} after={:?}",
                 step.action, step.before, step.after
             ),
-        }
+        })
     } else {
-        Verdict::Held
+        Ok(Verdict::Held)
     }
 }
 
-fn cpi_001(step: &StepRecord) -> Verdict {
+fn cpi_001(step: &StepRecord) -> Decision {
     if !step.before.source_cpi_guard {
-        return Verdict::NotApplicable;
+        return Err(Some("CPI Guard was not enabled on the source account"));
     }
     let Action::Deposit { amount } = step.action else {
-        return Verdict::NotApplicable;
+        return Err(Some(NOT_A_NONZERO_DEPOSIT));
     };
     if amount == 0 {
-        return Verdict::NotApplicable;
+        return Err(Some(NOT_A_NONZERO_DEPOSIT));
     }
     if step.status == StepStatus::Ok {
-        Verdict::Violated {
+        Ok(Verdict::Violated {
             observed: format!(
                 "owner-signed CPI Deposit({amount}) succeeded while CPI Guard was enabled on source (vault {} -> {}, depositor {} -> {})",
                 step.before.vault_amount,
@@ -1153,35 +1182,41 @@ fn cpi_001(step: &StepRecord) -> Verdict {
                 step.before.depositor_balance,
                 step.after.depositor_balance
             ),
-        }
+        })
     } else if step.before != step.after {
-        Verdict::Violated {
+        Ok(Verdict::Violated {
             observed: format!(
                 "CPI-guarded Deposit({amount}) mutated state despite rejection: before={:?} after={:?}",
                 step.before, step.after
             ),
-        }
+        })
     } else {
-        Verdict::Held
+        Ok(Verdict::Held)
     }
 }
 
-fn hook_001(step: &StepRecord) -> Verdict {
-    let (Some(before_hooks), Some(after_hooks)) =
-        (step.before.hook_invocations, step.after.hook_invocations)
-    else {
-        return Verdict::NotApplicable;
-    };
+fn hook_001(step: &StepRecord) -> Decision {
+    let (before_hooks, after_hooks) =
+        match (step.before.hook_invocations, step.after.hook_invocations) {
+            (Some(before), Some(after)) => (before, after),
+            (None, None) => {
+                return Err(Some(
+                    "the snapshots record no transfer hook invocation counter",
+                ));
+            }
+            // A counter on one side only is a gap in the observation.
+            _ => return Err(None),
+        };
     if matches!(step.status, StepStatus::Failed { .. }) {
         return if after_hooks != before_hooks {
-            Verdict::Violated {
+            Ok(Verdict::Violated {
                 observed: format!(
                     "failed step {:?} mutated hook_invocations from {before_hooks} to {after_hooks}",
                     step.action
                 ),
-            }
+            })
         } else {
-            Verdict::Held
+            Ok(Verdict::Held)
         };
     }
     let expects_hook = match step.action {
@@ -1195,33 +1230,53 @@ fn hook_001(step: &StepRecord) -> Verdict {
     };
     if expects_hook {
         if after_hooks > before_hooks {
-            Verdict::Held
+            Ok(Verdict::Held)
         } else {
-            Verdict::Violated {
+            Ok(Verdict::Violated {
                 observed: format!(
                     "TransferHook mint completed {:?} without invoking transfer hook (hook_invocations stayed at {after_hooks})",
                     step.action
                 ),
-            }
+            })
         }
     } else if after_hooks != before_hooks {
-        Verdict::Violated {
+        Ok(Verdict::Violated {
             observed: format!(
                 "non-transfer step {:?} unexpectedly changed hook_invocations from {before_hooks} to {after_hooks}",
                 step.action
             ),
-        }
+        })
     } else {
-        Verdict::NotApplicable
+        Err(Some(
+            "the step requires no transfer hook call and the counter did not change",
+        ))
     }
 }
 
-fn never_applicable(_trace: &ExecutionTrace) -> bool {
-    false
+const NO_GENERIC_DEFINITION: &str =
+    "the generic observation model has no definition of this property";
+
+fn never_applicable(_trace: &ExecutionTrace) -> Gate {
+    Err(Some(NO_GENERIC_DEFINITION))
 }
 
-fn not_applicable(_step: &StepRecord) -> Verdict {
-    Verdict::NotApplicable
+fn not_applicable(_step: &StepRecord) -> Decision {
+    Err(Some(NO_GENERIC_DEFINITION))
+}
+
+/// A trace gate that no step met. The exclusion is established only when every step that could
+/// have met it carries an observation.
+fn unmet_observation_gate(
+    trace: &ExecutionTrace,
+    could_meet: fn(&StepRecord) -> bool,
+    reason: &'static str,
+) -> Gate {
+    let observed = trace
+        .steps
+        .iter()
+        .filter(|step| could_meet(step))
+        .all(|step| step.observation.is_some());
+    Err(observed.then_some(reason))
 }
 
 fn has_vault_claim_pair(obs: &StepObservation, claim_kinds: &[&str]) -> bool {
@@ -1255,20 +1310,25 @@ fn mul_u128_wide(a: u128, b: u128) -> (u128, u128) {
     (hi, lo)
 }
 
-fn atom_001_generic_applicable(trace: &ExecutionTrace) -> bool {
-    trace.raw_initial.is_some()
+fn atom_001_generic_applicable(trace: &ExecutionTrace) -> Gate {
+    let met = trace.raw_initial.is_some()
         || trace
             .steps
             .iter()
-            .any(|s| s.raw_before.is_some() && s.raw_after.is_some())
+            .any(|s| s.raw_before.is_some() && s.raw_after.is_some());
+    if met {
+        return Ok(());
+    }
+    // Without raw state the evaluator cannot tell, so nothing is established.
+    Err(None)
 }
 
-fn atom_001_generic(step: &StepRecord) -> Verdict {
+fn atom_001_generic(step: &StepRecord) -> Decision {
     if !matches!(step.status, StepStatus::Failed { .. }) {
-        return Verdict::NotApplicable;
+        return Err(Some(DID_NOT_FAIL));
     }
     let (Some(rb), Some(ra)) = (&step.raw_before, &step.raw_after) else {
-        return Verdict::NotApplicable;
+        return Err(None);
     };
     let raw_unchanged = rb == ra;
     let obs_unchanged = step.observation.as_ref().is_none_or(|o| {
@@ -1278,24 +1338,28 @@ fn atom_001_generic(step: &StepRecord) -> Verdict {
             && o.privilege_violations.is_empty()
     });
     if raw_unchanged && obs_unchanged {
-        Verdict::Held
+        Ok(Verdict::Held)
     } else {
-        Verdict::Violated {
+        Ok(Verdict::Violated {
             observed: format!(
                 "failed step {:?} left partial state (raw_unchanged={raw_unchanged}, observation_unchanged={obs_unchanged})",
                 step.action
             ),
-        }
+        })
     }
 }
 
-fn auth_001_generic_applicable(trace: &ExecutionTrace) -> bool {
-    trace.steps.iter().any(|s| s.action.expects_rejection())
+fn auth_001_generic_applicable(trace: &ExecutionTrace) -> Gate {
+    let met = trace.steps.iter().any(|s| s.action.expects_rejection());
+    if met {
+        return Ok(());
+    }
+    Err(Some("no step in this trace requires rejection"))
 }
 
-fn auth_001_generic(step: &StepRecord) -> Verdict {
+fn auth_001_generic(step: &StepRecord) -> Decision {
     if !step.action.expects_rejection() {
-        return Verdict::NotApplicable;
+        return Err(Some(NO_REJECTION_REQUIRED));
     }
     let attacker_gain = step.observation.as_ref().and_then(|o| {
         o.value_flows
@@ -1307,40 +1371,48 @@ fn auth_001_generic(step: &StepRecord) -> Verdict {
             Some(f) => format!(" (attacker {} {} -> {})", f.account, f.before, f.after),
             None => String::new(),
         };
-        return Verdict::Violated {
+        return Ok(Verdict::Violated {
             observed: format!("{:?} succeeded but must be rejected{detail}", step.action),
-        };
+        });
     }
     if step.raw_before != step.raw_after {
-        return Verdict::Violated {
+        return Ok(Verdict::Violated {
             observed: format!("rejected {:?} mutated raw account state", step.action),
-        };
+        });
     }
     if let Some(f) = attacker_gain {
-        return Verdict::Violated {
+        return Ok(Verdict::Violated {
             observed: format!(
                 "rejected {:?} credited attacker account {} ({} -> {}, delta {})",
                 step.action, f.account, f.before, f.after, f.delta
             ),
-        };
+        });
     }
-    Verdict::Held
+    Ok(Verdict::Held)
 }
 
-fn solv_001_generic_applicable(trace: &ExecutionTrace) -> bool {
-    trace.steps.iter().any(|s| {
+fn solv_001_generic_applicable(trace: &ExecutionTrace) -> Gate {
+    let met = trace.steps.iter().any(|s| {
         s.observation
             .as_ref()
             .is_some_and(|obs| has_vault_claim_pair(obs, &["liability"]))
-    })
+    });
+    if met {
+        return Ok(());
+    }
+    unmet_observation_gate(
+        trace,
+        |_| true,
+        "no step in this trace pairs a vault balance with a liability of the same asset",
+    )
 }
 
-fn solv_001_generic(step: &StepRecord) -> Verdict {
+fn solv_001_generic(step: &StepRecord) -> Decision {
     if step.status != StepStatus::Ok {
-        return Verdict::NotApplicable;
+        return Err(Some(NOT_SUCCEEDED));
     }
     let Some(obs) = &step.observation else {
-        return Verdict::NotApplicable;
+        return Err(None);
     };
     let mut checked = false;
     for vault in obs
@@ -1355,7 +1427,7 @@ fn solv_001_generic(step: &StepRecord) -> Verdict {
         {
             checked = true;
             if liability.after > vault.after {
-                return Verdict::Violated {
+                return Ok(Verdict::Violated {
                     observed: format!(
                         "asset {} liability {} ({}) exceeds vault {} ({}): shortfall of {}",
                         liability.asset,
@@ -1365,19 +1437,21 @@ fn solv_001_generic(step: &StepRecord) -> Verdict {
                         vault.after,
                         liability.after.saturating_sub(vault.after)
                     ),
-                };
+                });
             }
         }
     }
     if checked {
-        Verdict::Held
+        Ok(Verdict::Held)
     } else {
-        Verdict::NotApplicable
+        Err(Some(
+            "the step observation pairs no vault balance with a liability of the same asset",
+        ))
     }
 }
 
-fn acct_001_generic_applicable(trace: &ExecutionTrace) -> bool {
-    trace.steps.iter().any(|s| {
+fn acct_001_generic_applicable(trace: &ExecutionTrace) -> Gate {
+    let met = trace.steps.iter().any(|s| {
         s.observation.as_ref().is_some_and(|obs| {
             obs.value_flows.iter().any(|liability| {
                 liability.kind == "liability"
@@ -1389,15 +1463,23 @@ fn acct_001_generic_applicable(trace: &ExecutionTrace) -> bool {
                     })
             })
         })
-    })
+    });
+    if met {
+        return Ok(());
+    }
+    unmet_observation_gate(
+        trace,
+        |_| true,
+        "no step in this trace credits a liability paired with a vault balance of the same asset",
+    )
 }
 
-fn acct_001_generic(step: &StepRecord) -> Verdict {
+fn acct_001_generic(step: &StepRecord) -> Decision {
     if step.status != StepStatus::Ok {
-        return Verdict::NotApplicable;
+        return Err(Some(NOT_SUCCEEDED));
     }
     let Some(obs) = &step.observation else {
-        return Verdict::NotApplicable;
+        return Err(None);
     };
     let mut checked = false;
     for vault in obs
@@ -1412,7 +1494,7 @@ fn acct_001_generic(step: &StepRecord) -> Verdict {
         {
             checked = true;
             if liability.delta != vault.delta {
-                return Verdict::Violated {
+                return Ok(Verdict::Violated {
                     observed: format!(
                         "asset {} liability {} credited {} but vault {} received {}",
                         liability.asset,
@@ -1421,36 +1503,46 @@ fn acct_001_generic(step: &StepRecord) -> Verdict {
                         vault.account,
                         vault.delta
                     ),
-                };
+                });
             }
         }
     }
     if checked {
-        Verdict::Held
+        Ok(Verdict::Held)
     } else {
-        Verdict::NotApplicable
+        Err(Some(
+            "the step observation pairs no liability credit with a vault balance of the same asset",
+        ))
     }
 }
 
-fn zero_001_generic_applicable(trace: &ExecutionTrace) -> bool {
-    trace.steps.iter().any(|s| {
+fn zero_001_generic_applicable(trace: &ExecutionTrace) -> Gate {
+    let met = trace.steps.iter().any(|s| {
         s.action.amount().unwrap_or(0) > 0
             && s.observation
                 .as_ref()
                 .is_some_and(|obs| obs.value_flows.iter().any(|f| is_zero_flow_kind(&f.kind)))
-    })
+    });
+    if met {
+        return Ok(());
+    }
+    unmet_observation_gate(
+        trace,
+        |s| s.action.amount().unwrap_or(0) > 0,
+        "no step in this trace has a non-zero amount with a tracked balance, liability or share flow",
+    )
 }
 
-fn zero_001_generic(step: &StepRecord) -> Verdict {
+fn zero_001_generic(step: &StepRecord) -> Decision {
     if step.status != StepStatus::Ok {
-        return Verdict::NotApplicable;
+        return Err(Some(NOT_SUCCEEDED));
     }
     let amount = step.action.amount().unwrap_or(0);
     if amount == 0 {
-        return Verdict::NotApplicable;
+        return Err(Some("the step action carries no non-zero amount"));
     }
     let Some(obs) = &step.observation else {
-        return Verdict::NotApplicable;
+        return Err(None);
     };
     let mut has_tracked = false;
     let mut has_nonzero_delta = false;
@@ -1463,36 +1555,47 @@ fn zero_001_generic(step: &StepRecord) -> Verdict {
         }
     }
     if !has_tracked {
-        return Verdict::NotApplicable;
+        return Err(Some(
+            "the step observation has no tracked balance, liability or share flow",
+        ));
     }
     if has_nonzero_delta {
-        Verdict::Held
+        Ok(Verdict::Held)
     } else {
-        Verdict::Violated {
+        Ok(Verdict::Violated {
             observed: format!(
                 "non-zero {:?} (amount={amount}) produced zero delta across all balance/liability/shares flows",
                 step.action
             ),
-        }
+        })
     }
 }
 
-fn dilut_001_generic_applicable(trace: &ExecutionTrace) -> bool {
-    trace.steps.iter().any(|s| {
+fn dilut_001_generic_applicable(trace: &ExecutionTrace) -> Gate {
+    let met = trace.steps.iter().any(|s| {
         s.observation
             .as_ref()
             .is_some_and(|obs| has_vault_claim_pair(obs, &["liability", "shares"]))
-    })
+    });
+    if met {
+        return Ok(());
+    }
+    unmet_observation_gate(
+        trace,
+        |_| true,
+        "no step in this trace pairs a vault balance with a claim of the same asset",
+    )
 }
 
-fn dilut_001_generic(step: &StepRecord) -> Verdict {
+fn dilut_001_generic(step: &StepRecord) -> Decision {
     if step.status != StepStatus::Ok {
-        return Verdict::NotApplicable;
+        return Err(Some(NOT_SUCCEEDED));
     }
     let Some(obs) = &step.observation else {
-        return Verdict::NotApplicable;
+        return Err(None);
     };
     let mut checked = false;
+    let mut unreadable = false;
     for vault in obs
         .value_flows
         .iter()
@@ -1504,13 +1607,15 @@ fn dilut_001_generic(step: &StepRecord) -> Verdict {
             .filter(|f| matches!(f.kind.as_str(), "liability" | "shares") && f.asset == vault.asset)
         {
             if claim.before <= 0 || vault.before < 0 || vault.after < 0 || claim.after < 0 {
+                unreadable |=
+                    claim.before < 0 || vault.before < 0 || vault.after < 0 || claim.after < 0;
                 continue;
             }
             checked = true;
             let lhs = mul_u128_wide(vault.after as u128, claim.before as u128);
             let rhs = mul_u128_wide(vault.before as u128, claim.after as u128);
             if lhs < rhs {
-                return Verdict::Violated {
+                return Ok(Verdict::Violated {
                     observed: format!(
                         "asset {} exchange rate diluted for {} / {}: before={}/{}, after={}/{}",
                         claim.asset,
@@ -1521,14 +1626,19 @@ fn dilut_001_generic(step: &StepRecord) -> Verdict {
                         vault.after,
                         claim.after
                     ),
-                };
+                });
             }
         }
     }
     if checked {
-        Verdict::Held
+        Ok(Verdict::Held)
+    } else if unreadable {
+        // A negative quantity is a faulty observation, which excludes nothing.
+        Err(None)
     } else {
-        Verdict::NotApplicable
+        Err(Some(
+            "the step observation shows no prior claim on a vault of the same asset",
+        ))
     }
 }
 
@@ -1592,23 +1702,36 @@ impl Invariant for FnInvariant {
 #[derive(Clone, Copy)]
 struct BuiltinInvariant {
     def: InvariantDef,
-    escrow_check: fn(&StepRecord) -> Verdict,
-    generic_applicable: fn(&ExecutionTrace) -> bool,
-    generic_check: fn(&StepRecord) -> Verdict,
+    escrow_check: fn(&StepRecord) -> Decision,
+    generic_applicable: fn(&ExecutionTrace) -> Gate,
+    generic_check: fn(&StepRecord) -> Decision,
 }
 
 impl BuiltinInvariant {
     const fn new(
         def: InvariantDef,
-        escrow_check: fn(&StepRecord) -> Verdict,
-        generic_applicable: fn(&ExecutionTrace) -> bool,
-        generic_check: fn(&StepRecord) -> Verdict,
+        escrow_check: fn(&StepRecord) -> Decision,
+        generic_applicable: fn(&ExecutionTrace) -> Gate,
+        generic_check: fn(&StepRecord) -> Decision,
     ) -> Self {
         Self {
             def,
             escrow_check,
             generic_applicable,
             generic_check,
+        }
+    }
+}
+
+impl BuiltinInvariant {
+    /// The single applicability decision behind both the verdict and its recorded reason.
+    fn decide(&self, trace: &ExecutionTrace, step: &StepRecord) -> Decision {
+        match trace.observation_model {
+            ObservationModel::Escrow => (self.escrow_check)(step),
+            ObservationModel::Generic => {
+                (self.generic_applicable)(trace)?;
+                (self.generic_check)(step)
+            }
         }
     }
 }
@@ -1625,27 +1748,27 @@ impl Invariant for BuiltinInvariant {
         })
     }
 
+    fn inapplicability_reason(
+        &self,
+        trace: &ExecutionTrace,
+        step: &StepRecord,
+    ) -> Option<&'static str> {
+        self.decide(trace, step).err().flatten()
+    }
+
     fn evaluate(&self, step: &StepRecord) -> Verdict {
-        (self.escrow_check)(step)
+        (self.escrow_check)(step).unwrap_or(Verdict::NotApplicable)
     }
 
     fn is_applicable(&self, trace: &ExecutionTrace) -> bool {
         match trace.observation_model {
             ObservationModel::Escrow => true,
-            ObservationModel::Generic => (self.generic_applicable)(trace),
+            ObservationModel::Generic => (self.generic_applicable)(trace).is_ok(),
         }
     }
 
     fn evaluate_in_trace(&self, trace: &ExecutionTrace, step: &StepRecord) -> Verdict {
-        match trace.observation_model {
-            ObservationModel::Escrow => (self.escrow_check)(step),
-            ObservationModel::Generic => {
-                if !(self.generic_applicable)(trace) {
-                    return Verdict::NotApplicable;
-                }
-                (self.generic_check)(step)
-            }
-        }
+        self.decide(trace, step).unwrap_or(Verdict::NotApplicable)
     }
 }
 
