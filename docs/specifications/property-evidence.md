@@ -38,6 +38,14 @@ Select the reader by artifact kind and supported schema version. Preserve campai
 
 For completeness, start with an explicit versioned set of required properties and scopes. Match each required evaluation position to its own property identity, scope and recorded evidence. Report missing records, unknown versions and unresolved evaluations individually. A required inapplicable position can be accounted for as excluded only if its requirement policy allows that exclusion and the reason is evidenced. It contributes no applicable verdict. A violated requirement can have complete evidence and still fails its expectation. Claim satisfaction only when all required applicable positions have supported held verdicts and every exclusion is justified. State separately when there were zero applicable positions. Without a declared required set, completeness is unknown. A run pass, aggregate flag, finding count or collection of optional observations cannot supply the denominator.
 
+## Reasons for inapplicability
+
+A built-in campaign definition records, in the existing `reason` field of an inapplicable position, the precondition it found unmet while reaching the verdict. Examples are `the step did not fail` and `the step action is not a deposit`. The text is a diagnostic. Consumers test for its presence and display it, and must not branch on its wording.
+
+The reason is absent when the evaluator cannot establish the exclusion: a step observation or raw account state that it needs was not captured, a transfer hook counter appears on one side only, or a quantity is negative. Such a position keeps its `inapplicable` verdict and stays incomplete. Held, violated, missing and unknown positions carry no exclusion reason. A custom invariant supplies its own reason through `inapplicability_reason`, and the default is none.
+
+A reason never grants permission. The declaration's `allow_inapplicable` still decides whether the position is excluded. Saved ledgers are not rewritten and readers do not derive reasons, so an inapplicable position recorded without one stays incomplete. Producing reasons for an existing program requires a new run.
+
 ## Campaign property catalog
 
 A ledger may also name its declaration bytes and record whether program and build identity matched them. A ledger that names a declaration without being bound to it has no accepted properties. [Declaration identity](declaration-identity.md)

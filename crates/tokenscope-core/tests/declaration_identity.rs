@@ -896,3 +896,13 @@ fn sample_checksums_hold() {
         .collect();
     assert_eq!(sums, expected);
 }
+
+#[test]
+fn recorded_reasons_do_not_bind_a_mismatched_declaration() {
+    let profile = declaration(OTHER_BINARY);
+    let campaign = record(&profile, TEST_LOCK);
+    let ledger = ledger(&campaign);
+    assert_eq!(ledger.identity, Some(IdentityBinding::Mismatched));
+    assert!(!ledger.is_complete());
+    assert_eq!(ledger.is_satisfied(), None);
+}

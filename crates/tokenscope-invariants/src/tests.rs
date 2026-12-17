@@ -2295,3 +2295,129 @@ fn s03_donation_attack_victim_loss_is_a_model_finding_the_existing_invariants_do
     // The victim's loss is exact in the model and is outside what these two invariants judge.
     // Customer-defined economic controls would need to assert shares minted > 0 per deposit.
 }
+
+/// The reason each built-in records for one position of a trace, in registration order.
+fn exclusion(trace: &ExecutionTrace, id: &str, position: usize) -> (Verdict, Option<String>) {
+    let registry = InvariantRegistry::with_extended_invariants();
+    let version = match trace.observation_model {
+        ObservationModel::Escrow => "tokenscope-framework/escrow/v1",
+        ObservationModel::Generic => "tokenscope-framework/generic/v1",
+    };
+    let requirements = PropertyRequirements::new(
+        "p",
+        "1",
+        &trace.target,
+        trace.observation_model,
+        vec![RequiredProperty {
+            property_id: id.into(),
+            definition_version: version.into(),
+            step_positions: vec![position],
+            allow_inapplicable: true,
+        }],
+    )
+    .unwrap();
+    let mut trace = trace.clone();
+    let verdict = registry
+        .evaluate_with_requirements(&mut trace, Some(&requirements))
+        .into_iter()
+        .find(|e| e.invariant_id == id && e.step_index == position)
+        .unwrap()
+        .verdict;
+    let ledger = trace.required_property_evidence.unwrap();
+    let reason = match &ledger.properties[0].positions[0].outcome {
+        tokenscope_model::RequiredPropertyOutcome::Inapplicable { reason } => reason.clone(),
+        _ => None,
+    };
+    (verdict, reason)
+}
+
+fn assert_excluded(trace: &ExecutionTrace, id: &str, reason: Option<&str>) {
+    assert_eq!(
+        exclusion(trace, id, 0),
+        (Verdict::NotApplicable, reason.map(str::to_owned)),
+        "{id}"
+    );
+}
+
+#[test]
+fn an_exclusion_without_the_needed_observation_records_no_reason() {
+    // A successful generic deposit whose observation was not captured.
+    let ok = generic_trace(
+        vec![step(0, DEP, Snapshot::default(), Snapshot::default(), true)],
+        vec![],
+    );
+    for id in [
+        "INV-ACCT-001",
+        "INV-SOLV-001",
+        "INV-ZERO-001",
+        "INV-DILUT-001",
+    ] {
+        assert_excluded(&ok, id, None);
+    }
+    // A failed step without raw account state cannot be judged for atomicity.
+    let failed = generic_trace(
+        vec![step(
+            0,
+            DEP,
+            Snapshot::default(),
+            Snapshot::default(),
+            false,
+        )],
+        vec![],
+    );
+    assert_excluded(&failed, "INV-ATOM-001", None);
+
+    // A hook counter on one side only is a gap.
+    let before = Snapshot {
+        hook_invocations: Some(1),
+        ..Snapshot::default()
+    };
+    let gap = trace(vec![step(0, DEP, before, Snapshot::default(), true)]);
+    assert_excluded(&gap, "INV-HOOK-001", None);
+}
+
+#[test]
+fn an_established_exclusion_names_the_unmet_precondition() {
+    let none = Snapshot::default;
+    let failed = trace(vec![step(0, DEP, none(), none(), false)]);
+    assert_excluded(&failed, "INV-ACCT-001", Some("the step did not succeed"));
+    assert_excluded(
+        &failed,
+        "INV-HOOK-001",
+        Some("the snapshots record no transfer hook invocation counter"),
+    );
+    assert_excluded(
+        &failed,
+        "INV-PAUSE-001",
+        Some("the snapshot records no pause state for the mint"),
+    );
+    assert_excluded(
+        &failed,
+        "INV-CPI-001",
+        Some("CPI Guard was not enabled on the source account"),
+    );
+
+    let generic = generic_trace(vec![step(0, DEP, none(), none(), true)], vec![]);
+    for id in ["INV-CONS-001", "INV-CUST-001"] {
+        assert_excluded(
+            &generic,
+            id,
+            Some("the generic observation model has no definition of this property"),
+        );
+    }
+    assert_excluded(
+        &generic,
+        "INV-AUTH-001",
+        Some("no step in this trace requires rejection"),
+    );
+}
+
+#[test]
+fn held_and_violated_positions_carry_no_reason() {
+    for (deposit, held) in [(corrected_deposit(), true), (vulnerable_deposit(), false)] {
+        let (verdict, reason) = exclusion(&trace(vec![deposit]), "INV-ACCT-001", 0);
+        assert_eq!(verdict == Verdict::Held, held);
+        assert_eq!(matches!(verdict, Verdict::Violated { .. }), !held);
+        assert_eq!(reason, None);
+    }
+}
