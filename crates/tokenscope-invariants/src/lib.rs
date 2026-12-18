@@ -424,7 +424,8 @@ pub const GOV_001: InvariantDef = InvariantDef {
     ],
     expected: "every privilege change is declared, role-allowed and owner-conformant, and steps that fail or must be rejected record none",
     exceptions: &[
-        "approval counts, which the observation does not record, are reported as unsupported",
+        "approvals given in separate steps are not accumulated",
+        "an owner is followed only through authority changes whose new value is `Some(<actor label>)` or `None`",
     ],
     level: InvariantLevel::TargetSpecific,
 };
@@ -453,14 +454,16 @@ pub struct GovernancePolicy {
     pub rules: Vec<RoleRule>,
     /// Target label to the actor label that owns it. Only the owner may change that target.
     pub owners: BTreeMap<String, String>,
-    /// Required distinct approvals. Only `0` and `1` are supported, because steps record one actor.
+    /// Required distinct authorized approvers per transition. `0` and `1` need one authorized actor.
+    /// Above `1`, that many distinct actors must record the same action, target and new value on one
+    /// step, and the declared owner must be one of them.
     pub required_approvals: u8,
 }
 
 /// Why a governance policy cannot be evaluated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GovernanceError {
-    /// The policy needs more than one approval and the observation records a single actor.
+    /// Retained for compatibility. Thresholds above one are now evaluated, so this is never returned.
     ApprovalsUnobservable {
         /// The declared count.
         required: u8,
@@ -488,11 +491,6 @@ impl GovernancePolicy {
         if self.id.is_empty() || self.version.is_empty() {
             return Err(GovernanceError::MissingIdentity);
         }
-        if self.required_approvals > 1 {
-            return Err(GovernanceError::ApprovalsUnobservable {
-                required: self.required_approvals,
-            });
-        }
         let mut seen = BTreeSet::new();
         for rule in &self.rules {
             if rule.allowed_roles.is_empty() {
@@ -516,6 +514,113 @@ struct GovernanceInvariant {
     policy: GovernancePolicy,
 }
 
+type Owners = BTreeMap<String, String>;
+
+impl GovernanceInvariant {
+    /// Judge one step against the policy with `owners` as the owners in force. `Err` carries the
+    /// violation text. Approvals are the distinct actors, each in an allowed role, who record the
+    /// same action, target and new value on this step.
+    fn check(&self, step: &StepRecord, owners: &Owners) -> Result<(), String> {
+        let Some(obs) = &step.observation else {
+            return Ok(());
+        };
+        let policy = &self.policy;
+        let tag = format!("{}@{}", policy.id, policy.version);
+        if (step.status != StepStatus::Ok || step.action.expects_rejection())
+            && let Some(change) = obs.privilege_changes.first()
+        {
+            return Err(format!(
+                "{tag}: {:?} step must change no authority but `{}` changed {} on `{}`",
+                step.status, change.actor, change.action, change.target
+            ));
+        }
+        let multi = policy.required_approvals > 1;
+        let mut approvals: BTreeMap<(&str, &str, &str), BTreeSet<&str>> = BTreeMap::new();
+        for change in &obs.privilege_changes {
+            let rule = policy
+                .rules
+                .iter()
+                .find(|r| r.action == change.action && r.target == change.target);
+            let Some(rule) = rule else {
+                return Err(format!(
+                    "{tag}: undeclared transition {} on `{}` by `{}`",
+                    change.action, change.target, change.actor
+                ));
+            };
+            if !rule.allowed_roles.contains(&change.actor_role) {
+                return Err(format!(
+                    "{tag}: role `{}` may not perform {} on `{}`",
+                    change.actor_role, change.action, change.target
+                ));
+            }
+            let new_value = change.detail.rsplit("->").next().unwrap_or("").trim();
+            if let Some(allowed) = &rule.allowed_new_values
+                && !allowed.iter().any(|v| v == new_value)
+            {
+                return Err(format!(
+                    "{tag}: {} on `{}` moved to `{new_value}`, which the policy does not allow",
+                    change.action, change.target
+                ));
+            }
+            if !multi
+                && let Some(owner) = owners.get(&change.target)
+                && owner != &change.actor
+            {
+                return Err(format!(
+                    "{tag}: `{}` changed `{}`, which is owned by `{owner}`",
+                    change.actor, change.target
+                ));
+            }
+            approvals
+                .entry((&change.action, &change.target, new_value))
+                .or_default()
+                .insert(&change.actor);
+        }
+        if multi {
+            for ((action, target, value), actors) in &approvals {
+                if (actors.len() as u64) < u64::from(policy.required_approvals) {
+                    return Err(format!(
+                        "{tag}: {action} on `{target}` to `{value}` has {} distinct authorized approver(s), {} required",
+                        actors.len(),
+                        policy.required_approvals
+                    ));
+                }
+                if let Some(owner) = owners.get(*target)
+                    && !actors.contains(owner.as_str())
+                {
+                    return Err(format!(
+                        "{tag}: {action} on `{target}` lacks approval from its owner `{owner}`"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Move ownership for each conforming, accepted authority change on an owned target. The new
+    /// value `Some(x)` makes `x` the owner and `None` leaves the target with no owner.
+    fn transfer(&self, step: &StepRecord, owners: &mut Owners) {
+        let Some(obs) = &step.observation else {
+            return;
+        };
+        for change in &obs.privilege_changes {
+            if change.action != "authority_change" || !owners.contains_key(&change.target) {
+                continue;
+            }
+            let value = change.detail.rsplit("->").next().unwrap_or("").trim();
+            if let Some(inner) = value
+                .strip_prefix("Some(")
+                .and_then(|v| v.strip_suffix(')'))
+            {
+                owners.insert(change.target.clone(), inner.to_string());
+            } else if value == "None" {
+                // No actor label is empty, so a renounced target has no owner who can change it.
+                owners.insert(change.target.clone(), String::new());
+            }
+        }
+    }
+}
+
 impl Invariant for GovernanceInvariant {
     fn def(&self) -> InvariantDef {
         GOV_001
@@ -527,70 +632,40 @@ impl Invariant for GovernanceInvariant {
     }
 
     fn evaluate(&self, step: &StepRecord) -> Verdict {
-        let Some(obs) = &step.observation else {
+        if step.observation.is_none() {
             return Verdict::NotApplicable;
-        };
-        let policy = &self.policy;
-        let tag = format!("{}@{}", policy.id, policy.version);
-        if (step.status != StepStatus::Ok || step.action.expects_rejection())
-            && let Some(change) = obs.privilege_changes.first()
-        {
-            return Verdict::Violated {
-                observed: format!(
-                    "{tag}: {:?} step must change no authority but `{}` changed {} on `{}`",
-                    step.status, change.actor, change.action, change.target
-                ),
-            };
         }
-        for change in &obs.privilege_changes {
-            let rule = policy
-                .rules
-                .iter()
-                .find(|r| r.action == change.action && r.target == change.target);
-            let Some(rule) = rule else {
-                return Verdict::Violated {
-                    observed: format!(
-                        "{tag}: undeclared transition {} on `{}` by `{}`",
-                        change.action, change.target, change.actor
-                    ),
-                };
-            };
-            if !rule.allowed_roles.contains(&change.actor_role) {
-                return Verdict::Violated {
-                    observed: format!(
-                        "{tag}: role `{}` may not perform {} on `{}`",
-                        change.actor_role, change.action, change.target
-                    ),
-                };
-            }
-            if let Some(allowed) = &rule.allowed_new_values {
-                let new_value = change.detail.rsplit("->").next().unwrap_or("").trim();
-                if !allowed.iter().any(|v| v == new_value) {
-                    return Verdict::Violated {
-                        observed: format!(
-                            "{tag}: {} on `{}` moved to `{new_value}`, which the policy does not allow",
-                            change.action, change.target
-                        ),
-                    };
-                }
-            }
-            if let Some(owner) = policy.owners.get(&change.target)
-                && owner != &change.actor
-            {
-                return Verdict::Violated {
-                    observed: format!(
-                        "{tag}: `{}` changed `{}`, which is owned by `{owner}`",
-                        change.actor, change.target
-                    ),
-                };
+        match self.check(step, &self.policy.owners) {
+            Ok(()) => Verdict::Held,
+            Err(observed) => Verdict::Violated { observed },
+        }
+    }
+
+    /// Owners follow the trace: a conforming transfer of an owned authority in an earlier step
+    /// changes who may act on it later. A step that violated the policy transfers nothing.
+    fn evaluate_in_trace(&self, trace: &ExecutionTrace, step: &StepRecord) -> Verdict {
+        if !self.is_applicable(trace) {
+            return Verdict::NotApplicable;
+        }
+        if step.observation.is_none() {
+            return Verdict::NotApplicable;
+        }
+        let mut owners = self.policy.owners.clone();
+        for earlier in trace.steps.iter().take_while(|s| s.index < step.index) {
+            if self.check(earlier, &owners).is_ok() {
+                self.transfer(earlier, &mut owners);
             }
         }
-        Verdict::Held
+        match self.check(step, &owners) {
+            Ok(()) => Verdict::Held,
+            Err(observed) => Verdict::Violated { observed },
+        }
     }
 }
 
-/// Opt-in governance invariant. Fails closed on a policy it cannot evaluate, including a
-/// multi-approval requirement, which the observation model cannot record.
+/// Opt-in governance invariant. Fails closed on a policy it cannot evaluate. A threshold above
+/// one counts distinct authorized actors recorded on the same step. Approvals given in separate
+/// steps are not accumulated.
 pub fn governance_invariant(policy: GovernancePolicy) -> Result<impl Invariant, GovernanceError> {
     policy.validate()?;
     Ok(GovernanceInvariant { policy })
