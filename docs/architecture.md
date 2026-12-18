@@ -103,6 +103,25 @@ extension matrix and remaining assumptions, see the
   `INV-PRIV-001` is registered separately. [Invariant catalog](invariants.md)
 - Use the [roadmap](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/roadmap.md) for future compatibility and execution work.
 
+## Instruction coverage in reports
+
+Executed instruction locations are a harness-level observation. Only a harness built with
+the opt-in `sbf-coverage` feature collects them (`Harness::sbf_coverage`,
+`SbfCoverage::to_observation`), and CI exercises that path only in `ext_memo_transfer`.
+
+* **What carries it.** The `InstructionCoverageObservation` field of an execution trace, when
+  something sets it, and the JSON report's `instruction_coverage` on each run, which is read
+  from the trace. Saved trace JSON carries it for the same reason.
+* **What does not.** The campaign engine, adapters and core never set the trace field, so a
+  campaign run does not contain coverage. The text, Markdown, JUnit, SARIF, view and redacted
+  outputs do not show it.
+* **Reading absence.** A missing record means collection was unavailable. It does not mean
+  nothing executed, and the record carries no denominator, so it is not a percentage.
+
+Decision (Q15, replacement proposal adopted by the owner's delegate): coverage stays a
+harness-level observation and is not wired into the engine. See the
+[Q15 finding](research/q15-coverage-premise-finding.md).
+
 ## E13 validator fidelity control
 
 The owned control executed a System Program transfer of 1,000,000 lamports

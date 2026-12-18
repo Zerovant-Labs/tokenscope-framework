@@ -1193,3 +1193,189 @@ mod assurance_scope_tests {
         }
     }
 }
+
+// ---- E18 cross-runtime import check (replacement proposal adopted by the owner's delegate) ----
+//
+// A saved or packaged capture from one runtime is compared with one from another. Each runtime
+// identity field is varied alone. A mismatch must be visible as an issue and must never be
+// eligible, and an unestablished runtime must never read as eligible either.
+
+mod cross_runtime_import {
+    use super::*;
+    use tokenscope_model::evidence_view::ComparisonEligibility;
+    use tokenscope_model::trace::{
+        ExecutionEnvironment, PROVENANCE_VERSION, RuntimeEnvironment, evidence_sha256,
+    };
+
+    fn base() -> Campaign {
+        let saved = include_str!("../../../fixtures/saved-evidence/exact-amounts.json");
+        let mut campaign = Campaign::from_json(saved).unwrap();
+        let run = &mut campaign.runs[0];
+        let trace = run.trace.as_mut().unwrap();
+        trace.provenance = Some(ExecutionProvenance {
+            program_elf_sha256: [("synthetic-program".into(), "b".repeat(64))].into(),
+            scenario_config_sha256: evidence_sha256(run.scenario.to_json().as_bytes()),
+            adapter_config_sha256: Some("c".repeat(64)),
+            runtime_dependency_lock_sha256: "d".repeat(64),
+        });
+        trace.environment = Some(ExecutionEnvironment {
+            schema_version: PROVENANCE_VERSION,
+            adapter_name: "synthetic".into(),
+            adapter_version: "1".into(),
+            framework_version: "1".into(),
+            producer_revision: Evidence::observed("synthetic-revision".into()),
+            runtime: Evidence::observed(RuntimeEnvironment {
+                name: "synthetic-runtime".into(),
+                version: "1".into(),
+                features: vec!["one".into()],
+                max_step_compute_units: Evidence::observed(1_000),
+            }),
+            host_os: "synthetic".into(),
+            host_arch: "synthetic".into(),
+            max_scenario_actions: 10,
+            profile: Evidence::Absent,
+            no_adapter_config: false,
+        });
+        campaign
+    }
+
+    fn vary(change: impl FnOnce(&mut ExecutionEnvironment, &mut ExecutionProvenance)) -> Campaign {
+        let mut campaign = base();
+        let trace = campaign.runs[0].trace.as_mut().unwrap();
+        change(
+            trace.environment.as_mut().unwrap(),
+            trace.provenance.as_mut().unwrap(),
+        );
+        campaign
+    }
+
+    fn runtime(environment: &mut ExecutionEnvironment) -> &mut RuntimeEnvironment {
+        match &mut environment.runtime {
+            Evidence::Observed { value } => value,
+            _ => unreachable!(),
+        }
+    }
+
+    fn compare(
+        left: &Campaign,
+        right: &Campaign,
+    ) -> tokenscope_model::evidence_view::SavedComparison {
+        compare_saved_evidence(
+            EvidenceKind::Campaign,
+            &left.to_json(),
+            EvidenceKind::Campaign,
+            &right.to_json(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn identical_runtime_identity_is_eligible_and_each_changed_field_is_visible() {
+        assert_eq!(
+            compare(&base(), &base()).eligibility,
+            ComparisonEligibility::Eligible
+        );
+        type Change = fn(&mut ExecutionEnvironment, &mut ExecutionProvenance);
+        let cases: [(&str, Change); 7] = [
+            ("runtime", |e, _| runtime(e).name = "other-runtime".into()),
+            ("runtime", |e, _| runtime(e).version = "2".into()),
+            ("runtime", |e, _| runtime(e).features = vec![]),
+            ("runtime_lock", |_, p| {
+                p.runtime_dependency_lock_sha256 = "e".repeat(64)
+            }),
+            ("platform", |e, _| e.host_arch = "other-arch".into()),
+            ("platform", |e, _| e.host_os = "other-os".into()),
+            ("limits", |e, _| {
+                runtime(e).max_step_compute_units = Evidence::observed(2_000)
+            }),
+        ];
+        for (index, (field, change)) in cases.into_iter().enumerate() {
+            let result = compare(&base(), &vary(change));
+            assert_eq!(
+                result.eligibility,
+                ComparisonEligibility::Incompatible,
+                "case {index} ({field})"
+            );
+            assert!(
+                result.issues.iter().any(|issue| issue.field == field
+                    && issue.state == ComparisonEligibility::Incompatible),
+                "case {index}: no incompatible issue for {field}"
+            );
+            assert!(
+                result.differences.is_empty(),
+                "case {index}: values were compared across runtimes"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unestablished_runtime_is_never_eligible() {
+        for state in [
+            Evidence::Unknown,
+            Evidence::Unavailable,
+            Evidence::Missing,
+            Evidence::Redacted,
+        ] {
+            let other = vary(|e, _| e.runtime = state.clone());
+            for (left, right) in [(base(), other.clone()), (other.clone(), other)] {
+                let result = compare(&left, &right);
+                assert_ne!(
+                    result.eligibility,
+                    ComparisonEligibility::Eligible,
+                    "{state:?}"
+                );
+                assert!(
+                    result.issues.iter().any(|issue| issue.field == "runtime"),
+                    "{state:?}"
+                );
+                assert!(result.differences.is_empty());
+            }
+        }
+        let mut no_lock = base();
+        no_lock.runs[0].trace.as_mut().unwrap().provenance = None;
+        let result = compare(&base(), &no_lock);
+        assert_ne!(result.eligibility, ComparisonEligibility::Eligible);
+    }
+
+    #[test]
+    fn packaged_captures_from_two_runtimes_stay_incompatible_after_import() {
+        use tokenscope_model::trace::evidence_sha256;
+
+        let left = base().to_json();
+        let right = vary(|e, _| runtime(e).version = "2".into()).to_json();
+        let archive = PortableEvidencePackage::new(
+            PackageAudience::Private,
+            &[
+                PackageInput {
+                    name: "left.json",
+                    kind: PackageSourceKind::Campaign,
+                    source_json: &left,
+                },
+                PackageInput {
+                    name: "right.json",
+                    kind: PackageSourceKind::Campaign,
+                    source_json: &right,
+                },
+            ],
+        )
+        .unwrap()
+        .to_json()
+        .unwrap();
+        let package = PortableEvidencePackage::from_json(
+            &archive,
+            &evidence_sha256(archive.as_bytes()),
+            PackageAccess::PrivateEvidence,
+        )
+        .unwrap();
+        let result = compare_saved_evidence(
+            EvidenceKind::Campaign,
+            package.read_member("left.json").unwrap().source_json(),
+            EvidenceKind::Campaign,
+            package.read_member("right.json").unwrap().source_json(),
+        )
+        .unwrap();
+        assert_eq!(result.eligibility, ComparisonEligibility::Incompatible);
+        assert!(result.issues.iter().any(|issue| issue.field == "runtime"));
+        assert!(result.differences.is_empty());
+    }
+}

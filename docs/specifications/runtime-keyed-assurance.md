@@ -7,7 +7,8 @@
 > than a wording and scoping change. It is not a recovered requirement and does not mark
 > S13 complete. It builds on the class definitions in [evidence-classes.md](evidence-classes.md)
 > and on the runtime matrix in [toolchain.md](../toolchain.md#e12-runtime-control-matrix).
-> This revision does not record that the E12 matrix has been accepted.
+> Master's dispositions record E12 as completed and accepted by the owner, so the
+> prerequisite is met. This repository holds no acceptance record of its own.
 
 ## Rule
 
@@ -44,8 +45,15 @@ and changes no existing output.
 The saved fixtures `campaign-v1.json` and `legacy.json` carry no environment and are
 therefore unscoped. That is a property of those fixtures, not a defect in them.
 
+## Output formats are unchanged
+
+`assurance_scope` is a library function. No rendered format emits its result: the JSON
+report, saved campaign and trace JSON, text, Markdown, JUnit, SARIF, view and redacted
+outputs are byte-for-byte as before. The owner's delegate decided on 2026-12-18 to keep
+them that way.
+
 ## Not covered
 
-The text, Markdown, JUnit and SARIF renderers do not yet print the scope. Printing it
-would change existing output and needs an owner decision. Measuring other runtime
+
+Measuring other runtime
 versions needs those runtimes and is outside this specification.

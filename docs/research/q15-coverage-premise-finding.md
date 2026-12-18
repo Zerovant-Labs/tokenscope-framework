@@ -26,7 +26,17 @@ A control-by-surface matrix would be one real column (JSON, synthetic input) and
 empty ones. Filling the empty cells with "unavailable" would describe a missing wire, not
 an observed absence.
 
-## Options for the owner
+## Decision
+
+The owner's delegate chose option 2 below on 2026-12-18. Coverage stays a harness-level
+observation and is not wired into the engine. The plain statement is in
+[Instruction coverage in reports](../architecture.md#instruction-coverage-in-reports).
+Q15 is still not complete.
+
+**Q16 stays waiting.** Its adopted-proposal premise needs coverage carried through the
+engine, which this decision rules out. It would need a new decision before it can start.
+
+## Options that were put to the owner
 
 1. Wire coverage from the harness into a campaign trace behind the existing feature, then
    verify it end to end. This is new behavior in the engine and adapters.
