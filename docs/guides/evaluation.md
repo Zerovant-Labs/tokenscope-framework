@@ -346,3 +346,44 @@ structurally unmeasurable in this execution model, not merely unsampled.
 
 Rerun: `cargo test -p tokenscope-core --test acceptance finding_accuracy -- --nocapture` with built fixtures, and
 `python3 -I fixtures/evaluation/derive_findings_labels.py` to regenerate the expectations.
+
+## Strategy comparison and coverage-informed selection (Q25, Q16)
+
+> Implements **REPLACEMENT PROPOSALS** adopted by the owner's delegate (Q25 low to medium confidence, Q16 low to
+> medium). The original briefs were not found. Results are scoped to the owned fixtures named below.
+
+### Q25: seeded, guided and stateful strategies
+
+`crates/tokenscope-core/tests/strategy_comparison.rs` runs each existing generator with an equal budget (24 scenarios
+per seed, seeds 1, 2 and 3, 72 per strategy) against the vulnerable escrow and, for the false-positive check, the
+corrected escrow. A scenario's label comes from the dataset rule in `fixtures/evaluation/labels.json`, evaluated with the
+independent reference model, not from the detector. The test first checks that this rule reproduces all 72 dataset
+labels. The recorded table is `fixtures/evaluation/strategy-comparison.tsv`, and a changed result fails the test.
+
+| Strategy | Distinct | Labeled deviating | Detected | Detected but not labeled | First detection (index) | Invariants with a verdict |
+|---|---|---|---|---|---|---|
+| seeded | 72 | 51 | 51 | 0 | 0 | 8 |
+| guided | 72 | 7 | 7 | 0 | 12 | 13 |
+| stateful | 72 | 18 | 18 | 0 | 2 | 11 |
+
+Reading: every labeled deviation was detected and nothing unlabeled was flagged, on the vulnerable escrow and on the
+corrected one, for all three strategies. The strategies differ in what they reach. The seeded generator produces the most
+deviating scenarios, because fee-bearing deposits are common in it. The guided generator reaches the most invariants
+(13), because it selects for new dimension cells instead of for deviations. This does not rank the strategies for finding
+unknown defects: the labeled defect is one construction, the sample is three seeds, and the guided strategy's low count
+is the cost of de-duplicating cells. Rerun: `TOKENSCOPE_UPDATE_STRATEGY_TABLE=1 cargo test -p tokenscope-core --test strategy_comparison`
+rewrites the table and a change is a new measurement.
+
+### Q16: coverage-informed selection
+
+Coverage is a harness-level observation and the engine does not carry it (Q15 decision), so
+`q16_*` in `crates/tokenscope-executor/tests/ext_memo_transfer.rs` (feature `sbf-coverage`, needs
+`scripts/build-programs.sh`) drives a coverage-collecting harness directly. It ranks 15 fixed memo inputs to the bundled SPL
+Memo program by new executed instruction locations.
+
+* Greedy selection of 4 inputs covers 1,670 locations, the first 4 in generation order cover 1,261, and all 15 cover 1,674.
+* Unavailable coverage (a harness without collection), truncated coverage (a limit hit), or any one such candidate keeps the
+  generation order and reports `GenerationOrder { unusable }`. Complete and partial evidence is never mixed in one ranking.
+
+Scope: one program ELF and fixed inputs. It says nothing about the escrows or hook, selects nothing in the engine, and
+changes no default. It measures location coverage only, not defect detection.

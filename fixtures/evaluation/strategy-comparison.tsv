@@ -1,0 +1,5 @@
+# q25 strategy comparison revision 1: seeds 1 2 3, budget 24 per seed per strategy, owned demo escrows only
+# strategy	executed	distinct	labeled_deviates	detected	detected_unlabeled	flagged_on_corrected	first_detection	invariants_with_verdict
+seeded	72	72	51	51	0	0	0	8
+guided	72	72	7	7	0	0	12	13
+stateful	72	72	18	18	0	0	2	11
