@@ -123,7 +123,7 @@ both controls.
 | Pinned graph, hosted Ubuntu 24.04 x86-64 | Corrected corpus case | Pass | Pass in [run 49481748025](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/49481748025) at `6cb6062`. Canonical SHA-256 `a65f3a26551010e64c77951fcdd4529649984a806ff298351c8e4ebfd01a02d4`, equal to Darwin. |
 | Pinned graph, hosted Ubuntu 24.04 x86-64 | Vulnerable corpus case | Invariant violation | Invariant violation in the same run. Canonical SHA-256 `e105bab7bb2984844a85cc70d848c974145132d592940165cf29ccbb7b0542f5`, equal to Darwin. |
 | Other Mollusk, compiler or feature-set revisions | Corrected and vulnerable cases | Same declared case expectations | Unmeasured. |
-| Local Agave validator | Validator fidelity controls | Separate transaction-level expectations | See the E13 evidence when available. |
+| Local Agave validator 3.1.11 (a different runtime from the pinned graph) | Validator fidelity control | Separate transaction-level expectations | Fee, signature and blockhash differences recorded in [E13 validator fidelity control](architecture.md#e13-validator-fidelity-control). Other runtime pairs are unmeasured. |
 
 The Ubuntu rows record the E11 and E12 hosted capture of 2026-12-15, which this table omitted when first published.
 Raw JSON differs from Darwin only in `host_os` and `host_arch`. The Ubuntu raw SHA-256 digests are
