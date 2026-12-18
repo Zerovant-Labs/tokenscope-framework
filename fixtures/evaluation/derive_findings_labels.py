@@ -2,6 +2,13 @@
 """Derive expected per-step invariant verdicts for the Q24 scenarios.
 
 Usage: python3 -I fixtures/evaluation/derive_findings_labels.py > fixtures/evaluation/findings-labels.tsv
+       python3 -I fixtures/evaluation/derive_findings_labels.py --faults > fixtures/evaluation/fault-labels.tsv
+
+With `--faults` the scenarios come from fault-scenarios.json and run against the test-only faulty
+escrows in programs/demo-escrow-faults. Each is the corrected escrow plus one defect:
+  fault-unbacked       Deposit records the amount but never moves the tokens.
+  fault-open-withdraw  Withdraw does not check the depositor, so an attacker's withdrawal succeeds.
+  fault-partial-clear  Withdraw pays the whole record and clears only half of it.
 
 The rules below are written from docs/invariants.md, Token-2022 transfer-fee arithmetic and each
 scenario's construction. The script reads only the scenarios in labels.json: not their Q24 labels,
@@ -11,7 +18,10 @@ shares the specification, and here the author, with the implementation.
 import hashlib, json, pathlib
 
 HERE = pathlib.Path(__file__).resolve().parent
-source = (HERE / "labels.json").read_bytes()
+import sys
+FAULTS = "--faults" in sys.argv[1:]
+SOURCE_NAME = "fault-scenarios.json" if FAULTS else "labels.json"
+source = (HERE / SOURCE_NAME).read_bytes()
 INVARIANTS = ["ACCT", "SOLV", "ATOM", "CONS", "AUTH", "CUST", "ZERO", "DILUT", "SYMM",
               "PAUSE", "FREEZE", "CPI", "HOOK"]
 REJECTS = {"unauthorized_withdraw", "mismatched_deposit", "mismatched_withdraw", "reinit_escrow"}
@@ -34,8 +44,18 @@ def run(flavor, scenario):
         kind, amount = action["kind"], action.get("amount", 0)
         before, after, ok = dict(state), dict(state), True
         frozen = before["source_frozen"] or before["vault_frozen"]
-        if kind in REJECTS:
+        if kind == "unauthorized_withdraw" and flavor == "fault-open-withdraw":
+            # The depositor check is missing, so the attacker withdraws like the depositor would.
+            owed = before["recorded"]
+            ok = owed == 0 or not (owed > before["vault"] or before["paused"] or before["vault_frozen"])
+            if ok:
+                after["vault"] -= owed
+                after["recorded"] = 0
+        elif kind in REJECTS:
             ok = False
+        elif kind == "deposit" and flavor == "fault-unbacked":
+            # No token moves, so nothing a token program or mint extension checks can fail.
+            after["recorded"] += amount
         elif kind == "deposit":
             ok = not (amount > before["source"] or before["paused"] or frozen
                       or before["cpi_guard"] or before["hook"] is not None)
@@ -53,7 +73,7 @@ def run(flavor, scenario):
             ok = owed == 0 or not (owed > before["vault"] or before["paused"] or before["vault_frozen"])
             if ok:
                 after["vault"] -= owed
-                after["recorded"] = 0
+                after["recorded"] = owed - owed // 2 if flavor == "fault-partial-clear" else 0
         elif kind == "permanent_delegate_drain":
             ok = not (amount > before["vault"] or before["paused"] or before["vault_frozen"])
             if ok:
@@ -120,6 +140,9 @@ def verdicts(action, ok, b, a):
         out["CPI"] = rejected_cleanly
     if b["hook"] is not None and not ok:
         out["HOOK"] = held(a["hook"] == b["hook"])
+    elif b["hook"] is not None and moves:
+        # A successful non-zero movement on a hook mint must invoke the hook.
+        out["HOOK"] = held(a["hook"] > b["hook"])
     return out
 
 
@@ -150,7 +173,7 @@ for item in json.loads(source)["items"]:
 
 # One tab-separated row per item, so the Rust test needs no JSON parser of its own.
 code = {"held": "h", "violated": "v", "inapplicable": "-"}
-print("# q24-findings-expectations revision 1; source labels.json sha256 " + hashlib.sha256(source).hexdigest())
+print(f"# q24-findings-expectations revision 1; source {SOURCE_NAME} sha256 " + hashlib.sha256(source).hexdigest())
 print("# invariants " + " ".join(f"INV-{n}-001" for n in INVARIANTS))
 print("# id, outcome, expected rejections, steps (S or F then one verdict per invariant), findings, scenario")
 scenarios = {item["id"]: item["scenario"] for item in json.loads(source)["items"]}
