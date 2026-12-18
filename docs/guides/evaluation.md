@@ -283,10 +283,12 @@ private directory, so the adapter and the target list are untouched.
 | `fault-unbacked` | Deposit records the amount and never moves the tokens | ACCT, SOLV, CONS, ZERO, and PAUSE, FREEZE, CPI or HOOK where the deposit should have been blocked |
 | `fault-open-withdraw` | Withdraw does not check the depositor | AUTH, CUST |
 | `fault-partial-clear` | Withdraw pays the whole record and clears half of it | SOLV, DILUT, SYMM |
+| `fault-unbacked-withdraw` | Withdraw clears the record and pays nothing | ZERO, and PAUSE where the withdrawal should have been blocked |
+| `fault-reinit` | An initialized escrow can be initialized again | AUTH |
 
-**Expectations.** [`fault-scenarios.json`](../../fixtures/evaluation/fault-scenarios.json) holds 15 scenarios.
+**Expectations.** [`fault-scenarios.json`](../../fixtures/evaluation/fault-scenarios.json) holds 21 scenarios.
 `derive_findings_labels.py --faults` writes [`fault-labels.tsv`](../../fixtures/evaluation/fault-labels.tsv). The same
-author wrote them from the same specification, and they were committed (`47e219b`) before the engine first ran on a
+author wrote them from the same specification, and the first 15 were committed (`47e219b`) and the last 6 (`ba32d21`) before the engine first ran on a
 faulty program. No expectation was changed after the first run, and the first run had no disagreement. Rerun:
 `cargo test -p tokenscope-core --test acceptance q24_faulty -- --nocapture`, with the fixtures built.
 
@@ -294,23 +296,23 @@ faulty program. No expectation was changed after the first run, and the first ru
 
 | Layer | Unit and denominator | TP | FP | FN | TN | Sensitivity | Specificity |
 |---|---|---:|---:|---:|---:|---|---|
-| Invariant verdicts | 28 steps x 13 = 364 | 47 | 0 | 0 | 317 | 0.924 to 1.000 | 0.988 to 1.000 |
-| Reported findings | 15 items x 13 = 195 | 47 | 0 | 0 | 148 | 0.924 to 1.000 | 0.975 to 1.000 |
+| Invariant verdicts | 39 steps x 13 = 507 | 52 | 0 | 0 | 455 | 0.931 to 1.000 | 0.992 to 1.000 |
+| Reported findings | 21 items x 13 = 273 | 52 | 0 | 0 | 221 | 0.931 to 1.000 | 0.983 to 1.000 |
 
-Verdict classes agree on all 364 step verdicts (68 held, 47 violated, 249 inapplicable). Report outcomes agree on 15 of 15
-(13 invariant violation, 2 pass), expected-rejection counts on 15 of 15 and the state deltas of all 47 findings exactly.
+Verdict classes agree on all 507 step verdicts (104 held, 52 violated, 351 inapplicable). Report outcomes agree on 21 of 21
+(17 invariant violation, 4 pass), expected-rejection counts on 21 of 21 and the state deltas of all 52 findings exactly.
 
 | Invariant | Violated steps | Sensitivity on real runs | 95% Wilson |
 |---|---:|---|---|
 | ACCT | 7 | 7 of 7 | 0.646 to 1.000 |
 | SOLV | 11 | 11 of 11 | 0.741 to 1.000 |
 | CONS | 7 | 7 of 7 | 0.646 to 1.000 |
-| ZERO | 7 | 7 of 7 | 0.646 to 1.000 |
+| ZERO | 9 | 9 of 9 | 0.701 to 1.000 |
 | DILUT | 4 | 4 of 4 | 0.510 to 1.000 |
 | SYMM | 3 | 3 of 3 | 0.439 to 1.000 |
-| AUTH | 2 | 2 of 2 | 0.342 to 1.000 |
+| AUTH | 4 | 4 of 4 | 0.510 to 1.000 |
 | CUST | 2 | 2 of 2 | 0.342 to 1.000 |
-| PAUSE | 1 | 1 of 1 | 0.207 to 1.000 |
+| PAUSE | 2 | 2 of 2 | 0.342 to 1.000 |
 | FREEZE | 1 | 1 of 1 | 0.207 to 1.000 |
 | CPI | 1 | 1 of 1 | 0.207 to 1.000 |
 | HOOK | 1 | 1 of 1 | 0.207 to 1.000 |
@@ -322,7 +324,8 @@ findings, so the faulty programs are what the evaluation detects.
 ### Combined real-engine coverage
 
 Counting the 72 demo-escrow items and these 15 items, 12 of 13 invariants have a real violated step. The smallest
-samples are one violated step each for PAUSE, FREEZE, CPI and HOOK. ATOM has none.
+samples are one violated step each for FREEZE, CPI and HOOK, and two for PAUSE and CUST. ATOM has none, and it is
+structurally unmeasurable in this execution model, not merely unsampled.
 
 ### Limits
 
@@ -330,9 +333,12 @@ samples are one violated step each for PAUSE, FREEZE, CPI and HOOK. ATOM has non
   claim of high sensitivity. The numbers show the detectors fire on these defects.
 * ATOM is unmeasured on real runs and cannot be measured this way. The SVM rolls back a failed instruction, so no program
   can make a failed step change state. Its predicate is tested only on the hand-built cases above.
-* PAUSE, FREEZE, CPI and HOOK are violated only by the unbacked-deposit defect, which skips the token program. These
-  extensions are enforced by Token-2022, so a defect in the escrow cannot weaken them in any other way. One defect class
-  therefore supplies all four positives and they are not independent.
+* PAUSE, FREEZE, CPI and HOOK are enforced by Token-2022, so only a defect that skips the token program can violate them.
+  PAUSE now has two such defects (deposit and withdraw), and AUTH two (open withdraw and re-initialization). FREEZE, CPI and
+  HOOK still rest on the unbacked deposit alone, and all of these defects are variations of one idea. None of this supports
+  a claim of statistical independence or of accuracy beyond these programs.
+* The three faulty ELF hashes first pinned in #44 changed when the two new builds were added, because the source lines moved.
+  They are test-only and the manifest was updated in the same change.
 * The faulty programs and the expectations share one author and one specification. Agreement shows consistency with
   this reading, not that the specification is right.
 * Only the escrow observation model and the 15 listed scenarios are covered. Linux results are observed only as pass or
