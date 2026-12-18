@@ -2050,12 +2050,10 @@ fn gov_001_requires_failed_and_expected_rejection_steps_to_change_nothing() {
 
 #[test]
 fn gov_001_refuses_policies_it_cannot_evaluate() {
+    // A threshold above one is evaluated, not refused.
     let mut multi = policy();
     multi.required_approvals = 2;
-    assert!(matches!(
-        governance_invariant(multi),
-        Err(GovernanceError::ApprovalsUnobservable { required: 2 })
-    ));
+    assert!(governance_invariant(multi).is_ok());
     let mut dup = policy();
     dup.rules.push(dup.rules[0].clone());
     assert!(matches!(
@@ -2074,6 +2072,187 @@ fn gov_001_refuses_policies_it_cannot_evaluate() {
         governance_invariant(anonymous),
         Err(GovernanceError::MissingIdentity)
     ));
+}
+
+fn indexed_gov_step(
+    index: usize,
+    changes: Vec<tokenscope_model::ObservedPrivilegeChange>,
+) -> StepRecord {
+    let raw = raw_snap("00", 100);
+    generic_step(
+        index,
+        Action::generic(0),
+        true,
+        Some(raw.clone()),
+        Some(raw),
+        Some(StepObservation {
+            privilege_changes: changes,
+            ..StepObservation::default()
+        }),
+    )
+}
+
+fn approval(actor: &str, role: &str, detail: &str) -> tokenscope_model::ObservedPrivilegeChange {
+    change("authority_change", actor, role, "mint", detail)
+}
+
+fn multi_policy(required: u8) -> GovernancePolicy {
+    let mut p = policy();
+    p.required_approvals = required;
+    p.rules[0].allowed_roles = vec!["admin".into(), "signer".into()];
+    p
+}
+
+#[test]
+fn gov_001_requires_the_threshold_of_distinct_authorized_approvers_including_the_owner() {
+    let to = "Some(issuer) -> Some(treasury)";
+    let two = |a: &str, b: &str| {
+        gov_step(
+            Action::generic(0),
+            true,
+            vec![approval(a, "admin", to), approval(b, "signer", to)],
+        )
+    };
+    // The owner and one other distinct authorized approver meet a threshold of two.
+    assert_eq!(
+        gov_verdict(multi_policy(2), two("issuer", "carol")),
+        Verdict::Held
+    );
+    // The same actor twice is one approval.
+    let repeated = gov_step(
+        Action::generic(0),
+        true,
+        vec![
+            approval("issuer", "admin", to),
+            approval("issuer", "admin", to),
+        ],
+    );
+    assert!(matches!(
+        gov_verdict(multi_policy(2), repeated),
+        Verdict::Violated { .. }
+    ));
+    // A single approver is short of two.
+    let single = gov_step(
+        Action::generic(0),
+        true,
+        vec![approval("issuer", "admin", to)],
+    );
+    assert!(matches!(
+        gov_verdict(multi_policy(2), single.clone()),
+        Verdict::Violated { .. }
+    ));
+    // The same step conforms when the threshold is one.
+    assert_eq!(gov_verdict(multi_policy(1), single), Verdict::Held);
+    // Two approvers without the declared owner do not conform.
+    assert!(matches!(
+        gov_verdict(multi_policy(2), two("carol", "dave")),
+        Verdict::Violated { .. }
+    ));
+    // An approver in a role the rule does not allow is a violation, not a partial approval.
+    let bad_role = gov_step(
+        Action::generic(0),
+        true,
+        vec![
+            approval("issuer", "admin", to),
+            approval("mallory", "depositor", to),
+        ],
+    );
+    assert!(matches!(
+        gov_verdict(multi_policy(2), bad_role),
+        Verdict::Violated { .. }
+    ));
+    // Approvals for different new values do not pool.
+    let split = gov_step(
+        Action::generic(0),
+        true,
+        vec![
+            approval("issuer", "admin", to),
+            approval("carol", "signer", "Some(issuer) -> None"),
+        ],
+    );
+    assert!(matches!(
+        gov_verdict(multi_policy(2), split),
+        Verdict::Violated { .. }
+    ));
+    // Three required, two given.
+    assert!(matches!(
+        gov_verdict(multi_policy(3), two("issuer", "carol")),
+        Verdict::Violated { .. }
+    ));
+}
+
+#[test]
+fn gov_001_does_not_accumulate_approvals_across_steps() {
+    let to = "Some(issuer) -> Some(treasury)";
+    let mut reg = InvariantRegistry::empty();
+    reg.register(governance_invariant(multi_policy(2)).unwrap());
+    let t = generic_trace(
+        vec![
+            indexed_gov_step(0, vec![approval("issuer", "admin", to)]),
+            indexed_gov_step(1, vec![approval("carol", "signer", to)]),
+        ],
+        vec![],
+    );
+    assert!(
+        reg.evaluate(&t)
+            .iter()
+            .all(|r| matches!(r.verdict, Verdict::Violated { .. }))
+    );
+}
+
+#[test]
+fn gov_001_follows_ownership_transitions_across_steps() {
+    let mut reg = InvariantRegistry::empty();
+    reg.register(governance_invariant(policy()).unwrap());
+    let verdicts = |steps: Vec<StepRecord>| -> Vec<bool> {
+        reg.evaluate(&generic_trace(steps, vec![]))
+            .iter()
+            .map(|r| matches!(r.verdict, Verdict::Held))
+            .collect()
+    };
+    let hand_over = |i| {
+        indexed_gov_step(
+            i,
+            vec![approval(
+                "issuer",
+                "admin",
+                "Some(issuer) -> Some(treasury)",
+            )],
+        )
+    };
+    // After the handover the new owner may act and the former owner may not.
+    let by = |i, actor: &str| {
+        indexed_gov_step(i, vec![approval(actor, "admin", "Some(treasury) -> None")])
+    };
+    assert_eq!(
+        verdicts(vec![hand_over(0), by(1, "treasury")]),
+        [true, true]
+    );
+    assert_eq!(verdicts(vec![hand_over(0), by(1, "issuer")]), [true, false]);
+    // A handover by a non-owner is a violation and transfers nothing.
+    let stolen = indexed_gov_step(
+        0,
+        vec![approval("carol", "admin", "Some(issuer) -> Some(treasury)")],
+    );
+    let later = indexed_gov_step(1, vec![approval("issuer", "admin", "Some(issuer) -> None")]);
+    assert_eq!(verdicts(vec![stolen, later]), [false, true]);
+    // After renouncing, no actor owns the target.
+    let renounce = indexed_gov_step(0, vec![approval("issuer", "admin", "Some(issuer) -> None")]);
+    assert_eq!(verdicts(vec![renounce, by(1, "issuer")]), [true, false]);
+    // Targets the policy does not give an owner are unaffected: the vault has none.
+    let vault = |i, actor: &str| {
+        indexed_gov_step(
+            i,
+            vec![change(
+                "token_owner_change",
+                actor,
+                "depositor",
+                "vault",
+                "A -> B",
+            )],
+        )
+    };
+    assert_eq!(verdicts(vec![vault(0, "x"), vault(1, "y")]), [true, true]);
 }
 
 fn sample_policy(unlisted: &str) -> tokenscope_model::compatibility_profile::IssuerPolicyProfile {

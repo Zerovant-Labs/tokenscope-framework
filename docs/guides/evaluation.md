@@ -256,7 +256,11 @@ false negative and an invented one a false positive.
   predicates on hand-built observations, not on a defective program.
 * Only the escrow observation model is covered. Generic targets, batch checks, AutoScan, the opt-in LIFE, GOV, RECON and
   PRIV invariants, severity, finding prose, the redacted report and programs other than the two demo escrows are not.
-* One host was measured locally. Hosted CI runs the same test on Linux x86-64.
+* One host was measured locally (macOS arm64). No Linux result is recorded here. The CI `framework` job is configured to run
+  `cargo test --locked --workspace` on ubuntu-24.04, which includes `finding_accuracy`. That is configured coverage, not
+  observed execution: on PR #41 the `framework` job was skipped, so the test has not been seen to run on Linux. Cite a
+  Linux result only from a CI run whose log shows the three `finding_accuracy` tests passing. That log shows pass or fail,
+  not the counts. The workspace run does not print them, so the counts in this guide remain macOS arm64 measurements.
 
 Reproduced 2026-12-18 on the same host and toolchain (macOS arm64, Rust 1.99.0): the divergence test (17/0/0/55) and the three
 `finding_accuracy` tests gave identical counts, and regenerating the expectations left `findings-labels.tsv` unchanged. Only these
