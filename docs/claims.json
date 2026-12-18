@@ -1,0 +1,1559 @@
+{
+  "generated_from": {
+    "docs/supported-extensions.md": "1baf5867f614dfc713f57d81d3b2ead57320e80327192ea2d7b16df9132a5b59",
+    "docs/pilot-claims.md": "1585640d186a9fe23abf2fd1b7cfcf658f246afce6562cf896d11a6ce4968035"
+  },
+  "note": "Derived by scripts/export-claims.py from the two documents named above. Edit the documents, not this file.",
+  "supported_extensions": {
+    "tables": [
+      {
+        "section": [
+          "Supported Token-2022 behavior"
+        ],
+        "columns": [
+          "Extension",
+          "Behavior exercised",
+          "Where it is tested"
+        ],
+        "rows": [
+          {
+            "cells": [
+              "TransferFeeConfig",
+              "Fee arithmetic, authority, withholding and epoch delay",
+              "Executor, escrow, campaign"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/transfer_fee.rs",
+              "../crates/tokenscope-adapter/tests/escrow.rs",
+              "../crates/tokenscope-core/tests/acceptance.rs"
+            ]
+          },
+          {
+            "cells": [
+              "Freeze and thaw",
+              "Account state, transfer rejection, freeze-authority rotation and renunciation",
+              "Executor, lifecycle, escrow"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/transfer_fee.rs",
+              "../crates/tokenscope-executor/tests/ext_default_state.rs",
+              "../crates/tokenscope-adapter/tests/escrow.rs"
+            ]
+          },
+          {
+            "cells": [
+              "DefaultAccountState",
+              "Frozen defaults, update authority, renunciation, thaw, fee and pause compositions and escrow vault setup",
+              "Executor, adapter"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_default_state.rs",
+              "../crates/tokenscope-adapter/tests/extensions.rs"
+            ]
+          },
+          {
+            "cells": [
+              "Pausable",
+              "Transfer, mint and burn policy, pause-authority rotation and renunciation",
+              "Executor, adapter"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_pausable.rs",
+              "../crates/tokenscope-adapter/tests/extensions.rs"
+            ]
+          },
+          {
+            "cells": [
+              "TransferHook",
+              "Fixture invocation, rollback and classified validation-account layouts (two supported, seven unsupported)",
+              "Executor, adapter"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_transfer_hook.rs",
+              "../crates/tokenscope-adapter/tests/extensions.rs"
+            ]
+          },
+          {
+            "cells": [
+              "CPI Guard",
+              "Direct, escrow CPI and fixture forwarder paths",
+              "Executor, forwarder, adapter"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_cpi_guard.rs",
+              "../crates/tokenscope-executor/tests/ext_cpi_forwarder.rs",
+              "../crates/tokenscope-adapter/tests/extensions.rs"
+            ]
+          },
+          {
+            "cells": [
+              "Delegates",
+              "Approval, allowance, spending and revocation",
+              "Executor, adapter"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_delegates.rs",
+              "../crates/tokenscope-adapter/tests/extensions.rs"
+            ]
+          },
+          {
+            "cells": [
+              "PermanentDelegate",
+              "Transfers, burns and escrow custody assumptions",
+              "Executor, adapter, campaign"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_delegates.rs",
+              "../crates/tokenscope-adapter/tests/extensions.rs",
+              "../crates/tokenscope-core/tests/extension_suite.rs"
+            ]
+          },
+          {
+            "cells": [
+              "Multisig authorities",
+              "Thresholds, initialization and transfer-fee governance",
+              "Executor"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_multisig.rs"
+            ]
+          },
+          {
+            "cells": [
+              "MemoTransfer",
+              "Ordering, rejection, rollback and memo program versions",
+              "Executor, composition"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_memo_transfer.rs",
+              "../crates/tokenscope-executor/tests/ext_compat.rs"
+            ]
+          },
+          {
+            "cells": [
+              "Metadata, Group and Member pointers",
+              "Initialization, updates, authority rotation and coexistence",
+              "Executor"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_pointers.rs"
+            ]
+          },
+          {
+            "cells": [
+              "TokenMetadata, TokenGroup and TokenGroupMember",
+              "Record contents, update authority, size limits and membership, checked apart from the pointers",
+              "Executor"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_pointers.rs"
+            ]
+          },
+          {
+            "cells": [
+              "NonTransferable, ImmutableOwner, MintCloseAuthority",
+              "Transfer rejection, owner-change denial, close authority and supply precondition",
+              "Executor"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_compat.rs"
+            ]
+          },
+          {
+            "cells": [
+              "Account closure and reallocation",
+              "Lamport reconciliation, close-authority, withheld-fee block, reallocation and rollback",
+              "Executor"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_compat.rs"
+            ]
+          },
+          {
+            "cells": [
+              "InterestBearingConfig, ScaledUiAmount",
+              "Raw-to-display amounts at stated clocks, rate and multiplier updates",
+              "Executor"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_compat.rs"
+            ]
+          },
+          {
+            "cells": [
+              "Extension compatibility",
+              "Selected combinations, account sizing and initialization order",
+              "Executor"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_compat.rs"
+            ]
+          }
+        ]
+      },
+      {
+        "section": [
+          "Supported Token-2022 behavior",
+          "Extension inventory (X25)"
+        ],
+        "columns": [
+          "Pinned item",
+          "Value"
+        ],
+        "rows": [
+          {
+            "cells": [
+              "Program ID",
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb, loaded as a loader-v3 program"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "ELF",
+              "mollusk-svm-programs-token-2022 0.16.2, src/elf/token_2022.so, SHA-256 b2a7ce1ea6dfbcbc5ccb0e7f48f7c61dced1a86582d1c7d2e059ac54ed612da4. The crate header records mainnet-beta slot 347196212"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Type numbering and combination rules",
+              "spl-token-2022-interface 3.1.2 src/extension/mod.rs (ExtensionType, check_for_invalid_mint_extension_combinations)"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Harness",
+              "MintExt builders in extensions.rs and the Framework tests named below"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/src/extensions.rs"
+            ]
+          }
+        ]
+      },
+      {
+        "section": [
+          "Supported Token-2022 behavior",
+          "Extension inventory (X25)"
+        ],
+        "columns": [
+          "Disposition",
+          "Meaning here"
+        ],
+        "rows": [
+          {
+            "cells": [
+              "Supported",
+              "A checked-in test exercises the stated behavior on the pinned ELF. Only the stated scope is supported."
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Unsupported",
+              "Framework has no builder or test and makes no claim. The pinned ELF may still process the extension."
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Prohibited",
+              "The interface source or an observed runtime rejection forbids the configuration. The source column says which."
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Untested",
+              "The type exists in the pinned interface and Framework has recorded no observation."
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Inconclusive",
+              "Observations exist but do not establish behavior, or sources disagree."
+            ],
+            "links": []
+          }
+        ]
+      },
+      {
+        "section": [
+          "Supported Token-2022 behavior",
+          "Extension inventory (X25)"
+        ],
+        "columns": [
+          "ID",
+          "Extension",
+          "Side",
+          "Disposition",
+          "Scope and limits",
+          "Evidence"
+        ],
+        "rows": [
+          {
+            "cells": [
+              "1",
+              "TransferFeeConfig",
+              "Mint",
+              "Supported",
+              "Fee arithmetic, authority, epoch delay, harvest, withdrawal",
+              "transfer_fee.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/transfer_fee.rs"
+            ]
+          },
+          {
+            "cells": [
+              "2",
+              "TransferFeeAmount",
+              "Account",
+              "Supported",
+              "Withheld amount as derived account state",
+              "transfer_fee.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/transfer_fee.rs"
+            ]
+          },
+          {
+            "cells": [
+              "3",
+              "MintCloseAuthority",
+              "Mint",
+              "Supported",
+              "Supply above zero denies closure (MintHasSupply, 28), a wrong or unsigned authority is denied, an empty mint closes with its lamports moving to the destination, and rotation and clearing are verified. A mint without the extension cannot close",
+              "ext_compat.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_compat.rs"
+            ]
+          },
+          {
+            "cells": [
+              "4",
+              "ConfidentialTransferMint",
+              "Mint",
+              "Unsupported",
+              "Configuration only. A builder initializes the mint with the payer as authority and no auditor key, and a decoder reads authority, auto-approve and whether an auditor key is set (ext_confidential.rs, X23). No confidential transfer, proof or amount is observed",
+              "Not supported"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_confidential.rs",
+              "#not-supported-no-claim-is-made"
+            ]
+          },
+          {
+            "cells": [
+              "5",
+              "ConfidentialTransferAccount",
+              "Account",
+              "Unsupported",
+              "The pinned runtime lists the extension only after ConfigureAccount, which needs a proof this framework does not generate. A decoder reads public configuration of a synthetic account. Any account carrying it has an unobservable total amount (S12)",
+              "Same"
+            ],
+            "links": [
+              "specifications/unobservable-amounts.md"
+            ]
+          },
+          {
+            "cells": [
+              "6",
+              "DefaultAccountState",
+              "Mint",
+              "Supported",
+              "Frozen and initialized defaults, update, thaw, authority rotation and renunciation, and fee and pause compositions",
+              "ext_default_state.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_default_state.rs"
+            ]
+          },
+          {
+            "cells": [
+              "7",
+              "ImmutableOwner",
+              "Account",
+              "Supported",
+              "SetAuthority(AccountOwner) is denied (ImmutableOwner, 34) with a mutable control that succeeds. Also forced on accounts of NonTransferable mints. Cannot be added after InitializeAccount3",
+              "ext_compat.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_compat.rs"
+            ]
+          },
+          {
+            "cells": [
+              "8",
+              "MemoTransfer",
+              "Account",
+              "Supported",
+              "Direct top-level ordering and rollback. A memo CPI at the transfer's stack height is untested",
+              "ext_memo_transfer.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_memo_transfer.rs"
+            ]
+          },
+          {
+            "cells": [
+              "9",
+              "NonTransferable",
+              "Mint",
+              "Supported",
+              "Minting and burning are permitted and TransferChecked is denied (NonTransferable, 37) for any amount. Cannot be added after InitializeMint2. Combination with transfer fees is accepted by the runtime",
+              "ext_compat.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_compat.rs"
+            ]
+          },
+          {
+            "cells": [
+              "10",
+              "InterestBearingConfig",
+              "Mint",
+              "Supported",
+              "Display amounts at stated clocks and rates, rate update with averaging, rate-authority denial and the prohibited combination. Display is f64: raw integers above 2^53 are not shown exactly",
+              "ext_compat.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_compat.rs"
+            ]
+          },
+          {
+            "cells": [
+              "11",
+              "CpiGuard",
+              "Account",
+              "Supported",
+              "Direct, escrow and forwarder CPI paths",
+              "ext_cpi_guard.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_cpi_guard.rs"
+            ]
+          },
+          {
+            "cells": [
+              "12",
+              "PermanentDelegate",
+              "Mint",
+              "Supported",
+              "Transfers, burns and escrow custody assumption",
+              "ext_delegates.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_delegates.rs"
+            ]
+          },
+          {
+            "cells": [
+              "13",
+              "NonTransferableAccount",
+              "Account",
+              "Supported",
+              "Derived from the mint by the harness",
+              "ext_compat.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_compat.rs"
+            ]
+          },
+          {
+            "cells": [
+              "14",
+              "TransferHook",
+              "Mint",
+              "Supported",
+              "Fixture hook only. Two validation-list layouts supported (static counter, literal-seed PDA counter) and seven classified unsupported. Third-party hook programs are not exercised",
+              "ext_transfer_hook.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_transfer_hook.rs"
+            ]
+          },
+          {
+            "cells": [
+              "15",
+              "TransferHookAccount",
+              "Account",
+              "Supported",
+              "The transferring flag, observed through the fixture hook",
+              "ext_transfer_hook.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_transfer_hook.rs"
+            ]
+          },
+          {
+            "cells": [
+              "16",
+              "ConfidentialTransferFeeConfig",
+              "Mint",
+              "Unsupported",
+              "Initializer probed with a placeholder all-zero ElGamal key (ext_confidential.rs, X24). Initialization is observed. No fee behavior is",
+              "Not supported"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_confidential.rs",
+              "#not-supported-no-claim-is-made"
+            ]
+          },
+          {
+            "cells": [
+              "17",
+              "ConfidentialTransferFeeAmount",
+              "Account",
+              "Unsupported",
+              "No builder, no test",
+              "Same"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "18",
+              "MetadataPointer",
+              "Mint",
+              "Supported",
+              "Pointer state and authority only",
+              "ext_pointers.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_pointers.rs"
+            ]
+          },
+          {
+            "cells": [
+              "19",
+              "TokenMetadata",
+              "Mint",
+              "Supported",
+              "Record contents, update authority, additional keys and immutability on the mint, independent of the pointer. Emit is untested",
+              "ext_pointers.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_pointers.rs"
+            ]
+          },
+          {
+            "cells": [
+              "20",
+              "GroupPointer",
+              "Mint",
+              "Supported",
+              "Pointer state and authority only",
+              "ext_pointers.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_pointers.rs"
+            ]
+          },
+          {
+            "cells": [
+              "21",
+              "TokenGroup",
+              "Mint",
+              "Supported",
+              "Size and maximum size, update authority and immutability. Observed: a group initializes when its pointer names another address",
+              "ext_pointers.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_pointers.rs"
+            ]
+          },
+          {
+            "cells": [
+              "22",
+              "GroupMemberPointer",
+              "Mint",
+              "Supported",
+              "Pointer state and authority only",
+              "ext_pointers.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_pointers.rs"
+            ]
+          },
+          {
+            "cells": [
+              "23",
+              "TokenGroupMember",
+              "Mint",
+              "Supported",
+              "Member numbering, double-join denial, full and immutable group denials. Member removal has no instruction and is untested",
+              "ext_pointers.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_pointers.rs"
+            ]
+          },
+          {
+            "cells": [
+              "24",
+              "ConfidentialMintBurn",
+              "Mint",
+              "Unsupported",
+              "Initializer probed with placeholder values (ext_confidential.rs, X24). Initialization is observed. No mint or burn behavior is",
+              "Not supported"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_confidential.rs",
+              "#not-supported-no-claim-is-made"
+            ]
+          },
+          {
+            "cells": [
+              "25",
+              "ScaledUiAmount",
+              "Mint",
+              "Supported",
+              "Raw-to-display truncation toward zero, scheduled multiplier at its effective timestamp (inclusive), non-inverse reverse conversion, authority denial and the prohibited combination",
+              "ext_compat.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_compat.rs"
+            ]
+          },
+          {
+            "cells": [
+              "26",
+              "Pausable",
+              "Mint",
+              "Supported",
+              "Transfer, mint and burn policy, pause-authority rotation and renunciation (renouncing while paused leaves the mint permanently paused)",
+              "ext_pausable.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_pausable.rs"
+            ]
+          },
+          {
+            "cells": [
+              "27",
+              "PausableAccount",
+              "Account",
+              "Supported",
+              "Derived from the mint by the harness",
+              "ext_compat.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_compat.rs"
+            ]
+          },
+          {
+            "cells": [
+              "28",
+              "PermissionedBurn",
+              "Mint",
+              "Unsupported",
+              "Defined by interface 3.1.2, but the pinned ELF rejects its initializer with InvalidInstruction (12). The ELF predates the interface",
+              "probe"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_compat.rs"
+            ]
+          }
+        ]
+      },
+      {
+        "section": [
+          "Supported Token-2022 behavior",
+          "Extension inventory (X25)",
+          "Prohibited configurations"
+        ],
+        "columns": [
+          "Configuration",
+          "Basis"
+        ],
+        "rows": [
+          {
+            "cells": [
+              "ScaledUiAmount with InterestBearingConfig",
+              "Observed: the pinned runtime rejects InitializeMint2 with InvalidExtensionCombination (51), and the interface rule agrees. ext_compat.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_compat.rs"
+            ]
+          },
+          {
+            "cells": [
+              "ConfidentialTransferFeeConfig without both TransferFeeConfig and ConfidentialTransferMint",
+              "Observed: the pinned runtime rejects InitializeMint2 with InvalidExtensionCombination (51) alone, with only the fee, and with only the confidential mint, and the interface rule agrees. ext_confidential.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_confidential.rs"
+            ]
+          },
+          {
+            "cells": [
+              "TransferFeeConfig with ConfidentialTransferMint and no ConfidentialTransferFeeConfig",
+              "Observed: the pinned runtime rejects InitializeMint2 with InvalidExtensionCombination (51), and the interface rule agrees. probe"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_compat.rs"
+            ]
+          },
+          {
+            "cells": [
+              "ConfidentialMintBurn without ConfidentialTransferMint",
+              "Observed: the pinned runtime rejects InitializeMint2 with InvalidExtensionCombination (51), and the interface rule agrees. ext_confidential.rs"
+            ],
+            "links": [
+              "../crates/tokenscope-executor/tests/ext_confidential.rs"
+            ]
+          }
+        ]
+      },
+      {
+        "section": [
+          "Supported Token-2022 behavior",
+          "Composition matrix (X26)"
+        ],
+        "columns": [
+          "Combination set",
+          "Disposition",
+          "Evidence"
+        ],
+        "rows": [
+          {
+            "cells": [
+              "All 66 pairs of the 12 builder-backed mint extensions (TransferFeeConfig, TransferHook, DefaultAccountState, Pausable, PermanentDelegate, NonTransferable, MintCloseAuthority, InterestBearingConfig, ScaledUiAmount, MetadataPointer, GroupPointer, GroupMemberPointer)",
+              "65 accepted, each reporting exactly its two extensions. 1 rejected: InterestBearingConfig + ScaledUiAmount (InvalidExtensionCombination, 51). The runtime result equals the interface rule for every pair",
+              "x26_pairwise_matrix_matches_the_interface_rule_on_the_pinned_runtime"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "TransferFeeConfig + ConfidentialTransferMint",
+              "Rejected at InitializeMint2 (51). Prohibited",
+              "x26_probes_without_builders_on_the_pinned_runtime"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "NonTransferable + ConfidentialTransferMint",
+              "Accepted by the ELF, forbidden by the interface. Inconclusive",
+              "Same"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "ConfidentialTransferMint alone",
+              "Initializer accepted. Configuration decodes (X23). No transfer behavior observed",
+              "Same, and x23_*"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "TransferFeeConfig + ConfidentialTransferMint + ConfidentialTransferFeeConfig",
+              "Initialized with placeholder keys. Initialization only",
+              "x24_interface_only_confidential_rules_match_the_pinned_runtime_on_this_identity"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "ConfidentialTransferMint + ConfidentialMintBurn, with and without NonTransferable",
+              "Initialized with placeholder values. Initialization only. This also shows the pinned ELF accepts NonTransferable + ConfidentialTransferMint when ConfidentialMintBurn is present, as the interface requires",
+              "Same"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "PermissionedBurn alone",
+              "Initializer rejected, InvalidInstruction (12)",
+              "Same"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Named combinations in Extension compatibility and the 5-extension, fee+hook+default-state+pausable+permanent-delegate mint",
+              "Accepted, extension set reported exactly",
+              "valid_combinations_initialize_and_report_exactly_their_extensions"
+            ],
+            "links": [
+              "#extension-compatibility-and-configuration-failures"
+            ]
+          }
+        ]
+      },
+      {
+        "section": [
+          "Supported Token-2022 behavior",
+          "Version, platform and feature scope (D10)"
+        ],
+        "columns": [
+          "Scope item",
+          "Recorded value",
+          "Evidence state"
+        ],
+        "rows": [
+          {
+            "cells": [
+              "Token-2022 ELF",
+              "mollusk-svm-programs-token-2022 0.16.2, SHA-256 b2a7ce1e...612da4",
+              "Pinned by Cargo.lock and =0.16.2 requirements"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Interface rules",
+              "spl-token-2022-interface 3.1.2, which is newer than the ELF (see PermissionedBurn and the NonTransferable + ConfidentialTransferMint pair)",
+              "Pinned by Cargo.lock"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Execution engine",
+              "mollusk-svm 0.16.2, debug test profile, mollusk-svm-programs-token-2022 feature extensions",
+              "Pinned"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Compiler",
+              "Rust 1.99.0 (b940084d7), toolchain file",
+              "Pinned"
+            ],
+            "links": [
+              "../rust-toolchain.toml"
+            ]
+          },
+          {
+            "cells": [
+              "macOS arm64 (Darwin)",
+              "Extension tests without SBF fixtures, local run 2026-12-16: ext_compat 31 of 32, ext_cpi_guard 4, ext_default_state 15, ext_delegates 7, ext_memo_transfer 8, ext_multisig 8, ext_pausable 9, ext_pointers 19, transfer_fee 18. The one ext_compat failure is the fixture-dependent round 3 test",
+              "Observed locally"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "macOS arm64, SBF-fixture tests",
+              "ext_cpi_forwarder (13), ext_transfer_hook (13) and round3_extensions_compose_pointers_fees_memo_and_cpi_guard need the built fixtures. They were not run in the 2026-12-16 session because Anza platform-tools v1.58 is absent and the fixtures were not built. The X06 results above come from the framework-19 session that built them",
+              "Not measured in this session"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Linux x86-64 (Ubuntu 24.04)",
+              "Run 49909578526 at 517d5d4, 2026-12-16 UTC, with built fixtures: ext_compat 33, ext_cpi_forwarder 13, ext_cpi_guard 4, ext_default_state 15, ext_delegates 7, ext_memo_transfer 8, ext_multisig 8, ext_pausable 9, ext_pointers 19, ext_transfer_hook 13, transfer_fee 18, all passed",
+              "Measured on hosted CI"
+            ],
+            "links": [
+              "https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/49909578526"
+            ]
+          },
+          {
+            "cells": [
+              "Other OS or architecture",
+              "None",
+              "Unmeasured"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "sbf-coverage feature",
+              "Opt-in, exercised only by ext_memo_transfer in CI. Not part of the support statements",
+              "Out of scope"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Local Agave validator or mainnet",
+              "Not used for the extension rows",
+              "Out of scope"
+            ],
+            "links": []
+          }
+        ]
+      },
+      {
+        "section": [
+          "Supported Token-2022 behavior",
+          "Versioned support matrix (V15)"
+        ],
+        "columns": [
+          "Identity item",
+          "Value",
+          "Evidence"
+        ],
+        "rows": [
+          {
+            "cells": [
+              "Token-2022 ELF",
+              "mollusk-svm-programs-token-2022 0.16.2, SHA-256 b2a7ce1e...612da4",
+              "Cargo pin and tokenscope doctor"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Interface rules",
+              "spl-token-2022-interface 3.1.2 (newer than the ELF)",
+              "Cargo pin"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Engine",
+              "mollusk-svm 0.16.2, debug profile",
+              "Cargo pin"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Compiler",
+              "Rust 1.99.0",
+              "toolchain file"
+            ],
+            "links": [
+              "../rust-toolchain.toml"
+            ]
+          },
+          {
+            "cells": [
+              "Host measured",
+              "macOS (Darwin) arm64",
+              "Local run 2026-12-16"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Host measured",
+              "Linux x86-64 (Ubuntu 24.04)",
+              "Hosted run 49909578526 at 517d5d4, including the SBF-fixture tests"
+            ],
+            "links": [
+              "https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/49909578526"
+            ]
+          },
+          {
+            "cells": [
+              "Host not measured",
+              "Every other operating system and architecture",
+              "None"
+            ],
+            "links": []
+          }
+        ]
+      },
+      {
+        "section": [
+          "Supported Token-2022 behavior",
+          "Versioned support matrix (V15)"
+        ],
+        "columns": [
+          "Extension or combination",
+          "Expected result on this identity",
+          "Expected rejection",
+          "Evidence state"
+        ],
+        "rows": [
+          {
+            "cells": [
+              "TransferFeeConfig, withheld fees, harvest and withdrawal",
+              "Fee arithmetic, 2-epoch delay, authority control",
+              "OwnerMismatch 4, TransferFeeExceedsMaximum 30, FeeMismatch 32, NoAuthorityExists 29",
+              "Measured"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Freeze and thaw, DefaultAccountState",
+              "Lifecycle, rotation, renunciation, fee and pause compositions",
+              "AccountFrozen 17, MintCannotFreeze 16, OwnerMismatch 4",
+              "Measured"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Pausable",
+              "Transfer, mint and burn gated, authority rotation and renunciation",
+              "MintPaused 67, OwnerMismatch 4",
+              "Measured"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "TransferHook (fixture hook)",
+              "Two layouts resolve, seven classified unsupported",
+              "Hook Custom(100), NotEnoughAccountKeys, unchanged state",
+              "Measured. Fixture tests passed on hosted Linux; not re-run on macOS on 2026-12-16"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "CPI Guard, Memo, Delegates, PermanentDelegate, Multisig",
+              "As in the sections above",
+              "CpiGuard* 41 to 47, NoMemo 36, OwnerMismatch 4",
+              "Measured. Fixture tests passed on hosted Linux; not re-run on macOS on 2026-12-16"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Pointers (metadata, group, member)",
+              "Initialization, update, rotation, coexistence",
+              "OwnerMismatch 4, NoAuthorityExists 29",
+              "Measured"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "NonTransferable",
+              "Mint and burn permitted, transfer denied",
+              "NonTransferable 37",
+              "Measured (X15)"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "ImmutableOwner",
+              "Owner change denied, mutable control succeeds",
+              "ImmutableOwner 34",
+              "Measured (X16)"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "MintCloseAuthority",
+              "Closes at zero supply with the authority",
+              "MintHasSupply 28, OwnerMismatch 4",
+              "Measured (X17)"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Account closure and reallocation",
+              "Lamport-conserving closure, exact reallocation, rollback",
+              "NonNativeHasBalance 11, AccountHasWithheldTransferFees 35",
+              "Measured (X18)"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "InterestBearingConfig",
+              "Display amounts at stated clocks and rates",
+              "OwnerMismatch 4",
+              "Measured (X19)"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "ScaledUiAmount",
+              "Truncating display conversion, scheduled multiplier",
+              "OwnerMismatch 4, zero multiplier rejected",
+              "Measured (X20)"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "TokenMetadata",
+              "Record contents and update authority apart from the pointer",
+              "901952959 to 901952962, 22, 51",
+              "Measured (X21)"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "TokenGroup, TokenGroupMember",
+              "Size limits, numbering, immutability",
+              "3406457176 to 3406457181, 22, 51",
+              "Measured (X22)"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "All 66 pairs of the 12 builder-backed mint extensions",
+              "65 accepted, 1 rejected",
+              "InvalidExtensionCombination 51",
+              "Measured"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Combinations of three or more extensions beyond the named sets",
+              "Untested",
+              "Not applicable",
+              "Not measured"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "Confidential transfer extensions, PermissionedBurn",
+              "Unsupported for behavior. Mint configuration decodes (X23). Initialization and combination rules observed (X24)",
+              "InvalidExtensionCombination 51 for the three interface-only rules, InvalidInstruction 12 for PermissionedBurn",
+              "Measured for configuration and initialization only. Unsupported for transfers, fees, mint and burn"
+            ],
+            "links": []
+          }
+        ]
+      },
+      {
+        "section": [
+          "Supported Token-2022 behavior",
+          "Versioned support matrix (V15)"
+        ],
+        "columns": [
+          "Constraint (interface 3.1.2)",
+          "Runtime on the pinned ELF"
+        ],
+        "rows": [
+          {
+            "cells": [
+              "ScaledUiAmount with InterestBearingConfig is invalid",
+              "Rejected, 51. Interface and runtime agree"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "TransferFeeConfig with ConfidentialTransferMint needs ConfidentialTransferFeeConfig",
+              "Rejected, 51. Agree"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "ConfidentialTransferFeeConfig needs both TransferFeeConfig and ConfidentialTransferMint",
+              "Rejected, 51. Agree (X24)"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "ConfidentialMintBurn needs ConfidentialTransferMint",
+              "Rejected, 51. Agree (X24)"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "NonTransferable with ConfidentialTransferMint needs ConfidentialMintBurn",
+              "ELF accepts. Inconclusive"
+            ],
+            "links": []
+          },
+          {
+            "cells": [
+              "NonTransferable with TransferFeeConfig is not forbidden",
+              "ELF accepts. The Solana docs example calling it invalid does not match"
+            ],
+            "links": []
+          }
+        ]
+      }
+    ]
+  },
+  "pilot_claims": {
+    "sections": [
+      {
+        "section": [
+          "What a pilot assessment may and may not claim"
+        ],
+        "statements": [
+          {
+            "text": "This page restates limits that already exist in other Framework documents, for use when a pilot assessment is written. It adds no measurement, no new claim and no new support. Each section names its source. If this page and a source disagree, the source is right and this page is wrong.",
+            "links": []
+          },
+          {
+            "text": "Several sources below are **replacement objectives** adopted by the owner's delegate (A07, S13, E18, Q15, Q16, Q25, X23, X24, S12), not recovered original briefs. Their own status notes say so, and this page does not claim any historical requirement was met.",
+            "links": []
+          }
+        ],
+        "links": []
+      },
+      {
+        "section": [
+          "What a pilot assessment may and may not claim",
+          "The general rule"
+        ],
+        "statements": [
+          {
+            "text": "An assessment may state only: a named property held, was violated, or was inapplicable with a recorded reason, on a named run, scenario set and runtime identity. It may not state a safety score, \"no bugs found\", coverage of a program, or anything about a program, runtime, extension or host that was not run. evaluation.md",
+            "links": [
+              "guides/evaluation.md#what-an-evaluation-can-claim"
+            ]
+          },
+          {
+            "text": "Keep held, violated, inapplicable, missing, unknown, untested, unsupported and inconclusive separate. Do not merge them into pass or fail. Say what was not measured.",
+            "links": []
+          }
+        ],
+        "links": [
+          "guides/evaluation.md#what-an-evaluation-can-claim"
+        ]
+      },
+      {
+        "section": [
+          "What a pilot assessment may and may not claim",
+          "Invariants"
+        ],
+        "statements": [
+          {
+            "text": "The default registry has six core checks and the extended registry seven more, 13 in total. Each step receives held, violated or not applicable. invariants.md",
+            "links": [
+              "invariants.md"
+            ]
+          },
+          {
+            "text": "Core and extended registries apply to campaigns on escrow or registered generic targets. A standalone sbf-run batch evaluates only its declared checks. invariants.md",
+            "links": [
+              "invariants.md"
+            ]
+          },
+          {
+            "text": "A legacy pass outcome can have no applicable verdict. Check has_applicable_verdicts. A pass with none applicable is not evidence that anything held. invariants.md",
+            "links": [
+              "invariants.md"
+            ]
+          },
+          {
+            "text": "Only held and a justified exclusion count as evidence. Missing observations, missing evaluations, unresolved definitions and exclusions without a reason or not allowed by the declaration are gaps, and are reported as gaps. invariants.md",
+            "links": [
+              "invariants.md#reading-a-positions-result"
+            ]
+          },
+          {
+            "text": "**Validated on owned synthetic programs only.** Real violated steps were measured on the owned demo escrows and fault programs for 12 of 13 invariants. ATOM has none and cannot be measured this way. FREEZE, CPI and HOOK rest on one defect each. The data is tiny, and the faulty programs and expectations share one author and one specification. These numbers show the detectors fire on those defects. They do not support a claim of high sensitivity or of accuracy on any other program. evaluation.md",
+            "links": [
+              "guides/evaluation.md#limits"
+            ]
+          },
+          {
+            "text": "A saved campaign that never recorded a declaration reads as unknown, not as held. invariants.md",
+            "links": [
+              "invariants.md"
+            ]
+          }
+        ],
+        "links": [
+          "invariants.md",
+          "invariants.md",
+          "invariants.md",
+          "invariants.md#reading-a-positions-result",
+          "guides/evaluation.md#limits",
+          "invariants.md"
+        ]
+      },
+      {
+        "section": [
+          "What a pilot assessment may and may not claim",
+          "Runtimes"
+        ],
+        "statements": [
+          {
+            "text": "Everything measured is for one pinned identity: Token-2022 ELF from mollusk-svm-programs-token-2022 0.16.2, Mollusk 0.16.2, Rust 1.99.0 and the locked dependency graph. toolchain.md, supported-extensions.md",
+            "links": [
+              "toolchain.md#e12-runtime-control-matrix",
+              "supported-extensions.md"
+            ]
+          },
+          {
+            "text": "Two hosts were measured for the two owned controls: Darwin arm64 and hosted Ubuntu x86-64. Their canonical bytes were equal. Other Mollusk, compiler or feature-set revisions are **unmeasured**. toolchain.md",
+            "links": [
+              "toolchain.md#e12-runtime-control-matrix"
+            ]
+          },
+          {
+            "text": "A green workflow reports execution on its own host and runtime. Cross-host parity needs verified matching captures. toolchain.md",
+            "links": [
+              "toolchain.md#e12-runtime-control-matrix"
+            ]
+          },
+          {
+            "text": "A local Agave validator control is a different runtime with its own recorded differences in fee, signature and blockhash. It is not evidence for the pinned graph. toolchain.md",
+            "links": [
+              "toolchain.md#e12-runtime-control-matrix"
+            ]
+          },
+          {
+            "text": "The pinned ELF predates spl-token-2022-interface 3.1.2. Where they disagree, the pinned ELF's behavior applies to the pinned identity only and the row is inconclusive. evidence-classes.md",
+            "links": [
+              "specifications/evidence-classes.md"
+            ]
+          }
+        ],
+        "links": [
+          "toolchain.md#e12-runtime-control-matrix",
+          "supported-extensions.md",
+          "toolchain.md#e12-runtime-control-matrix",
+          "toolchain.md#e12-runtime-control-matrix",
+          "toolchain.md#e12-runtime-control-matrix",
+          "specifications/evidence-classes.md"
+        ]
+      },
+      {
+        "section": [
+          "What a pilot assessment may and may not claim",
+          "Token-2022 extensions"
+        ],
+        "statements": [
+          {
+            "text": "The inventory in supported-extensions.md is the only authority. Its rules:",
+            "links": [
+              "supported-extensions.md#extension-inventory-x25"
+            ]
+          },
+          {
+            "text": "**Supported** means a checked-in test exercises the stated behavior on the pinned ELF, for the stated scope only. Unsupported means no claim, and the runtime may still process the extension.",
+            "links": []
+          },
+          {
+            "text": "Supported behavior covers the extensions listed in its table: transfer fee, freeze and thaw, default account state, pausable, transfer hook (two classified layouts supported, seven not), CPI guard, delegates, permanent delegate, multisig, required memo, the pointer and metadata extensions, non-transferable, immutable owner, mint close authority, account closure and reallocation, interest-bearing and scaled UI amount, and selected combinations.",
+            "links": []
+          },
+          {
+            "text": "**Confidential-transfer extensions are not supported for behavior.** Only configuration decoding (X23) and initialization and combination dispositions on the pinned runtime (X24) are observed. No confidential transfer, deposit, withdrawal, fee, mint or burn is observed. Key and ciphertext values in those probes are all-zero placeholders. unobservable-amounts.md",
+            "links": [
+              "specifications/unobservable-amounts.md"
+            ]
+          },
+          {
+            "text": "PermissionedBurn is rejected by the pinned ELF at initialization (code 12) and is unsupported. NonTransferable with ConfidentialTransferMint is inconclusive. supported-extensions.md",
+            "links": [
+              "supported-extensions.md"
+            ]
+          },
+          {
+            "text": "Another ELF, interface version or harness revision needs a new inventory. A row never extends to another identity. evidence-classes.md",
+            "links": [
+              "specifications/evidence-classes.md"
+            ]
+          }
+        ],
+        "links": [
+          "supported-extensions.md#extension-inventory-x25",
+          "specifications/unobservable-amounts.md",
+          "supported-extensions.md",
+          "specifications/evidence-classes.md"
+        ]
+      },
+      {
+        "section": [
+          "What a pilot assessment may and may not claim",
+          "Confidential amounts are unobservable (S12)"
+        ],
+        "statements": [
+          {
+            "text": "An account carrying the confidential-transfer account extension, or whose data cannot be decoded, reports its amount as balance_unobservable. The seven amount invariants (ACCT, SOLV, CONS, CUST, ZERO, DILUT, SYMM) are then not applicable with a recorded reason. A batch check on such an account cannot be evaluated and says so. An unobservable amount is never held and never violated. unobservable-amounts.md",
+            "links": [
+              "specifications/unobservable-amounts.md"
+            ]
+          },
+          {
+            "text": "An account that a call creates or closes, with no data on one side, is not an unobservable amount. unobservable-amounts.md",
+            "links": [
+              "specifications/unobservable-amounts.md"
+            ]
+          },
+          {
+            "text": "The only confidential account fixture is **synthetic**, because the pinned runtime lists the extension only after a step that needs a zero-knowledge proof. No proof is generated and no confidential amount is recovered. The escrow observation model reads public amounts only and does not model confidential vaults. unobservable-amounts.md",
+            "links": [
+              "specifications/unobservable-amounts.md"
+            ]
+          },
+          {
+            "text": "So an assessment must say, for any token that may use confidential transfers, that its amounts are not covered.",
+            "links": []
+          }
+        ],
+        "links": [
+          "specifications/unobservable-amounts.md",
+          "specifications/unobservable-amounts.md",
+          "specifications/unobservable-amounts.md"
+        ]
+      },
+      {
+        "section": [
+          "What a pilot assessment may and may not claim",
+          "What the evidence classes allow (A07)"
+        ],
+        "statements": [
+          {
+            "text": "evidence-classes.md is the vocabulary. Only **Observed** (held or violated) and **Excluded** (with its reason) count toward completeness. Absent, Missing, Unavailable, Unknown, Redacted, Unsupported, Prohibited, Untested, Inconclusive and Out of scope are not evidence of behavior and are reported as gaps. Specifically:",
+            "links": [
+              "specifications/evidence-classes.md"
+            ]
+          },
+          {
+            "text": "Unavailable on an identity comparison means \"not established\", not equal.",
+            "links": []
+          },
+          {
+            "text": "\"Unsupported\" in a matrix means no claim is made, which includes never having looked. In a profile it means a producer explicitly reported the operation unsupported.",
+            "links": []
+          },
+          {
+            "text": "\"Untested\" means in scope with no observation recorded.",
+            "links": []
+          },
+          {
+            "text": "A Prohibited row says whether the rule is interface-only or observed on the runtime.",
+            "links": []
+          }
+        ],
+        "links": [
+          "specifications/evidence-classes.md"
+        ]
+      },
+      {
+        "section": [
+          "What a pilot assessment may and may not claim",
+          "Runtime-keyed scope (S13)"
+        ],
+        "statements": [
+          {
+            "text": "An assurance statement holds for the runtime it was measured on and for no other. runtime-keyed-assurance.md",
+            "links": [
+              "specifications/runtime-keyed-assurance.md"
+            ]
+          },
+          {
+            "text": "A run is **scoped** only if it records an observed runtime name and version and the SHA-256 of the dependency lock. Otherwise it is unscoped, with a stated reason. assurance_scope reports this on read and is not part of any rendered report format.",
+            "links": []
+          },
+          {
+            "text": "Unscoped never means another runtime would behave the same. A scoped statement never extends to an unmeasured runtime.",
+            "links": []
+          },
+          {
+            "text": "A compatibility profile keys to the exact binary, runtime, issuer policy and scope. An unavailable or different runtime gives an inconclusive disposition. compatibility-profile.md",
+            "links": [
+              "specifications/compatibility-profile.md"
+            ]
+          }
+        ],
+        "links": [
+          "specifications/runtime-keyed-assurance.md",
+          "specifications/compatibility-profile.md"
+        ]
+      },
+      {
+        "section": [
+          "What a pilot assessment may and may not claim",
+          "Importing evidence from another runtime (E18)"
+        ],
+        "statements": [
+          {
+            "text": "cross-runtime-import.md: no mismatch was hidden. Changing the runtime name, version or features, the dependency lock, the host OS or architecture, or the compute limit alone makes a comparison **incompatible**, with no values compared. A runtime recorded as unknown, unavailable, missing or redacted, or a missing lock, makes it not eligible.",
+            "links": [
+              "specifications/cross-runtime-import.md"
+            ]
+          },
+          {
+            "text": "Eligible means the recorded identity matches. It does not mean behavior is the same elsewhere.",
+            "links": []
+          },
+          {
+            "text": "The matrix was measured on synthetic fixtures. No second real runtime was measured.",
+            "links": []
+          },
+          {
+            "text": "Redacted reports and legacy summaries lack the context for numeric comparison. saved-comparison.md",
+            "links": [
+              "specifications/saved-comparison.md"
+            ]
+          }
+        ],
+        "links": [
+          "specifications/cross-runtime-import.md",
+          "specifications/saved-comparison.md"
+        ]
+      },
+      {
+        "section": [
+          "What a pilot assessment may and may not claim",
+          "Strategy comparison and coverage (Q25, Q16, Q15)"
+        ],
+        "statements": [
+          {
+            "text": "**Q25.** Seeded, guided and stateful generation, 3 seeds of 24 scenarios each on the two owned demo escrows: every strategy detected every labeled deviation, with no unlabeled detection and no flag on the corrected escrow. This does **not** rank the strategies for finding unknown defects. The labeled defect is one construction, the sample is three seeds, and the numbers apply to these fixtures only. evaluation.md",
+            "links": [
+              "guides/evaluation.md#strategy-comparison-and-coverage-informed-selection-q25-q16"
+            ]
+          },
+          {
+            "text": "**Q16.** The coverage-ranked selection was run on one program (the bundled SPL Memo) and fixed inputs. It measures location coverage, not defect detection, and selects nothing in the engine. Unavailable or truncated coverage keeps generation order and says so. evaluation.md",
+            "links": [
+              "guides/evaluation.md#strategy-comparison-and-coverage-informed-selection-q25-q16"
+            ]
+          },
+          {
+            "text": "**Coverage is harness-level.** No producer wires instruction coverage into a trace, and the engine does not carry it. A report states instruction coverage only where its own coverage section exists, and absence of that section is not zero coverage. architecture.md, q15-coverage-premise-finding.md",
+            "links": [
+              "architecture.md#instruction-coverage-in-reports",
+              "research/q15-coverage-premise-finding.md"
+            ]
+          },
+          {
+            "text": "A pilot assessment may not state a coverage percentage for a partner program.",
+            "links": []
+          }
+        ],
+        "links": [
+          "guides/evaluation.md#strategy-comparison-and-coverage-informed-selection-q25-q16",
+          "guides/evaluation.md#strategy-comparison-and-coverage-informed-selection-q25-q16",
+          "architecture.md#instruction-coverage-in-reports",
+          "research/q15-coverage-premise-finding.md"
+        ]
+      },
+      {
+        "section": [
+          "What a pilot assessment may and may not claim",
+          "What is not claimed anywhere"
+        ],
+        "statements": [
+          {
+            "text": "No certification, no safety score, no behavior of a program on a runtime or host that was not run, no discovery guarantee for unknown vulnerabilities, no accuracy on programs other than the owned synthetic fixtures, and no customer economic model has been assured: the economic-model declarations are synthetic controls, a customer-attributed declaration reports blocked assurance until it cites a supplied model, and even then fidelity to that model is not asserted. evaluation.md, invariants.md",
+            "links": [
+              "guides/evaluation.md",
+              "invariants.md#economic-model-declarations"
+            ]
+          }
+        ],
+        "links": [
+          "guides/evaluation.md",
+          "invariants.md#economic-model-declarations"
+        ]
+      }
+    ]
+  }
+}

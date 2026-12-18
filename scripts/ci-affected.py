@@ -50,6 +50,8 @@ def included_by_source(path):
 
 def ignorable(path):
     """Documentation that no source reads."""
+    if path == "docs/claims.json":
+        return not included_by_source(path)
     return (path.endswith(".md") and (path.startswith("docs/") or "/" not in path)
             and not included_by_source(path))
 

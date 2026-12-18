@@ -41,6 +41,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify the claims export against the documents
+        run: python3 scripts/export-claims.py --check
       - id: classify
         env:
           GH_TOKEN: ${{ github.token }}

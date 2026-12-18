@@ -42,6 +42,8 @@ def is_documentation(path, modes):
         return False  # executable, symlink or submodule
     if path.startswith("assets/") and path.endswith(".svg"):
         return True
+    if path == "docs/claims.json":
+        return True  # derived from two documents and verified against them by export-claims.py
     if not path.endswith(".md") or path.startswith(CODE_DIRECTORIES):
         return False
     return not included_by_source(path)

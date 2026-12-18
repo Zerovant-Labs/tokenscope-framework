@@ -203,3 +203,11 @@ was needed did not succeed.
 version or checksum. Pull requests restore them and never write them. Only runs on `main` save. The platform
 tools are used from a cache only when it records the pinned archive checksum, and are otherwise downloaded and
 verified as before.
+
+## Claims export
+
+`docs/claims.json` is the machine-readable form of [supported-extensions.md](supported-extensions.md) and
+[pilot-claims.md](pilot-claims.md): every table of the first and every section of the second, with the links each
+cites. It is generated and adds nothing the documents do not say. After editing either document run
+`python3 scripts/export-claims.py` and commit the result. `python3 scripts/export-claims.py --check` fails when
+the file disagrees with the documents. The `classify` job and `verify-local.sh` both run it.
