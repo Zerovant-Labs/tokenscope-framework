@@ -31,6 +31,11 @@ impl ObservationModel {
     }
 }
 
+/// Flow kind for a token account whose total amount cannot be observed because it carries a
+/// confidential balance. The flow's before/after hold only the public part of the balance. No
+/// amount check may treat it as the account's balance, so no check reads this kind as `balance`.
+pub const UNOBSERVABLE_BALANCE_KIND: &str = "balance_unobservable";
+
 /// Normalized balance/accounting flow emitted from real SVM account diffs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservedValueFlow {

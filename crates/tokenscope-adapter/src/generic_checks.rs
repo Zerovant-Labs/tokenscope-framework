@@ -112,6 +112,18 @@ pub struct CheckFinding {
 }
 
 fn measure(obs: &SbfCallObservation, q: &QuantitySpec) -> Result<i128, String> {
+    // A confidential account's balance is not observable. Without this guard the missing
+    // `balance` flow would read as "nothing changed" and a check could hold on no evidence.
+    if q.kind == "balance"
+        && obs.value_flows.iter().any(|f| {
+            f.account == q.account && f.kind == tokenscope_model::UNOBSERVABLE_BALANCE_KIND
+        })
+    {
+        return Err(format!(
+            "the amount of `{}` is not observable (confidential balance)",
+            q.account
+        ));
+    }
     let flow = obs
         .value_flows
         .iter()

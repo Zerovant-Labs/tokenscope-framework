@@ -30,7 +30,7 @@ pub use trace::{
     ObservationModel, ObservedBinaryLocations, ObservedPrivilegeChange, ObservedProgramInvocation,
     ObservedStateDelta, ObservedValueFlow, RequiredPropertyEvidence, RequiredPropertyOutcome,
     RequiredPropertyPosition, RequiredPropertyRecord, Snapshot, StepObservation, StepRecord,
-    StepStatus,
+    StepStatus, UNOBSERVABLE_BALANCE_KIND,
 };
 
 /// Version of the persisted JSON formats produced by this crate (see `FORMAT.md`).

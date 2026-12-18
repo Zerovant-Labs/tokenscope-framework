@@ -2831,3 +2831,127 @@ fn held_and_violated_positions_carry_no_reason() {
         assert_eq!(reason, None);
     }
 }
+
+// ---- S12 unobservable token amounts (replacement proposal adopted by the owner's delegate) ------
+//
+// An account with a confidential balance has a total amount no check can observe. These tests use
+// synthetic flows. They involve no proof, key or encrypted amount.
+
+fn amount_step(vault_kind: &str, vault: (i128, i128), shares: (i128, i128)) -> StepRecord {
+    let raw = raw_snap("00", 100);
+    generic_step(
+        0,
+        Action::generic_with_amount(0, 7),
+        true,
+        Some(raw.clone()),
+        Some(raw),
+        Some(StepObservation {
+            value_flows: vec![
+                flow("USD", "vault", "vault", vault_kind, vault.0, vault.1),
+                flow("USD", "supply", "shares", "shares", shares.0, shares.1),
+            ],
+            ..StepObservation::default()
+        }),
+    )
+}
+
+const AMOUNT_IDS: [&str; 7] = [
+    "INV-ACCT-001",
+    "INV-SOLV-001",
+    "INV-CONS-001",
+    "INV-CUST-001",
+    "INV-ZERO-001",
+    "INV-DILUT-001",
+    "INV-SYMM-001",
+];
+
+#[test]
+fn s12_an_unobservable_amount_is_never_held_and_the_observable_control_is() {
+    let reg = InvariantRegistry::with_extended_invariants();
+    let kind = tokenscope_model::UNOBSERVABLE_BALANCE_KIND;
+    // Control: the same numbers with an observable vault produce real verdicts.
+    let control = generic_trace(vec![amount_step("balance", (15, 22), (10, 14))], vec![]);
+    let observable = reg.evaluate(&control);
+    for id in ["INV-DILUT-001", "INV-ZERO-001"] {
+        let verdict = &observable
+            .iter()
+            .find(|e| e.invariant_id == id)
+            .unwrap()
+            .verdict;
+        assert_eq!(*verdict, Verdict::Held, "control {id}");
+    }
+    // Unobservable vault: no amount invariant gives an applicable verdict at all.
+    let hidden = generic_trace(vec![amount_step(kind, (15, 22), (10, 14))], vec![]);
+    for evaluation in reg.evaluate(&hidden) {
+        if AMOUNT_IDS.contains(&evaluation.invariant_id) {
+            assert_eq!(
+                evaluation.verdict,
+                Verdict::NotApplicable,
+                "{} must not be held on an unobservable amount",
+                evaluation.invariant_id
+            );
+        }
+    }
+    // A violation hidden behind an unobservable amount is also not reported as a violation:
+    // the check cannot know, so it says so by being not applicable.
+    let dilution = generic_trace(vec![amount_step(kind, (15, 22), (10, 15))], vec![]);
+    let verdicts = reg.evaluate(&dilution);
+    let dilut = verdicts
+        .iter()
+        .find(|e| e.invariant_id == "INV-DILUT-001")
+        .unwrap();
+    assert_eq!(dilut.verdict, Verdict::NotApplicable);
+    assert!(!has_applicable_verdicts(
+        &verdicts
+            .into_iter()
+            .filter(|e| AMOUNT_IDS.contains(&e.invariant_id))
+            .collect::<Vec<_>>()
+    ));
+}
+
+#[test]
+fn s12_the_exclusion_records_why_and_does_not_count_as_a_held_requirement() {
+    use tokenscope_model::RequiredPropertyOutcome;
+    let reg = InvariantRegistry::with_extended_invariants();
+    let mut trace = generic_trace(
+        vec![amount_step(
+            tokenscope_model::UNOBSERVABLE_BALANCE_KIND,
+            (15, 22),
+            (10, 14),
+        )],
+        vec![],
+    );
+    let requirements = PropertyRequirements::new(
+        "s12",
+        "1",
+        "generic-target",
+        ObservationModel::Generic,
+        vec![RequiredProperty {
+            property_id: "INV-DILUT-001".into(),
+            definition_version: "tokenscope-framework/generic/v1".into(),
+            step_positions: vec![0],
+            allow_inapplicable: false,
+        }],
+    )
+    .unwrap();
+    reg.evaluate_with_requirements(&mut trace, Some(&requirements));
+    let record = &trace.required_property_evidence.unwrap().properties[0];
+    match &record.positions[0].outcome {
+        RequiredPropertyOutcome::Inapplicable { reason } => {
+            assert!(reason.as_deref().unwrap().contains("not observable"));
+        }
+        other => panic!("expected an inapplicable position, got {other:?}"),
+    }
+}
+
+#[test]
+fn s12_steps_without_the_unobservable_kind_are_unaffected() {
+    let reg = InvariantRegistry::with_extended_invariants();
+    let plain = generic_trace(vec![amount_step("balance", (15, 22), (10, 15))], vec![]);
+    let dilut = reg
+        .evaluate(&plain)
+        .into_iter()
+        .find(|e| e.invariant_id == "INV-DILUT-001")
+        .unwrap();
+    assert!(matches!(dilut.verdict, Verdict::Violated { .. }));
+}
