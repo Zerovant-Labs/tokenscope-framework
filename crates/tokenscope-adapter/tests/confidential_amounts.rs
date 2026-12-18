@@ -151,3 +151,106 @@ fn a_check_on_an_unobservable_balance_cannot_hold_by_reading_a_missing_flow_as_z
         findings[0].message
     );
 }
+
+#[test]
+fn an_absent_side_of_a_call_is_not_an_unobservable_amount() {
+    // An account created or closed by the call has no data on one side (all zero). That is not
+    // a hidden amount: it caused ordinary vaults to read as unobservable (regression).
+    let (plain, confidential) = plain_and_confidential();
+    let zeros = vec![0u8; plain.len()];
+    assert_eq!(balance_flow_kind(&zeros, &plain), "balance");
+    assert_eq!(balance_flow_kind(&plain, &zeros), "balance");
+    // The absent side never hides a confidential account on the other side.
+    assert_eq!(
+        balance_flow_kind(&zeros, &confidential),
+        UNOBSERVABLE_BALANCE_KIND
+    );
+    // Non-zero data that does not decode is still unobservable.
+    let garbage = plain[..100].to_vec();
+    assert_eq!(
+        balance_flow_kind(&garbage, &plain),
+        UNOBSERVABLE_BALANCE_KIND
+    );
+}
+
+/// Every tracked demo control must stay observable end to end: an ordinary Token-2022 vault that
+/// the call creates or closes is not a confidential balance, and no check is left unevaluable.
+#[test]
+fn demo_controls_keep_ordinary_vaults_observable() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let elf = root.join("target/demo/escrow.so");
+    if !elf.exists() {
+        eprintln!(
+            "skipped: {} is not built (needs the SBF toolchain)",
+            elf.display()
+        );
+        return;
+    }
+    let mut ran = 0;
+    for entry in std::fs::read_dir(root.join("demo/control")).unwrap() {
+        let path = entry.unwrap().path();
+        let mut spec =
+            tokenscope_adapter::strict_config::parse_strict_config(&std::fs::read(&path).unwrap())
+                .unwrap();
+        spec.config.elf_path = elf.clone();
+        let result = tokenscope_adapter::GenericSbfAdapter::new(spec)
+            .execute_batch()
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let flows: Vec<_> = result.steps.iter().flat_map(|s| &s.value_flows).collect();
+        assert!(!flows.is_empty());
+        assert!(
+            flows.iter().all(|f| f.kind != UNOBSERVABLE_BALANCE_KIND),
+            "{}: an ordinary vault read as unobservable",
+            path.display()
+        );
+        ran += 1;
+    }
+    assert!(ran >= 2);
+}
+
+/// The control specs' own checks must also evaluate (no finding), which is what the demo's exit
+/// status 0 depends on.
+#[test]
+fn demo_controls_pass_their_own_checks() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let elf = root.join("target/demo/escrow.so");
+    if !elf.exists() {
+        eprintln!(
+            "skipped: {} is not built (needs the SBF toolchain)",
+            elf.display()
+        );
+        return;
+    }
+    for entry in std::fs::read_dir(root.join("demo/control")).unwrap() {
+        let path = entry.unwrap().path();
+        let mut spec =
+            tokenscope_adapter::strict_config::parse_strict_config(&std::fs::read(&path).unwrap())
+                .unwrap();
+        spec.config.elf_path = elf.clone();
+        let (calls, checks) = (spec.calls.clone(), spec.checks.clone());
+        assert!(!checks.is_empty());
+        let result = tokenscope_adapter::GenericSbfAdapter::new(spec)
+            .execute_batch()
+            .unwrap();
+        let observations: Vec<SbfCallObservation> = result
+            .steps
+            .iter()
+            .map(|s| SbfCallObservation {
+                status: s.status.clone(),
+                revert_reason: s.revert_reason.clone(),
+                compute_units: s.compute_units,
+                logs: s.logs.clone(),
+                value_flows: s.value_flows.clone(),
+                state_deltas: s.state_deltas.clone(),
+                privilege_changes: s.privilege_changes.clone(),
+                raw_before: s.raw_before.clone(),
+                raw_after: s.raw_after.clone(),
+                instruction_count: s.instruction_count,
+                invocations: s.invocations.clone(),
+                privilege_violations: s.privilege_violations.clone(),
+            })
+            .collect();
+        let findings = evaluate_checks(&checks, &calls, &observations);
+        assert!(findings.is_empty(), "{}: {findings:?}", path.display());
+    }
+}

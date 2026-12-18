@@ -434,13 +434,17 @@ fn absent_like(present: &AccountInspection) -> AccountInspection {
 /// extension has a total amount that cannot be observed, because its encrypted balances are not
 /// decoded, so its public amount is reported as `balance_unobservable` rather than `balance`.
 /// Data that cannot be decoded is treated the same way: only a decoded account without the
-/// extension is an ordinary balance. No proof is generated and no encrypted amount is read.
+/// extension, or an absent (all-zero) side, is an ordinary balance. No proof is generated and no encrypted amount is read.
 pub fn balance_flow_kind(before: &[u8], after: &[u8]) -> &'static str {
+    // All-zero data is an account that does not exist on that side of the call (not yet created,
+    // or closed, which zeroes it). It carries no extension, so it hides no amount. The adapter's
+    // own placeholder for an absent side is zero-filled data of the same length.
     let observable = |data: &[u8]| {
-        matches!(
-            tokenscope_executor::confidential_account_view(data),
-            Ok(None)
-        )
+        (!data.is_empty() && data.iter().all(|b| *b == 0))
+            || matches!(
+                tokenscope_executor::confidential_account_view(data),
+                Ok(None)
+            )
     };
     if observable(before) && observable(after) {
         "balance"
