@@ -2100,6 +2100,12 @@ fn multi_policy(required: u8) -> GovernancePolicy {
     let mut p = policy();
     p.required_approvals = required;
     p.rules[0].allowed_roles = vec!["admin".into(), "signer".into()];
+    p.rules.push(RoleRule {
+        action: "delegate_change".into(),
+        target: "mint".into(),
+        allowed_roles: vec!["admin".into(), "signer".into()],
+        allowed_new_values: None,
+    });
     p
 }
 
@@ -2127,20 +2133,21 @@ fn gov_001_requires_the_threshold_of_distinct_authorized_approvers_including_the
             approval("issuer", "admin", to),
         ],
     );
-    assert!(matches!(
+    // No approval record exists, so the missing second approver is unavailable evidence.
+    assert_eq!(
         gov_verdict(multi_policy(2), repeated),
-        Verdict::Violated { .. }
-    ));
+        Verdict::NotApplicable
+    );
     // A single approver is short of two.
     let single = gov_step(
         Action::generic(0),
         true,
         vec![approval("issuer", "admin", to)],
     );
-    assert!(matches!(
+    assert_eq!(
         gov_verdict(multi_policy(2), single.clone()),
-        Verdict::Violated { .. }
-    ));
+        Verdict::NotApplicable
+    );
     // The same step conforms when the threshold is one.
     assert_eq!(gov_verdict(multi_policy(1), single), Verdict::Held);
     // Two approvers without the declared owner do not conform.
@@ -2170,15 +2177,12 @@ fn gov_001_requires_the_threshold_of_distinct_authorized_approvers_including_the
             approval("carol", "signer", "Some(issuer) -> None"),
         ],
     );
-    assert!(matches!(
-        gov_verdict(multi_policy(2), split),
-        Verdict::Violated { .. }
-    ));
+    assert_eq!(gov_verdict(multi_policy(2), split), Verdict::NotApplicable);
     // Three required, two given.
-    assert!(matches!(
+    assert_eq!(
         gov_verdict(multi_policy(3), two("issuer", "carol")),
-        Verdict::Violated { .. }
-    ));
+        Verdict::NotApplicable
+    );
 }
 
 #[test]
@@ -2193,10 +2197,11 @@ fn gov_001_does_not_accumulate_approvals_across_steps() {
         ],
         vec![],
     );
+    // Executed changes carry no approval record, so neither step shows a missing approval.
     assert!(
         reg.evaluate(&t)
             .iter()
-            .all(|r| matches!(r.verdict, Verdict::Violated { .. }))
+            .all(|r| r.verdict == Verdict::NotApplicable)
     );
 }
 
@@ -2286,10 +2291,89 @@ fn gov_001_accumulates_explicit_approvals_across_steps_until_execution() {
     );
     // Without the trace, only same-step approvals are visible.
     let step = indexed_gov_step(1, vec![exec("issuer")]);
-    assert!(matches!(
-        gov_verdict(multi_policy(2), step),
-        Verdict::Violated { .. }
-    ));
+    assert_eq!(gov_verdict(multi_policy(2), step), Verdict::NotApplicable);
+}
+
+#[test]
+fn gov_001_reports_missing_approvals_only_where_the_observer_reports_approvals() {
+    let to = "Some(issuer) -> Some(treasury)";
+    let exec = |i| indexed_gov_step(i, vec![approval("issuer", "admin", to)]);
+    let mut reg = InvariantRegistry::empty();
+    reg.register(governance_invariant(multi_policy(2)).unwrap());
+    let verdicts = |steps: Vec<StepRecord>| -> Vec<Verdict> {
+        reg.evaluate(&generic_trace(steps, vec![]))
+            .into_iter()
+            .map(|r| r.verdict)
+            .collect()
+    };
+    // No approval record anywhere: absence of evidence, so not applicable, never held.
+    assert_eq!(verdicts(vec![exec(0)]), [Verdict::NotApplicable]);
+    // An approval for an unrelated transition shows the observer reports approvals, so an
+    // under-approved execution is now a violation. The unrelated signer is never counted.
+    let unrelated = indexed_gov_step(
+        0,
+        vec![consent("carol", "signer", "authority_change -> None")],
+    );
+    let v = verdicts(vec![unrelated, exec(1)]);
+    assert_eq!(v[0], Verdict::Held);
+    assert!(matches!(v[1], Verdict::Violated { .. }));
+}
+
+#[test]
+fn gov_001_voids_pending_approvals_when_the_target_authority_changes() {
+    let proposal = "authority_change -> Some(treasury)";
+    let by_issuer = |i| {
+        indexed_gov_step(
+            i,
+            vec![approval(
+                "issuer",
+                "admin",
+                "Some(issuer) -> Some(treasury)",
+            )],
+        )
+    };
+    let mut reg = InvariantRegistry::empty();
+    reg.register(governance_invariant(multi_policy(2)).unwrap());
+    let held = |steps: Vec<StepRecord>| -> Vec<bool> {
+        reg.evaluate(&generic_trace(steps, vec![]))
+            .iter()
+            .map(|r| matches!(r.verdict, Verdict::Held))
+            .collect()
+    };
+    // Control: the second signer's approval counts when nothing intervenes.
+    let ok = vec![
+        indexed_gov_step(0, vec![consent("carol", "signer", proposal)]),
+        indexed_gov_step(1, vec![consent("dave", "signer", proposal)]),
+        by_issuer(2),
+    ];
+    assert_eq!(held(ok), [true, true, true]);
+    // An executed change to the same target in between voids the approvals given before it, even
+    // though the intervening change is a different transition and moves no ownership.
+    let voided = vec![
+        indexed_gov_step(0, vec![consent("carol", "signer", proposal)]),
+        indexed_gov_step(
+            1,
+            vec![
+                change("delegate_change", "issuer", "admin", "mint", "A -> B"),
+                change("delegate_change", "carol", "signer", "mint", "A -> B"),
+            ],
+        ),
+        by_issuer(2),
+    ];
+    assert_eq!(held(voided), [true, true, false]);
+    // A change to another target leaves them in force.
+    let other_target = vec![
+        indexed_gov_step(0, vec![consent("carol", "signer", proposal)]),
+        indexed_gov_step(
+            1,
+            vec![
+                change("token_owner_change", "bob", "depositor", "vault", "A -> B"),
+                change("token_owner_change", "carol", "admin", "vault", "A -> B"),
+            ],
+        ),
+        by_issuer(2),
+    ];
+    assert_eq!(held(other_target), [true, true, true]);
 }
 
 #[test]

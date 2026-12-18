@@ -359,6 +359,144 @@
      }
     ]
    }
+  },
+  {
+   "id": "fault-unbacked-withdraw/withdraw",
+   "flavor": "fault-unbacked-withdraw",
+   "scenario": {
+    "schema_version": 1,
+    "name": "unbacked-withdraw",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-unbacked-withdraw/paused-withdraw",
+   "flavor": "fault-unbacked-withdraw",
+   "scenario": {
+    "schema_version": 1,
+    "name": "unbacked-withdraw-paused",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "pause"
+     },
+     {
+      "kind": "withdraw"
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "pausable"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-unbacked-withdraw/empty-withdraw",
+   "flavor": "fault-unbacked-withdraw",
+   "scenario": {
+    "schema_version": 1,
+    "name": "unbacked-withdraw-empty",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-reinit/reinit",
+   "flavor": "fault-reinit",
+   "scenario": {
+    "schema_version": 1,
+    "name": "reinit-after-deposit",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "reinit_escrow"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-reinit/reinit-fresh",
+   "flavor": "fault-reinit",
+   "scenario": {
+    "schema_version": 1,
+    "name": "reinit-fresh",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "reinit_escrow"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-reinit/deposit-withdraw",
+   "flavor": "fault-reinit",
+   "scenario": {
+    "schema_version": 1,
+    "name": "reinit-control",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
   }
  ]
 }

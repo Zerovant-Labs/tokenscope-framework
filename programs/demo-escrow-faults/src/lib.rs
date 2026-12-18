@@ -1,8 +1,8 @@
 //! Test-only faulty escrows for TokenScope's accuracy evaluation. Never deploy.
 //!
 //! This is the demo escrow's corrected flavor plus exactly one deliberate defect per feature, so the
-//! evaluation has real defective programs: `fault-unbacked`, `fault-open-withdraw` and
-//! `fault-partial-clear`. The original header follows.
+//! evaluation has real defective programs: `fault-unbacked`, `fault-open-withdraw`,
+//! `fault-partial-clear`, `fault-unbacked-withdraw` and `fault-reinit`. The original header follows.
 //!
 //! Demo escrow for TokenScope.
 //!
@@ -133,6 +133,8 @@ fn init(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
     }
     let state_key = *state.address();
     let mut data = state.try_borrow_mut()?;
+    // FAULT `fault-reinit`: an initialized escrow can be initialized again.
+    #[cfg(not(feature = "fault-reinit"))]
     if data[0] != 0 {
         return Err(EscrowError::AlreadyInitialized.into());
     }
@@ -249,6 +251,8 @@ fn withdraw(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult
         Seed::from(state.address().as_ref()),
         Seed::from(&bump_seed),
     ];
+    // FAULT `fault-unbacked-withdraw`: the payout is skipped but the record is still cleared.
+    #[cfg(not(feature = "fault-unbacked-withdraw"))]
     TransferChecked {
         from: vault,
         mint,
@@ -259,6 +263,8 @@ fn withdraw(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult
         token_program: token_program.address(),
     }
     .invoke_signed(&[Signer::from(&seeds)])?;
+    #[cfg(feature = "fault-unbacked-withdraw")]
+    let _ = (destination, authority, decimals, &seeds);
 
     // FAULT `fault-partial-clear`: the whole record is paid out but only half of it is cleared.
     let remaining = if cfg!(feature = "fault-partial-clear") {

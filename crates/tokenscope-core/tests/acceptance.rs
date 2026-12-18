@@ -1856,7 +1856,7 @@ mod finding_accuracy {
     const EXPECTED: &str = include_str!("../../../fixtures/evaluation/findings-labels.tsv");
     const CASES: &str = include_str!("../../../fixtures/evaluation/invariant-cases.tsv");
     const FAULTS: &str = include_str!("../../../fixtures/evaluation/fault-labels.tsv");
-    const FAULT_SHA256: &str = "f4cedfa45e4c2ffe2c4bda41cdbfa512998192ba598a22bf580f67a1f360e881";
+    const FAULT_SHA256: &str = "2ac96b2ba4885f54b937f71d0898c5193dc703b5f32a870e7ac2f5624afd6cff";
     const VERSION: &str = "tokenscope-framework/escrow/v1";
 
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -2322,7 +2322,7 @@ mod finding_accuracy {
         )));
         let expected = parse(FAULTS);
         let ids = invariant_ids();
-        assert_eq!(expected.len(), 15);
+        assert_eq!(expected.len(), 21);
         let fixtures = tokenscope_adapter::default_program_dir();
         let runs: Vec<RunRecord> = expected
             .iter()
@@ -2425,10 +2425,10 @@ mod finding_accuracy {
             fn_: 0,
             tn,
         };
-        assert_eq!(Confusion::total(steps.values().copied()), measured(47, 317));
+        assert_eq!(Confusion::total(steps.values().copied()), measured(52, 455));
         assert_eq!(
             Confusion::total(findings.values().copied()),
-            measured(47, 148)
+            measured(52, 221)
         );
         let positives: Vec<(&str, u32)> = findings
             .iter()
@@ -2439,17 +2439,17 @@ mod finding_accuracy {
             positives,
             [
                 ("INV-ACCT-001", 7),
-                ("INV-AUTH-001", 2),
+                ("INV-AUTH-001", 4),
                 ("INV-CONS-001", 7),
                 ("INV-CPI-001", 1),
                 ("INV-CUST-001", 2),
                 ("INV-DILUT-001", 4),
                 ("INV-FREEZE-001", 1),
                 ("INV-HOOK-001", 1),
-                ("INV-PAUSE-001", 1),
+                ("INV-PAUSE-001", 2),
                 ("INV-SOLV-001", 11),
                 ("INV-SYMM-001", 3),
-                ("INV-ZERO-001", 7),
+                ("INV-ZERO-001", 9),
             ]
         );
         // ATOM has no positive: the SVM rolls a failed instruction back, so no program can make a
@@ -2457,7 +2457,7 @@ mod finding_accuracy {
         assert_eq!(findings["INV-ATOM-001"].tp, 0);
         assert!(classes.keys().all(|(want, got)| want == got));
         assert!(outcomes.keys().all(|(want, got)| want == got));
-        assert_eq!((exact, wrong), (47, 0));
+        assert_eq!((exact, wrong), (52, 0));
 
         // Control: the same items on the corrected escrow, which has none of the defects, must not
         // reproduce the expected violations, so the faulty programs are what is being detected.

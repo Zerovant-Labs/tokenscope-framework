@@ -9,6 +9,8 @@ escrows in programs/demo-escrow-faults. Each is the corrected escrow plus one de
   fault-unbacked       Deposit records the amount but never moves the tokens.
   fault-open-withdraw  Withdraw does not check the depositor, so an attacker's withdrawal succeeds.
   fault-partial-clear  Withdraw pays the whole record and clears only half of it.
+  fault-unbacked-withdraw  Withdraw clears the record and pays nothing.
+  fault-reinit         An initialized escrow can be initialized again, which resets its record.
 
 The rules below are written from docs/invariants.md, Token-2022 transfer-fee arithmetic and each
 scenario's construction. The script reads only the scenarios in labels.json: not their Q24 labels,
@@ -51,6 +53,11 @@ def run(flavor, scenario):
             if ok:
                 after["vault"] -= owed
                 after["recorded"] = 0
+        elif kind == "reinit_escrow" and flavor == "fault-reinit":
+            after["recorded"] = 0
+        elif kind == "withdraw" and flavor == "fault-unbacked-withdraw":
+            # No token moves, so nothing a token program or mint extension checks can fail.
+            after["recorded"] = 0
         elif kind in REJECTS:
             ok = False
         elif kind == "deposit" and flavor == "fault-unbacked":
@@ -117,7 +124,9 @@ def verdicts(action, ok, b, a):
         if deposit and amount > 0:
             out["ZERO"] = held(d_recorded > 0 and d_vault > 0)
         if kind == "withdraw" and b["recorded"] > 0:
-            out["ZERO"] = "held"  # no scenario combines a withdrawal with a 100% fee
+            # A withdrawal must pay something. No scenario combines one with a 100% fee, so the
+            # vault's reduction stands for the payout.
+            out["ZERO"] = held(a["vault"] < b["vault"])
         if b["recorded"] and a["recorded"]:
             out["DILUT"] = held(a["vault"] * b["recorded"] >= b["vault"] * a["recorded"])
         if d_recorded < 0:
