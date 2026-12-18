@@ -610,3 +610,215 @@ fn sbf_instruction_locations_convert_to_the_trace_observation() {
     // A harness without collection has no coverage to convert: the record stays absent.
     assert!(Harness::new().sbf_coverage().is_none());
 }
+
+// ---- Q16: bounded offline coverage-informed selection ------------------------------------------
+//
+// Replacement proposal adopted by the owner's delegate (confidence low to medium). Per the Q15
+// decision, coverage is a harness-level observation and the engine does not carry it, so this
+// experiment drives a coverage-collecting harness directly. Scope: the bundled SPL Memo program
+// ELF and the fixed candidate memos below. It says nothing about any escrow, hook or other program,
+// and it changes no default behavior.
+
+#[cfg(feature = "sbf-coverage")]
+mod q16 {
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::num::NonZeroUsize;
+    use tokenscope_executor::demo_hook_program_id;
+
+    /// What was observed for one candidate.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Observation {
+        /// Executed instruction indices of the Memo program.
+        Locations(BTreeSet<u64>),
+        /// The collector hit its limit, so the set is incomplete and is not used for ranking.
+        Truncated,
+        /// The harness collects no coverage.
+        Unavailable,
+    }
+
+    /// How a selection was made.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Basis {
+        /// Every candidate had usable coverage and gain decided the order.
+        Coverage,
+        /// At least one candidate had none, so generation order was kept. Nothing is inferred.
+        GenerationOrder { unusable: usize },
+    }
+
+    fn candidates() -> Vec<Vec<u8>> {
+        let mut all: Vec<Vec<u8>> = [
+            "a",
+            "hello",
+            "",
+            "é",
+            "€",
+            "😀",
+            "hello hello hello",
+            "ünïcödé mémo",
+        ]
+        .iter()
+        .map(|s| s.as_bytes().to_vec())
+        .collect();
+        all.push("x".repeat(100).into_bytes());
+        all.push("x".repeat(500).into_bytes());
+        all.push(vec![0xff]); // invalid UTF-8
+        all.push(vec![0xc3]); // truncated two-byte sequence
+        all.push("a€😀".as_bytes().to_vec());
+        all.push("a".repeat(3).into_bytes());
+        all.push("日本語".as_bytes().to_vec());
+        all
+    }
+
+    fn observe(traced: bool, limit: usize, memo: &[u8]) -> Observation {
+        let hook = common::fixture_path("demo_hook.so")
+            .canonicalize()
+            .expect("demo_hook.so must be built via scripts/build-programs.sh")
+            .with_extension("");
+        let mut harness = if traced {
+            Harness::new_with_sbf_coverage(
+                &demo_hook_program_id(),
+                hook.to_str().unwrap(),
+                NonZeroUsize::new(limit).unwrap(),
+            )
+        } else {
+            Harness::new()
+        };
+        harness.load_memo_programs();
+        let _ = harness.execute_logged(&Instruction {
+            program_id: mollusk_svm_programs_memo::memo::ID,
+            accounts: vec![],
+            data: memo.to_vec(),
+        });
+        match harness.sbf_coverage() {
+            None => Observation::Unavailable,
+            Some(c) if c.truncated => Observation::Truncated,
+            Some(c) => Observation::Locations(c.locations.iter().map(|l| l.pc).collect()),
+        }
+    }
+
+    /// Greedy selection of up to `k` candidates by new locations, ties to the earliest. Falls back
+    /// to generation order, and says so, when any candidate lacks usable coverage.
+    pub fn select(observations: &[Observation], k: usize) -> (Vec<usize>, Basis) {
+        let unusable = observations
+            .iter()
+            .filter(|o| !matches!(o, Observation::Locations(_)))
+            .count();
+        if unusable > 0 {
+            return (
+                (0..k.min(observations.len())).collect(),
+                Basis::GenerationOrder { unusable },
+            );
+        }
+        let sets: Vec<&BTreeSet<u64>> = observations
+            .iter()
+            .map(|o| match o {
+                Observation::Locations(s) => s,
+                _ => unreachable!(),
+            })
+            .collect();
+        let mut covered = BTreeSet::new();
+        let mut chosen = Vec::new();
+        while chosen.len() < k {
+            let best = sets
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !chosen.contains(i))
+                .map(|(i, s)| (s.difference(&covered).count(), i))
+                .max_by_key(|(gain, i)| (*gain, std::cmp::Reverse(*i)));
+            match best {
+                Some((gain, i)) if gain > 0 => {
+                    covered.extend(sets[i].iter().copied());
+                    chosen.push(i);
+                }
+                _ => break,
+            }
+        }
+        (chosen, Basis::Coverage)
+    }
+
+    fn union(observations: &[Observation], chosen: &[usize]) -> usize {
+        let mut covered = BTreeSet::new();
+        for &i in chosen {
+            if let Observation::Locations(s) = &observations[i] {
+                covered.extend(s.iter().copied());
+            }
+        }
+        covered.len()
+    }
+
+    const K: usize = 4;
+
+    #[test]
+    fn q16_coverage_ranked_selection_is_reproducible_and_scoped_to_the_memo_program() {
+        let memos = candidates();
+        let observe_all = |traced, limit| {
+            memos
+                .iter()
+                .map(|memo| observe(traced, limit, memo))
+                .collect::<Vec<_>>()
+        };
+        let observed = observe_all(true, 8_192);
+        assert_eq!(
+            observed,
+            observe_all(true, 8_192),
+            "observations are deterministic"
+        );
+        assert!(
+            observed
+                .iter()
+                .all(|o| matches!(o, Observation::Locations(_)))
+        );
+
+        let (greedy, basis) = select(&observed, K);
+        assert_eq!(basis, Basis::Coverage);
+        assert_eq!(select(&observed, K).0, greedy, "selection is deterministic");
+        let sequential: Vec<usize> = (0..K).collect();
+        let (greedy_total, sequential_total) =
+            (union(&observed, &greedy), union(&observed, &sequential));
+        let all: Vec<usize> = (0..memos.len()).collect();
+        let ceiling = union(&observed, &all);
+        eprintln!(
+            "Q16 selected {greedy:?}: {greedy_total} locations; first {K} in order: {sequential_total}; all {}: {ceiling}",
+            memos.len()
+        );
+        // Recorded measurement (docs/guides/evaluation.md). A change here is a new result.
+        assert!(greedy_total >= sequential_total);
+        assert!(greedy_total <= ceiling);
+        assert_eq!(
+            (greedy.clone(), greedy_total, sequential_total, ceiling),
+            (vec![12, 8, 11, 7], 1_670, 1_261, 1_674)
+        );
+    }
+
+    #[test]
+    fn q16_missing_or_partial_coverage_keeps_generation_order_and_says_so() {
+        let memos = candidates();
+        let unavailable: Vec<Observation> =
+            memos.iter().map(|m| observe(false, 8_192, m)).collect();
+        assert!(unavailable.iter().all(|o| *o == Observation::Unavailable));
+        let (order, basis) = select(&unavailable, K);
+        assert_eq!(order, (0..K).collect::<Vec<_>>());
+        assert_eq!(
+            basis,
+            Basis::GenerationOrder {
+                unusable: memos.len()
+            }
+        );
+
+        // A one-location limit truncates every run that executes more than one instruction.
+        let truncated: Vec<Observation> = memos.iter().map(|m| observe(true, 1, m)).collect();
+        assert!(truncated.iter().all(|o| *o == Observation::Truncated));
+        assert_eq!(
+            select(&truncated, K).1,
+            Basis::GenerationOrder {
+                unusable: memos.len()
+            }
+        );
+
+        // One unusable candidate is enough: ranking never mixes partial and complete evidence.
+        let mut mixed: Vec<Observation> = memos.iter().map(|m| observe(true, 8_192, m)).collect();
+        mixed[3] = Observation::Truncated;
+        assert_eq!(select(&mixed, K).1, Basis::GenerationOrder { unusable: 1 });
+    }
+}
