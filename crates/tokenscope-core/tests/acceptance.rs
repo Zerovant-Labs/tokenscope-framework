@@ -1855,6 +1855,8 @@ mod finding_accuracy {
     const Q24_SHA256: &str = "453e2efa7079c64416575579658b9e2df6296110271259adaac22f7a2e26e187";
     const EXPECTED: &str = include_str!("../../../fixtures/evaluation/findings-labels.tsv");
     const CASES: &str = include_str!("../../../fixtures/evaluation/invariant-cases.tsv");
+    const FAULTS: &str = include_str!("../../../fixtures/evaluation/fault-labels.tsv");
+    const FAULT_SHA256: &str = "f4cedfa45e4c2ffe2c4bda41cdbfa512998192ba598a22bf580f67a1f360e881";
     const VERSION: &str = "tokenscope-framework/escrow/v1";
 
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -1910,8 +1912,11 @@ mod finding_accuracy {
     }
 
     fn expectations() -> Vec<Expected> {
-        EXPECTED
-            .lines()
+        parse(EXPECTED)
+    }
+
+    fn parse(text: &'static str) -> Vec<Expected> {
+        text.lines()
             .filter(|line| !line.starts_with('#'))
             .map(|line| {
                 let f: Vec<&'static str> = line.split('\t').collect();
@@ -2247,6 +2252,228 @@ mod finding_accuracy {
             (report_findings, exact, wrong, rejections_right),
             (43, 43, 0, 72)
         );
+    }
+
+    /// Run one faulty-escrow item. The faulty ELF is staged under the vulnerable escrow's file
+    /// name in a private program directory, so the adapter, its identity checks and the registered
+    /// targets are unchanged. The faulty programs are never registered as targets.
+    fn execute_faulty(expected: &Expected, fixtures: &std::path::Path) -> RunRecord {
+        let flavor = expected.id.split('/').next().unwrap().replace('-', "_");
+        execute_staged(
+            expected,
+            fixtures,
+            &format!("fault_{}", &flavor["fault_".len()..]),
+        )
+    }
+
+    fn execute_staged(expected: &Expected, fixtures: &std::path::Path, elf: &str) -> RunRecord {
+        let staged = tempfile::tempdir().unwrap();
+        for entry in std::fs::read_dir(fixtures).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "so") {
+                std::fs::copy(&path, staged.path().join(path.file_name().unwrap())).unwrap();
+            }
+        }
+        std::fs::copy(
+            fixtures.join(format!("demo_escrow_{elf}.so")),
+            staged.path().join("demo_escrow_vulnerable.so"),
+        )
+        .unwrap();
+        let positions: Vec<usize> = (0..=expected.steps.len()).collect();
+        let properties = invariant_ids()
+            .iter()
+            .map(|id| RequiredProperty {
+                property_id: (*id).into(),
+                definition_version: VERSION.into(),
+                step_positions: positions.clone(),
+                allow_inapplicable: true,
+            })
+            .collect();
+        let requirements = PropertyRequirements::new(
+            "q24-fault-evaluation",
+            "1",
+            expected.scenario.target.clone(),
+            ObservationModel::Escrow,
+            properties,
+        )
+        .unwrap();
+        let run = Engine::with_program_dir_and_invariants(
+            staged.path(),
+            InvariantRegistry::with_extended_invariants(),
+        )
+        .with_property_requirements(requirements)
+        .run_scenario(&expected.scenario);
+        assert_eq!(run.setup_error, None, "{}", expected.id);
+        run
+    }
+
+    /// Real-engine detection on programs with a known defect: per-step verdicts, findings and report
+    /// outcomes against expectations committed before the engine was run on them.
+    #[test]
+    fn q24_faulty_escrows_are_scored_against_prior_expectations() {
+        assert_eq!(
+            evidence_sha256(include_bytes!(
+                "../../../fixtures/evaluation/fault-scenarios.json"
+            )),
+            FAULT_SHA256
+        );
+        assert!(FAULTS.starts_with(&format!(
+            "# q24-findings-expectations revision 1; source fault-scenarios.json sha256 {FAULT_SHA256}"
+        )));
+        let expected = parse(FAULTS);
+        let ids = invariant_ids();
+        assert_eq!(expected.len(), 15);
+        let fixtures = tokenscope_adapter::default_program_dir();
+        let runs: Vec<RunRecord> = expected
+            .iter()
+            .map(|e| execute_faulty(e, &fixtures))
+            .collect();
+
+        let registry = InvariantRegistry::with_extended_invariants();
+        let mut steps = BTreeMap::<&str, Confusion>::new();
+        let mut classes = BTreeMap::<(char, char), u32>::new();
+        let mut reported = Vec::new();
+        let mut outcomes = BTreeMap::<(String, String), u32>::new();
+        for (expected, run) in expected.iter().zip(&runs) {
+            let trace = run.trace.as_ref().unwrap();
+            assert_eq!(trace.steps.len(), expected.steps.len(), "{}", expected.id);
+            for (step, (succeeded, _)) in trace.steps.iter().zip(&expected.steps) {
+                assert_eq!(
+                    matches!(step.status, StepStatus::Ok),
+                    *succeeded,
+                    "{}",
+                    expected.id
+                );
+            }
+            for evaluation in registry.evaluate(trace) {
+                let column = ids
+                    .iter()
+                    .position(|id| *id == evaluation.invariant_id)
+                    .unwrap();
+                let want = expected.steps[evaluation.step_index].1[column];
+                let got = match evaluation.verdict {
+                    Verdict::Held => 'h',
+                    Verdict::Violated { .. } => 'v',
+                    Verdict::NotApplicable => '-',
+                };
+                if want != got {
+                    eprintln!(
+                        "verdict differs: {} step {} {}: expected {want}, got {got}",
+                        expected.id, evaluation.step_index, evaluation.invariant_id
+                    );
+                }
+                steps
+                    .entry(ids[column])
+                    .or_default()
+                    .add(want == 'v', got == 'v');
+                *classes.entry((want, got)).or_default() += 1;
+            }
+            let campaign = Campaign::new(expected.scenario.target.clone(), 24, vec![run.clone()]);
+            let report = Report::from_json(&render_json(&campaign)).unwrap();
+            let summary = &report.runs[0];
+            *outcomes
+                .entry((
+                    expected.outcome.into(),
+                    outcome_name(summary.outcome).into(),
+                ))
+                .or_default() += 1;
+            assert_eq!(
+                summary.expected_rejections,
+                Some(expected.rejections),
+                "{}",
+                expected.id
+            );
+            reported.push(
+                report
+                    .findings
+                    .iter()
+                    .map(|f| {
+                        (
+                            f.invariant_id.clone(),
+                            f.deltas
+                                .iter()
+                                .map(|d| (d.label.clone(), (d.before, d.after)))
+                                .collect(),
+                        )
+                    })
+                    .collect::<Findings>(),
+            );
+        }
+        let (findings, exact, wrong) = score_findings(&expected, &reported);
+        for id in &ids {
+            print(&format!("fault step {id}"), steps[id]);
+        }
+        for id in &ids {
+            print(&format!("fault finding {id}"), findings[id]);
+        }
+        print(
+            "fault step pooled",
+            Confusion::total(steps.values().copied()),
+        );
+        print(
+            "fault finding pooled",
+            Confusion::total(findings.values().copied()),
+        );
+        eprintln!("fault step classes (expected, actual): {classes:?}");
+        eprintln!("fault report outcomes (expected, reported): {outcomes:?}");
+        eprintln!("fault findings evidence exact {exact}, wrong {wrong}");
+
+        // The recorded measurement (docs/guides/evaluation.md). A change here is a new result.
+        let measured = |tp, tn| Confusion {
+            tp,
+            fp: 0,
+            fn_: 0,
+            tn,
+        };
+        assert_eq!(Confusion::total(steps.values().copied()), measured(47, 317));
+        assert_eq!(
+            Confusion::total(findings.values().copied()),
+            measured(47, 148)
+        );
+        let positives: Vec<(&str, u32)> = findings
+            .iter()
+            .filter(|(_, c)| c.tp > 0)
+            .map(|(id, c)| (*id, c.tp))
+            .collect();
+        assert_eq!(
+            positives,
+            [
+                ("INV-ACCT-001", 7),
+                ("INV-AUTH-001", 2),
+                ("INV-CONS-001", 7),
+                ("INV-CPI-001", 1),
+                ("INV-CUST-001", 2),
+                ("INV-DILUT-001", 4),
+                ("INV-FREEZE-001", 1),
+                ("INV-HOOK-001", 1),
+                ("INV-PAUSE-001", 1),
+                ("INV-SOLV-001", 11),
+                ("INV-SYMM-001", 3),
+                ("INV-ZERO-001", 7),
+            ]
+        );
+        // ATOM has no positive: the SVM rolls a failed instruction back, so no program can make a
+        // failed step change state. Its real-engine sensitivity stays unmeasured.
+        assert_eq!(findings["INV-ATOM-001"].tp, 0);
+        assert!(classes.keys().all(|(want, got)| want == got));
+        assert!(outcomes.keys().all(|(want, got)| want == got));
+        assert_eq!((exact, wrong), (47, 0));
+
+        // Control: the same items on the corrected escrow, which has none of the defects, must not
+        // reproduce the expected violations, so the faulty programs are what is being detected.
+        for item in expected
+            .iter()
+            .filter(|e| e.outcome == "invariant_violation")
+        {
+            let clean = execute_staged(item, &fixtures, "corrected");
+            let violated = clean
+                .findings
+                .iter()
+                .map(|f| f.invariant_id.as_str())
+                .collect::<BTreeSet<_>>();
+            let wanted: BTreeSet<&str> = item.findings.keys().copied().collect();
+            assert_ne!(violated, wanted, "{} not distinguishable", item.id);
+        }
     }
 
     /// Split items into one group per target, keeping item order inside each group.

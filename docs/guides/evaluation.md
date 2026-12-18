@@ -252,8 +252,9 @@ false negative and an invented one a false positive.
   step. The intervals describe these cases and are narrower than independent observations would justify.
 * Agreement shows the implementation matches this reading of the specification. It cannot show the specification is
   right.
-* Real-engine detection is measured only for ACCT, SOLV, ZERO, CUST and DILUT. The synthetic cases exercise the other
-  predicates on hand-built observations, not on a defective program.
+* On the two demo escrows, real-engine detection is measured only for ACCT, SOLV, ZERO, CUST and DILUT. The
+  [faulty-escrow layer](#real-engine-positives-from-faulty-escrows-q24-and-v20) adds real defective programs for every
+  invariant except ATOM, with the small samples stated there.
 * Only the escrow observation model is covered. Generic targets, batch checks, AutoScan, the opt-in LIFE, GOV, RECON and
   PRIV invariants, severity, finding prose, the redacted report and programs other than the two demo escrows are not.
 * The counts were measured on one host (macOS arm64). Linux execution is observed but not measured: the CI `framework` job runs
@@ -265,6 +266,77 @@ false negative and an invented one a false positive.
 Reproduced 2026-12-18 on the same host and toolchain (macOS arm64, Rust 1.99.0): the divergence test (17/0/0/55) and the three
 `finding_accuracy` tests gave identical counts, and regenerating the expectations left `findings-labels.tsv` unchanged. Only these
 targeted tests were run, not the full suite.
+
+## Real-engine positives from faulty escrows (Q24 and V20)
+
+Date 2026-12-18, macOS arm64, Rust 1.99.0. The two demo escrows have one defect, nominal crediting, so eight invariants
+had no real-engine violation. This layer runs real defective programs through the same engine, extended registry and
+report generator. It is a separate layer from the 72-item results above and does not change them.
+
+**Programs.** [`programs/demo-escrow-faults`](../../programs/demo-escrow-faults) is the corrected escrow plus one defect
+per build. They are test-only, never registered as targets and pinned in [`fixtures/SHA256SUMS`](../../fixtures/SHA256SUMS).
+The six existing ELF hashes are unchanged. The test stages each faulty ELF under the vulnerable escrow's file name in a
+private directory, so the adapter and the target list are untouched.
+
+| Build | Defect | Violated invariants expected |
+|---|---|---|
+| `fault-unbacked` | Deposit records the amount and never moves the tokens | ACCT, SOLV, CONS, ZERO, and PAUSE, FREEZE, CPI or HOOK where the deposit should have been blocked |
+| `fault-open-withdraw` | Withdraw does not check the depositor | AUTH, CUST |
+| `fault-partial-clear` | Withdraw pays the whole record and clears half of it | SOLV, DILUT, SYMM |
+
+**Expectations.** [`fault-scenarios.json`](../../fixtures/evaluation/fault-scenarios.json) holds 15 scenarios.
+`derive_findings_labels.py --faults` writes [`fault-labels.tsv`](../../fixtures/evaluation/fault-labels.tsv). The same
+author wrote them from the same specification, and they were committed (`47e219b`) before the engine first ran on a
+faulty program. No expectation was changed after the first run, and the first run had no disagreement. Rerun:
+`cargo test -p tokenscope-core --test acceptance q24_faulty -- --nocapture`, with the fixtures built.
+
+### Results
+
+| Layer | Unit and denominator | TP | FP | FN | TN | Sensitivity | Specificity |
+|---|---|---:|---:|---:|---:|---|---|
+| Invariant verdicts | 28 steps x 13 = 364 | 47 | 0 | 0 | 317 | 0.924 to 1.000 | 0.988 to 1.000 |
+| Reported findings | 15 items x 13 = 195 | 47 | 0 | 0 | 148 | 0.924 to 1.000 | 0.975 to 1.000 |
+
+Verdict classes agree on all 364 step verdicts (68 held, 47 violated, 249 inapplicable). Report outcomes agree on 15 of 15
+(13 invariant violation, 2 pass), expected-rejection counts on 15 of 15 and the state deltas of all 47 findings exactly.
+
+| Invariant | Violated steps | Sensitivity on real runs | 95% Wilson |
+|---|---:|---|---|
+| ACCT | 7 | 7 of 7 | 0.646 to 1.000 |
+| SOLV | 11 | 11 of 11 | 0.741 to 1.000 |
+| CONS | 7 | 7 of 7 | 0.646 to 1.000 |
+| ZERO | 7 | 7 of 7 | 0.646 to 1.000 |
+| DILUT | 4 | 4 of 4 | 0.510 to 1.000 |
+| SYMM | 3 | 3 of 3 | 0.439 to 1.000 |
+| AUTH | 2 | 2 of 2 | 0.342 to 1.000 |
+| CUST | 2 | 2 of 2 | 0.342 to 1.000 |
+| PAUSE | 1 | 1 of 1 | 0.207 to 1.000 |
+| FREEZE | 1 | 1 of 1 | 0.207 to 1.000 |
+| CPI | 1 | 1 of 1 | 0.207 to 1.000 |
+| HOOK | 1 | 1 of 1 | 0.207 to 1.000 |
+| ATOM | 0 | Unmeasured | |
+
+Control: every item expected to violate was rerun on the corrected escrow, and none reproduced the expected set of
+findings, so the faulty programs are what the evaluation detects.
+
+### Combined real-engine coverage
+
+Counting the 72 demo-escrow items and these 15 items, 12 of 13 invariants have a real violated step. The smallest
+samples are one violated step each for PAUSE, FREEZE, CPI and HOOK. ATOM has none.
+
+### Limits
+
+* The data is synthetic and tiny. One violated step gives an interval of 0.207 to 1.000, which does not support a
+  claim of high sensitivity. The numbers show the detectors fire on these defects.
+* ATOM is unmeasured on real runs and cannot be measured this way. The SVM rolls back a failed instruction, so no program
+  can make a failed step change state. Its predicate is tested only on the hand-built cases above.
+* PAUSE, FREEZE, CPI and HOOK are violated only by the unbacked-deposit defect, which skips the token program. These
+  extensions are enforced by Token-2022, so a defect in the escrow cannot weaken them in any other way. One defect class
+  therefore supplies all four positives and they are not independent.
+* The faulty programs and the expectations share one author and one specification. Agreement shows consistency with
+  this reading, not that the specification is right.
+* Only the escrow observation model and the 15 listed scenarios are covered. Linux results are observed only as pass or
+  fail in CI, not as counts.
 
 Rerun: `cargo test -p tokenscope-core --test acceptance finding_accuracy -- --nocapture` with built fixtures, and
 `python3 -I fixtures/evaluation/derive_findings_labels.py` to regenerate the expectations.

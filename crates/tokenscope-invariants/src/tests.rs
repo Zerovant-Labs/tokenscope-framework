@@ -2200,6 +2200,98 @@ fn gov_001_does_not_accumulate_approvals_across_steps() {
     );
 }
 
+fn consent(actor: &str, role: &str, proposed: &str) -> tokenscope_model::ObservedPrivilegeChange {
+    change("approval", actor, role, "mint", proposed)
+}
+
+#[test]
+fn gov_001_accumulates_explicit_approvals_across_steps_until_execution() {
+    let proposal = "authority_change -> Some(treasury)";
+    let exec = |actor: &str| approval(actor, "admin", "Some(issuer) -> Some(treasury)");
+    let mut reg = InvariantRegistry::empty();
+    reg.register(governance_invariant(multi_policy(2)).unwrap());
+    let held = |steps: Vec<StepRecord>| -> Vec<bool> {
+        reg.evaluate(&generic_trace(steps, vec![]))
+            .iter()
+            .map(|r| matches!(r.verdict, Verdict::Held))
+            .collect()
+    };
+    // The owner approves in step 0, a second signer in step 1, and the owner executes in step 2.
+    let ok = vec![
+        indexed_gov_step(0, vec![consent("issuer", "admin", proposal)]),
+        indexed_gov_step(1, vec![consent("carol", "signer", proposal)]),
+        indexed_gov_step(2, vec![exec("issuer")]),
+    ];
+    assert_eq!(held(ok), [true, true, true]);
+    // One earlier approval plus the executing actor is two distinct approvers.
+    let split = vec![
+        indexed_gov_step(0, vec![consent("carol", "signer", proposal)]),
+        indexed_gov_step(1, vec![exec("issuer")]),
+    ];
+    assert_eq!(held(split), [true, true]);
+    // The executor is the only approver: short of two.
+    let alone = vec![indexed_gov_step(0, vec![exec("issuer")])];
+    assert_eq!(held(alone), [false]);
+    // The same actor approving twice is one approver.
+    let repeat = vec![
+        indexed_gov_step(0, vec![consent("issuer", "admin", proposal)]),
+        indexed_gov_step(1, vec![consent("issuer", "admin", proposal)]),
+        indexed_gov_step(2, vec![exec("issuer")]),
+    ];
+    assert_eq!(held(repeat), [true, true, false]);
+    // An approval for another new value does not count.
+    let other = vec![
+        indexed_gov_step(
+            0,
+            vec![consent("carol", "signer", "authority_change -> None")],
+        ),
+        indexed_gov_step(1, vec![exec("issuer")]),
+    ];
+    assert_eq!(held(other), [true, false]);
+    // Approvals are spent by execution: a later execution needs fresh ones.
+    let spent = vec![
+        indexed_gov_step(0, vec![consent("carol", "signer", proposal)]),
+        indexed_gov_step(1, vec![exec("issuer")]),
+        indexed_gov_step(2, vec![exec("treasury")]),
+    ];
+    assert_eq!(held(spent), [true, true, false]);
+    // An approval by a role the rule forbids, or for a value it forbids, is a violation.
+    let bad = vec![
+        indexed_gov_step(0, vec![consent("mallory", "depositor", proposal)]),
+        indexed_gov_step(
+            1,
+            vec![consent(
+                "carol",
+                "signer",
+                "authority_change -> Some(mallory)",
+            )],
+        ),
+    ];
+    assert_eq!(held(bad), [false, false]);
+    // A rejected step that records an approval is a violation, and its approval does not count.
+    let failed = generic_step(
+        0,
+        Action::generic(0),
+        false,
+        Some(raw_snap("00", 100)),
+        Some(raw_snap("00", 100)),
+        Some(StepObservation {
+            privilege_changes: vec![consent("carol", "signer", proposal)],
+            ..StepObservation::default()
+        }),
+    );
+    assert_eq!(
+        held(vec![failed, indexed_gov_step(1, vec![exec("issuer")])]),
+        [false, false]
+    );
+    // Without the trace, only same-step approvals are visible.
+    let step = indexed_gov_step(1, vec![exec("issuer")]);
+    assert!(matches!(
+        gov_verdict(multi_policy(2), step),
+        Verdict::Violated { .. }
+    ));
+}
+
 #[test]
 fn gov_001_follows_ownership_transitions_across_steps() {
     let mut reg = InvariantRegistry::empty();

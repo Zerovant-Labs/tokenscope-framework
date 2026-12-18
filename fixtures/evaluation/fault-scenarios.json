@@ -1,0 +1,364 @@
+{
+ "dataset": "q24-fault-controls",
+ "revision": 1,
+ "note": "Owned synthetic scenarios for the test-only faulty escrows in programs/demo-escrow-faults. Expectations come from derive_findings_labels.py --faults.",
+ "items": [
+  {
+   "id": "fault-unbacked/deposit",
+   "flavor": "fault-unbacked",
+   "scenario": {
+    "schema_version": 1,
+    "name": "unbacked-deposit",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-unbacked/deposit-then-withdraw",
+   "flavor": "fault-unbacked",
+   "scenario": {
+    "schema_version": 1,
+    "name": "unbacked-deposit-withdraw",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-unbacked/paused-deposit",
+   "flavor": "fault-unbacked",
+   "scenario": {
+    "schema_version": 1,
+    "name": "unbacked-paused-deposit",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "pause"
+     },
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "pausable"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-unbacked/frozen-depositor-deposit",
+   "flavor": "fault-unbacked",
+   "scenario": {
+    "schema_version": 1,
+    "name": "unbacked-frozen-depositor",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "freeze_depositor"
+     },
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-unbacked/cpi-guard-deposit",
+   "flavor": "fault-unbacked",
+   "scenario": {
+    "schema_version": 1,
+    "name": "unbacked-cpi-guard",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "enable_cpi_guard"
+     },
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-unbacked/hook-mint-deposit",
+   "flavor": "fault-unbacked",
+   "scenario": {
+    "schema_version": 1,
+    "name": "unbacked-hook-deposit",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 100
+     }
+    ],
+    "extensions": [
+     {
+      "kind": "transfer_hook"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-unbacked/overdraft-deposit",
+   "flavor": "fault-unbacked",
+   "scenario": {
+    "schema_version": 1,
+    "name": "unbacked-overdraft",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 1000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 9000
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-open-withdraw/attacker-withdraw",
+   "flavor": "fault-open-withdraw",
+   "scenario": {
+    "schema_version": 1,
+    "name": "open-withdraw-attacker",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "unauthorized_withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-open-withdraw/attacker-withdraw-fee",
+   "flavor": "fault-open-withdraw",
+   "scenario": {
+    "schema_version": 1,
+    "name": "open-withdraw-attacker-fee",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 200,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "unauthorized_withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-open-withdraw/depositor-withdraw",
+   "flavor": "fault-open-withdraw",
+   "scenario": {
+    "schema_version": 1,
+    "name": "open-withdraw-depositor",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-open-withdraw/reinit-still-rejected",
+   "flavor": "fault-open-withdraw",
+   "scenario": {
+    "schema_version": 1,
+    "name": "open-withdraw-reinit",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "reinit_escrow"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-partial-clear/withdraw",
+   "flavor": "fault-partial-clear",
+   "scenario": {
+    "schema_version": 1,
+    "name": "partial-clear-withdraw",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-partial-clear/second-withdraw",
+   "flavor": "fault-partial-clear",
+   "scenario": {
+    "schema_version": 1,
+    "name": "partial-clear-second-withdraw",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "withdraw"
+     },
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-partial-clear/one-token",
+   "flavor": "fault-partial-clear",
+   "scenario": {
+    "schema_version": 1,
+    "name": "partial-clear-one-token",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1
+     },
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fault-partial-clear/fee-withdraw",
+   "flavor": "fault-partial-clear",
+   "scenario": {
+    "schema_version": 1,
+    "name": "partial-clear-fee",
+    "seed": 24,
+    "target": "demo-escrow-vulnerable",
+    "mint": {
+     "decimals": 6,
+     "transfer_fee": {
+      "basis_points": 200,
+      "maximum_fee": 1000000000
+     }
+    },
+    "initial_balance": 5000,
+    "actions": [
+     {
+      "kind": "deposit",
+      "amount": 1000
+     },
+     {
+      "kind": "withdraw"
+     }
+    ]
+   }
+  }
+ ]
+}

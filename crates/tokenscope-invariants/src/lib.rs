@@ -424,7 +424,8 @@ pub const GOV_001: InvariantDef = InvariantDef {
     ],
     expected: "every privilege change is declared, role-allowed and owner-conformant, and steps that fail or must be rejected record none",
     exceptions: &[
-        "approvals given in separate steps are not accumulated",
+        "approvals are explicit `approval` records, which the current adapters do not emit, so cross-step accumulation applies to hand-built observations",
+        "an approval that is never followed by an executed transition is not judged",
         "an owner is followed only through authority changes whose new value is `Some(<actor label>)` or `None`",
     ],
     level: InvariantLevel::TargetSpecific,
@@ -515,12 +516,40 @@ struct GovernanceInvariant {
 }
 
 type Owners = BTreeMap<String, String>;
+/// A proposed transition: action, target and new value.
+type Transition = (String, String, String);
+/// Distinct approvers recorded so far for each transition that has not yet executed.
+type Pending = BTreeMap<Transition, BTreeSet<String>>;
+
+/// Action tag of explicit approval evidence. Its `detail` names the proposed transition as
+/// `<action> -> <new value>`. It records consent and changes no authority.
+const APPROVAL: &str = "approval";
+
+fn new_value(detail: &str) -> &str {
+    detail.rsplit("->").next().unwrap_or("").trim()
+}
 
 impl GovernanceInvariant {
-    /// Judge one step against the policy with `owners` as the owners in force. `Err` carries the
-    /// violation text. Approvals are the distinct actors, each in an allowed role, who record the
-    /// same action, target and new value on this step.
-    fn check(&self, step: &StepRecord, owners: &Owners) -> Result<(), String> {
+    /// The transition a record belongs to: an approval names its proposal in `detail`, and an
+    /// executed change is its own action.
+    fn transition(change: &tokenscope_model::ObservedPrivilegeChange) -> Transition {
+        let action = if change.action == APPROVAL {
+            change.detail.split("->").next().unwrap_or("").trim()
+        } else {
+            &change.action
+        };
+        (
+            action.to_string(),
+            change.target.clone(),
+            new_value(&change.detail).to_string(),
+        )
+    }
+
+    /// Judge one step against the policy with `owners` in force and `pending` approvals recorded
+    /// on earlier steps. `Err` carries the violation text. Approvals for a transition are the
+    /// distinct actors in allowed roles who recorded it on earlier steps, as explicit `approval`
+    /// records on this step, or as the executed change itself.
+    fn check(&self, step: &StepRecord, owners: &Owners, pending: &Pending) -> Result<(), String> {
         let Some(obs) = &step.observation else {
             return Ok(());
         };
@@ -535,34 +564,37 @@ impl GovernanceInvariant {
             ));
         }
         let multi = policy.required_approvals > 1;
-        let mut approvals: BTreeMap<(&str, &str, &str), BTreeSet<&str>> = BTreeMap::new();
+        let mut approvals: Pending = pending.clone();
+        let mut executed: BTreeSet<Transition> = BTreeSet::new();
         for change in &obs.privilege_changes {
+            let key = Self::transition(change);
             let rule = policy
                 .rules
                 .iter()
-                .find(|r| r.action == change.action && r.target == change.target);
+                .find(|r| r.action == key.0 && r.target == change.target);
             let Some(rule) = rule else {
                 return Err(format!(
                     "{tag}: undeclared transition {} on `{}` by `{}`",
-                    change.action, change.target, change.actor
+                    key.0, change.target, change.actor
                 ));
             };
             if !rule.allowed_roles.contains(&change.actor_role) {
                 return Err(format!(
                     "{tag}: role `{}` may not perform {} on `{}`",
-                    change.actor_role, change.action, change.target
+                    change.actor_role, key.0, change.target
                 ));
             }
-            let new_value = change.detail.rsplit("->").next().unwrap_or("").trim();
             if let Some(allowed) = &rule.allowed_new_values
-                && !allowed.iter().any(|v| v == new_value)
+                && !allowed.contains(&key.2)
             {
                 return Err(format!(
-                    "{tag}: {} on `{}` moved to `{new_value}`, which the policy does not allow",
-                    change.action, change.target
+                    "{tag}: {} on `{}` moved to `{}`, which the policy does not allow",
+                    key.0, change.target, key.2
                 ));
             }
-            if !multi
+            let is_approval = change.action == APPROVAL;
+            if !is_approval
+                && !multi
                 && let Some(owner) = owners.get(&change.target)
                 && owner != &change.actor
             {
@@ -572,12 +604,17 @@ impl GovernanceInvariant {
                 ));
             }
             approvals
-                .entry((&change.action, &change.target, new_value))
+                .entry(key.clone())
                 .or_default()
-                .insert(&change.actor);
+                .insert(change.actor.clone());
+            if !is_approval {
+                executed.insert(key);
+            }
         }
         if multi {
-            for ((action, target, value), actors) in &approvals {
+            for key in &executed {
+                let (action, target, value) = key;
+                let actors = &approvals[key];
                 if (actors.len() as u64) < u64::from(policy.required_approvals) {
                     return Err(format!(
                         "{tag}: {action} on `{target}` to `{value}` has {} distinct authorized approver(s), {} required",
@@ -585,8 +622,8 @@ impl GovernanceInvariant {
                         policy.required_approvals
                     ));
                 }
-                if let Some(owner) = owners.get(*target)
-                    && !actors.contains(owner.as_str())
+                if let Some(owner) = owners.get(target)
+                    && !actors.contains(owner)
                 {
                     return Err(format!(
                         "{tag}: {action} on `{target}` lacks approval from its owner `{owner}`"
@@ -597,26 +634,36 @@ impl GovernanceInvariant {
         Ok(())
     }
 
-    /// Move ownership for each conforming, accepted authority change on an owned target. The new
-    /// value `Some(x)` makes `x` the owner and `None` leaves the target with no owner.
-    fn transfer(&self, step: &StepRecord, owners: &mut Owners) {
+    /// Carry a conforming step forward: executed transitions leave the pending set, approvals
+    /// recorded on it join the set, and a transfer of an owned authority changes its owner. The
+    /// new value `Some(x)` makes `x` the owner and `None` leaves the target with no owner.
+    fn advance(&self, step: &StepRecord, owners: &mut Owners, pending: &mut Pending) {
         let Some(obs) = &step.observation else {
             return;
         };
+        let mut executed = Vec::new();
         for change in &obs.privilege_changes {
-            if change.action != "authority_change" || !owners.contains_key(&change.target) {
+            let key = Self::transition(change);
+            if change.action == APPROVAL {
+                pending.entry(key).or_default().insert(change.actor.clone());
                 continue;
             }
-            let value = change.detail.rsplit("->").next().unwrap_or("").trim();
-            if let Some(inner) = value
-                .strip_prefix("Some(")
-                .and_then(|v| v.strip_suffix(')'))
-            {
-                owners.insert(change.target.clone(), inner.to_string());
-            } else if value == "None" {
-                // No actor label is empty, so a renounced target has no owner who can change it.
-                owners.insert(change.target.clone(), String::new());
+            executed.push(key.clone());
+            if change.action == "authority_change" && owners.contains_key(&change.target) {
+                if let Some(inner) = key
+                    .2
+                    .strip_prefix("Some(")
+                    .and_then(|v| v.strip_suffix(')'))
+                {
+                    owners.insert(change.target.clone(), inner.to_string());
+                } else if key.2 == "None" {
+                    // No actor label is empty, so a renounced target has no owner who can act.
+                    owners.insert(change.target.clone(), String::new());
+                }
             }
+        }
+        for key in executed {
+            pending.remove(&key);
         }
     }
 }
@@ -635,7 +682,7 @@ impl Invariant for GovernanceInvariant {
         if step.observation.is_none() {
             return Verdict::NotApplicable;
         }
-        match self.check(step, &self.policy.owners) {
+        match self.check(step, &self.policy.owners, &Pending::new()) {
             Ok(()) => Verdict::Held,
             Err(observed) => Verdict::Violated { observed },
         }
@@ -651,12 +698,13 @@ impl Invariant for GovernanceInvariant {
             return Verdict::NotApplicable;
         }
         let mut owners = self.policy.owners.clone();
+        let mut pending = Pending::new();
         for earlier in trace.steps.iter().take_while(|s| s.index < step.index) {
-            if self.check(earlier, &owners).is_ok() {
-                self.transfer(earlier, &mut owners);
+            if self.check(earlier, &owners, &pending).is_ok() {
+                self.advance(earlier, &mut owners, &mut pending);
             }
         }
-        match self.check(step, &owners) {
+        match self.check(step, &owners, &pending) {
             Ok(()) => Verdict::Held,
             Err(observed) => Verdict::Violated { observed },
         }
@@ -664,8 +712,8 @@ impl Invariant for GovernanceInvariant {
 }
 
 /// Opt-in governance invariant. Fails closed on a policy it cannot evaluate. A threshold above
-/// one counts distinct authorized actors recorded on the same step. Approvals given in separate
-/// steps are not accumulated.
+/// one counts distinct authorized actors who recorded the transition on the same step or, as
+/// explicit `approval` records, on earlier steps of the trace since it last executed.
 pub fn governance_invariant(policy: GovernancePolicy) -> Result<impl Invariant, GovernanceError> {
     policy.validate()?;
     Ok(GovernanceInvariant { policy })

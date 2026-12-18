@@ -9,6 +9,9 @@ import platform
 
 PROGRAMS = (
     "demo_escrow_corrected.so",
+    "demo_escrow_fault_open_withdraw.so",
+    "demo_escrow_fault_partial_clear.so",
+    "demo_escrow_fault_unbacked.so",
     "demo_escrow_vulnerable.so",
     "demo_forwarder.so",
     "demo_hook.so",
