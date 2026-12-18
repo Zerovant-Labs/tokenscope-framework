@@ -1078,3 +1078,118 @@ fn text_report_shows_invisible_characters_and_space_runs() {
     let text = render_text(&c);
     assert!(text.contains(r"a \x20\x20pass\u{200b}\u{2060}\u{feff} b"));
 }
+
+// ---- S13 runtime-keyed assurance (replacement proposal adopted by the owner's delegate) -------
+
+mod assurance_scope_tests {
+    use super::*;
+    use tokenscope_model::evidence_view::Evidence;
+    use tokenscope_model::trace::{
+        ExecutionEnvironment, ExecutionProvenance, PROVENANCE_VERSION, RuntimeEnvironment,
+    };
+    use tokenscope_model::{ExecutionTrace, Snapshot};
+
+    const LOCK: &str = "c61b81beb96f0809336b50bf4fd9b6c3238ea6c5bf13df22ed85c47d7e652e69";
+
+    fn run_with(runtime: Option<Evidence<RuntimeEnvironment>>, lock: Option<&str>) -> RunRecord {
+        let s = scenario("scope");
+        let mut trace = ExecutionTrace::new(s.id(), "t".into(), Snapshot::default(), vec![]);
+        if let Some(runtime) = runtime {
+            trace.environment = Some(ExecutionEnvironment {
+                schema_version: PROVENANCE_VERSION,
+                adapter_name: "synthetic".into(),
+                adapter_version: "1".into(),
+                framework_version: "1".into(),
+                producer_revision: Evidence::Unknown,
+                runtime,
+                host_os: "synthetic".into(),
+                host_arch: "synthetic".into(),
+                max_scenario_actions: 10,
+                profile: Evidence::Unknown,
+                no_adapter_config: true,
+            });
+        }
+        trace.provenance = lock.map(|lock| ExecutionProvenance {
+            program_elf_sha256: Default::default(),
+            scenario_config_sha256: "0".repeat(64),
+            adapter_config_sha256: None,
+            runtime_dependency_lock_sha256: lock.into(),
+        });
+        RunRecord {
+            scenario_id: s.id(),
+            scenario: s,
+            outcome: OutcomeClass::Pass,
+            setup_error: None,
+            trace: Some(trace),
+            findings: vec![],
+        }
+    }
+
+    fn runtime() -> Evidence<RuntimeEnvironment> {
+        Evidence::observed(RuntimeEnvironment {
+            name: "mollusk-svm".into(),
+            version: "0.16.2".into(),
+            features: vec![],
+            max_step_compute_units: Evidence::Unknown,
+        })
+    }
+
+    #[test]
+    fn a_run_with_runtime_and_lock_is_keyed_to_both() {
+        assert_eq!(
+            assurance_scope(&run_with(Some(runtime()), Some(LOCK))),
+            AssuranceScope::Scoped {
+                runtime_name: "mollusk-svm".into(),
+                runtime_version: "0.16.2".into(),
+                dependency_lock_sha256: LOCK.into(),
+            }
+        );
+    }
+
+    #[test]
+    fn every_missing_piece_is_unscoped_with_its_own_reason() {
+        use UnscopedReason::*;
+        let unscoped = |run: RunRecord| assurance_scope(&run);
+        assert_eq!(
+            unscoped(run_with(None, Some(LOCK))),
+            AssuranceScope::Unscoped(NoEnvironment)
+        );
+        for state in [
+            Evidence::Unknown,
+            Evidence::Unavailable,
+            Evidence::Missing,
+            Evidence::Redacted,
+        ] {
+            assert_eq!(
+                unscoped(run_with(Some(state), Some(LOCK))),
+                AssuranceScope::Unscoped(RuntimeNotObserved)
+            );
+        }
+        for lock in [None, Some("unavailable"), Some("not-a-digest")] {
+            assert_eq!(
+                unscoped(run_with(Some(runtime()), lock)),
+                AssuranceScope::Unscoped(LockNotRecorded)
+            );
+        }
+        let mut no_trace = run_with(Some(runtime()), Some(LOCK));
+        no_trace.trace = None;
+        assert_eq!(unscoped(no_trace), AssuranceScope::Unscoped(NoTrace));
+    }
+
+    #[test]
+    fn saved_fixtures_without_an_environment_are_unscoped() {
+        for fixture in [
+            include_str!("../../../fixtures/saved-evidence/campaign-v1.json"),
+            include_str!("../../../fixtures/saved-evidence/legacy.json"),
+        ] {
+            let campaign = Campaign::from_json(fixture).unwrap();
+            for run in &campaign.runs {
+                assert!(
+                    matches!(assurance_scope(run), AssuranceScope::Unscoped(_)),
+                    "{}",
+                    run.scenario.name
+                );
+            }
+        }
+    }
+}
