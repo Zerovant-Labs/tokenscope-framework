@@ -68,11 +68,12 @@ case "$MODE" in
     crates=$(echo "$out" | sed -n 's/^crates=//p')
     fuzz=$(echo "$out" | sed -n 's/^fuzz=//p')
     case "$scope" in
-      none) echo "no Rust input changed: nothing to verify"; exit 0 ;;
+      none) python3 scripts/export-claims.py --check; echo "no Rust input changed: nothing more to verify"; exit 0 ;;
       crates) pkgs=$(printf -- '-p %s ' $crates) ;;
       *) pkgs=--workspace ;;
     esac
     fixtures
+    python3 scripts/export-claims.py --check
     cargo fmt --all -- --check
     # shellcheck disable=SC2086
     cargo clippy --locked $pkgs --all-targets -- -D warnings
@@ -88,6 +89,7 @@ case "$MODE" in
     need_toolchain
     fixtures
     ./scripts/build-programs.sh
+    python3 scripts/export-claims.py --check
     cargo fmt --all -- --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
     cargo build --locked --workspace
