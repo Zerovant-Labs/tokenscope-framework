@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build the demo programs from source to target/sbf-programs/:
 #   demo_escrow_vulnerable.so, demo_escrow_corrected.so (programs/demo-escrow, two feature flavors)
-#   demo_escrow_fault_{unbacked,open_withdraw,partial_clear}.so (programs/demo-escrow-faults, test-only)
+#   demo_escrow_fault_{unbacked,open_withdraw,partial_clear,unbacked_withdraw,reinit}.so (programs/demo-escrow-faults, test-only)
 #   demo_hook.so (programs/demo-hook, a Token-2022 transfer-hook fixture)
 #   demo_forwarder.so (programs/demo-forwarder, a Token-2022 CPI forwarder fixture)
 #   demo_share_ledger_faulty.so, demo_share_ledger_corrected.so (test-only share ledger)
@@ -34,7 +34,7 @@ done
 
 # Test-only faulty escrows, each the corrected escrow plus exactly one defect. They are never
 # registered as targets. The accuracy evaluation stages them under the vulnerable name.
-for fault in unbacked open-withdraw partial-clear; do
+for fault in unbacked open-withdraw partial-clear unbacked-withdraw reinit; do
   (cd "$ROOT/programs/demo-escrow-faults" && \
     PATH="$PT/rust/bin:$PATH" RUSTC="$PT/rust/bin/rustc" \
     cargo-build-sbf --no-rustup-override --skip-tools-install --tools-version v1.58 \

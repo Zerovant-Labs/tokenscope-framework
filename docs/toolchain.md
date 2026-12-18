@@ -29,7 +29,7 @@ directory. Tests and consumers can use the same directory by exporting that
 variable. Required tests fail when a fixture is absent.
 
 The driver uses each fixture's checked-in lockfile and strips build paths
-through its default remapping behavior. The script verifies the nine ELF bytes
+through its default remapping behavior. The script verifies the eleven ELF bytes
 against the checked-in [SHA-256 manifest](../fixtures/SHA256SUMS) and emits
 its verified copy alongside the ELFs. Consumers verify against the manifest
 from the same pinned Framework revision. A changed fixture hash requires a

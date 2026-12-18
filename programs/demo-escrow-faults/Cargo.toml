@@ -17,6 +17,8 @@ crate-type = ["cdylib"]
 fault-unbacked = []
 fault-open-withdraw = []
 fault-partial-clear = []
+fault-unbacked-withdraw = []
+fault-reinit = []
 
 [dependencies]
 pinocchio = { version = "=0.11.2", features = ["cpi"] }

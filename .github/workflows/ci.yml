@@ -75,7 +75,7 @@ jobs:
             mkdir -p "$HOME/.cache/solana/v1.58/platform-tools"
             tar xjf /tmp/pt.tar.bz2 -C "$HOME/.cache/solana/v1.58/platform-tools"
           fi
-      - name: Build and verify the nine fixture ELFs
+      - name: Build and verify the eleven fixture ELFs
         run: ./scripts/build-programs.sh
       - name: Build and verify the Anchor demo test input
         run: ./scripts/build-anchor-demo.sh
