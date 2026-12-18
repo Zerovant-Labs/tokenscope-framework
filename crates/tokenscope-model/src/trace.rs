@@ -812,6 +812,105 @@ pub struct CatalogPropertyPosition {
     pub excluded: bool,
 }
 
+/// A stable code and an actionable explanation for one required position.
+///
+/// Derived from the recorded position only; it is not persisted, so saved formats are
+/// unchanged. Codes are stable identifiers. Message wording may be refined.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PositionDiagnostic {
+    /// Stable machine-readable code.
+    pub code: &'static str,
+    /// Whether the position counts as successful evidence (held, or a justified exclusion).
+    pub evidenced: bool,
+    /// What happened and what to do about it.
+    pub message: String,
+}
+
+impl CatalogPropertyPosition {
+    /// Explain this position. Missing observations and missing evaluations are distinct from
+    /// each other and from held results; none of them is reported as a successful check.
+    pub fn diagnostic(&self) -> PositionDiagnostic {
+        use RequiredPropertyOutcome::{Held, Inapplicable, Missing, Unknown, Violated};
+        let step = self.step_index;
+        let (code, evidenced, message) = match &self.outcome {
+            Held => (
+                "held",
+                true,
+                format!("step {step}: an applicable check ran and held"),
+            ),
+            Violated { observed } => (
+                "violated",
+                false,
+                format!("step {step}: the property was violated: {observed}"),
+            ),
+            Inapplicable { reason } if self.excluded => (
+                "excluded",
+                true,
+                format!(
+                    "step {step}: excluded by the declaration because {}; this is not a held result",
+                    reason.as_deref().unwrap_or_default().trim()
+                ),
+            ),
+            Inapplicable { reason }
+                if reason.as_deref().is_none_or(|text| text.trim().is_empty()) =>
+            {
+                (
+                    "inapplicable_without_reason",
+                    false,
+                    format!(
+                        "step {step}: the check did not apply but the producer gave no reason, so it cannot be excluded; record the unmet precondition"
+                    ),
+                )
+            }
+            Inapplicable { reason } => (
+                "inapplicable_not_allowed",
+                false,
+                format!(
+                    "step {step}: the check did not apply ({}) but the declaration does not allow exclusions; allow inapplicability or change the declared position",
+                    reason.as_deref().unwrap_or_default().trim()
+                ),
+            ),
+            Missing if self.absence_reason == Some(CatalogPositionGap::ObservationMissing) => (
+                "observation_missing",
+                false,
+                format!(
+                    "step {step}: the trace has no step at this position; the run ended early or the position is declared past its end"
+                ),
+            ),
+            Missing => (
+                "evaluation_missing",
+                false,
+                format!(
+                    "step {step}: the step was observed but no verdict was recorded; re-evaluate with a registry that declares this property"
+                ),
+            ),
+            Unknown { reason } => {
+                let (code, hint) = match reason.as_str() {
+                    "definition_unresolved" => (
+                        "unknown_definition_unresolved",
+                        "the saved evidence names no resolvable definition; the verdict cannot be trusted",
+                    ),
+                    "definition_version_unknown" => (
+                        "unknown_definition_version_unknown",
+                        "the registry has the property but not the declared definition version",
+                    ),
+                    "definition_ambiguous" => (
+                        "unknown_definition_ambiguous",
+                        "more than one registered definition matches; register exactly one",
+                    ),
+                    _ => ("unknown", "the verdict could not be established"),
+                };
+                (code, false, format!("step {step}: {hint} ({reason})"))
+            }
+        };
+        PositionDiagnostic {
+            code,
+            evidenced,
+            message,
+        }
+    }
+}
+
 /// The kind of missing evidence at a declared position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
