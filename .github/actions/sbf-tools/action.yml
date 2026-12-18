@@ -1,0 +1,70 @@
+name: SBF build tools
+description: >
+  Install cargo-build-sbf and the Solana platform tools from separate immutable caches keyed only
+  by their pinned version or checksum, then verify them. Pull request runs restore caches and
+  never write them. Only the default branch saves.
+inputs:
+  cargo-build-sbf-version:
+    required: true
+  platform-tools-version:
+    required: true
+  platform-tools-sha256:
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Restore the cargo-build-sbf cache
+      id: sbf
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.cargo/bin/cargo-build-sbf
+        key: tool-cargo-build-sbf-${{ inputs.cargo-build-sbf-version }}-rust1.99.0-${{ runner.os }}-${{ runner.arch }}
+    - name: Install cargo-build-sbf ${{ inputs.cargo-build-sbf-version }}
+      shell: bash
+      run: |
+        set -eu
+        if ! cargo-build-sbf --version 2>/dev/null | grep -qF "${{ inputs.cargo-build-sbf-version }}"; then
+          cargo install cargo-build-sbf --version "${{ inputs.cargo-build-sbf-version }}" --locked
+        fi
+        cargo-build-sbf --version
+    - name: Save the cargo-build-sbf cache
+      if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.sbf.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/.cargo/bin/cargo-build-sbf
+        key: tool-cargo-build-sbf-${{ inputs.cargo-build-sbf-version }}-rust1.99.0-${{ runner.os }}-${{ runner.arch }}
+
+    - name: Restore the platform-tools cache
+      id: platform
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.cache/solana/${{ inputs.platform-tools-version }}
+        key: tool-platform-tools-${{ inputs.platform-tools-version }}-${{ inputs.platform-tools-sha256 }}
+    - name: Install Solana platform-tools ${{ inputs.platform-tools-version }} (checksum verified)
+      shell: bash
+      env:
+        VERSION: ${{ inputs.platform-tools-version }}
+        EXPECTED_SHA256: ${{ inputs.platform-tools-sha256 }}
+      run: |
+        set -eu
+        dir="$HOME/.cache/solana/$VERSION/platform-tools"
+        marker="$HOME/.cache/solana/$VERSION/verified-sha256"
+        # A restored cache is used only when it records the pinned checksum of the archive it was
+        # extracted from and holds the compiler. Otherwise the archive is downloaded and verified.
+        if [ -x "$dir/rust/bin/rustc" ] && [ "$(cat "$marker" 2>/dev/null)" = "$EXPECTED_SHA256" ]; then
+          echo "platform-tools $VERSION restored, recorded checksum matches the pin"
+        else
+          rm -rf "$HOME/.cache/solana/$VERSION"
+          curl -fsSL -o /tmp/pt.tar.bz2 "https://github.com/anza-xyz/platform-tools/releases/download/$VERSION/platform-tools-linux-x86_64.tar.bz2"
+          echo "$EXPECTED_SHA256  /tmp/pt.tar.bz2" | sha256sum -c -
+          mkdir -p "$dir"
+          tar xjf /tmp/pt.tar.bz2 -C "$dir"
+          echo "$EXPECTED_SHA256" > "$marker"
+        fi
+        test -x "$dir/rust/bin/rustc"
+    - name: Save the platform-tools cache
+      if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.platform.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/.cache/solana/${{ inputs.platform-tools-version }}
+        key: tool-platform-tools-${{ inputs.platform-tools-version }}-${{ inputs.platform-tools-sha256 }}

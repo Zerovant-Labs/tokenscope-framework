@@ -173,3 +173,33 @@ a sanitizer request as unverified and exits 3 without running. A recorded Addres
 with `nightly-2026-12-15`, its isolated installation steps and its limits are in the
 [fuzzing guide](../fuzz/README.md#compatible-sanitizer-setup-v13). The hosted CI smoke test remains a 30 second stable
 SanitizerCoverage run without a sanitizer.
+
+## Local verification and CI job selection
+
+Verify once locally, then push once. `scripts/verify-local.sh` runs the same checks as CI:
+
+| Command | What it runs |
+|---|---|
+| `scripts/verify-local.sh fast [--base REF]` | fmt, clippy and tests for the crates changed since `REF` (default `origin/main`), their staged and untracked files included, and every crate that depends on them. Any root, fixture, program, script, workflow, toolchain or dependency input widens it to the workspace |
+| `scripts/verify-local.sh full` | The CI `framework` job: fmt, clippy, build, workspace tests, the `sbf-coverage` test and the fuzz smoke test |
+| `scripts/verify-local.sh tools [--install]` | Reports the pinned tools. Installs only what is missing, and only with `--install` |
+| `scripts/verify-local.sh install-hook` | Opt in to a pre-push hook that runs `fast`. Never installed automatically, never overwrites another hook |
+
+CI selects jobs from the change. The classifier and the affected-crate script run from the base branch, so a change
+cannot narrow its own verification. Anything uncertain runs everything, and the required `gate` fails when a job that
+was needed did not succeed.
+
+| Change | Jobs |
+|---|---|
+| Documentation no source reads | `classify`, `gate` |
+| A push to `main` of a tree whose pull request already passed `gate` | `classify`, `gate` |
+| Crate source only | `classify`, `framework` (fmt, clippy and tests for the changed crates and their dependents), `gate` |
+| `tokenscope-model`, `fuzz/`, `scripts/fuzz.sh`, fuzz harness, root manifest or lock | the above plus the fuzz smoke test (critical path) |
+| Fixtures, programs, scripts, `.cargo/`, workflows, or a root input | `framework` for the whole workspace |
+| Any `Cargo.toml`, `Cargo.lock`, toolchain file, `.cargo/`, `.github/` or `scripts/ci-*` change | the above plus `audit` |
+| Weekly schedule | `audit`, every fuzz target, and a refresh of the tool caches |
+
+`cargo-build-sbf`, the Solana platform tools and `cargo-audit` have separate caches keyed only by their pinned
+version or checksum. Pull requests restore them and never write them. Only runs on `main` save. The platform
+tools are used from a cache only when it records the pinned archive checksum, and are otherwise downloaded and
+verified as before.
