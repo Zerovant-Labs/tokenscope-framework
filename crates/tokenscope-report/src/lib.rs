@@ -995,6 +995,67 @@ fn build_report_from(report: &CampaignReport<'_>) -> Report {
     }
 }
 
+/// The runtime identity an assurance statement about one run is keyed to.
+///
+/// Implements the S13 replacement proposal adopted by the owner's delegate (see
+/// `docs/specifications/runtime-keyed-assurance.md`). Derived on read; nothing is persisted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssuranceScope {
+    /// The run records its runtime and the dependency lock it was built with.
+    Scoped {
+        /// Runtime name.
+        runtime_name: String,
+        /// Immutable runtime version.
+        runtime_version: String,
+        /// SHA-256 of the build-time dependency lockfile.
+        dependency_lock_sha256: String,
+    },
+    /// A statement about this run holds for no stated runtime.
+    Unscoped(UnscopedReason),
+}
+
+/// Why a run's statements are not keyed to a runtime identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnscopedReason {
+    /// The run has no trace (setup failed), so nothing was executed.
+    NoTrace,
+    /// The trace records no execution environment (an older producer).
+    NoEnvironment,
+    /// The environment records the runtime as something other than observed.
+    RuntimeNotObserved,
+    /// The runtime is observed but the dependency lock is not recorded.
+    LockNotRecorded,
+}
+
+/// Key a run's assurance to the exact runtime it was measured on. A statement is scoped only
+/// when both the runtime identity and the dependency lock are recorded; anything else is
+/// unscoped and says why. Unscoped never means a different runtime would behave the same.
+pub fn assurance_scope(run: &RunRecord) -> AssuranceScope {
+    let Some(trace) = &run.trace else {
+        return AssuranceScope::Unscoped(UnscopedReason::NoTrace);
+    };
+    let Some(environment) = &trace.environment else {
+        return AssuranceScope::Unscoped(UnscopedReason::NoEnvironment);
+    };
+    let Some(runtime) = environment.runtime.value() else {
+        return AssuranceScope::Unscoped(UnscopedReason::RuntimeNotObserved);
+    };
+    match trace
+        .provenance
+        .as_ref()
+        .map(|p| &p.runtime_dependency_lock_sha256)
+    {
+        Some(lock) if lock.len() == 64 && lock.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            AssuranceScope::Scoped {
+                runtime_name: runtime.name.clone(),
+                runtime_version: runtime.version.clone(),
+                dependency_lock_sha256: lock.clone(),
+            }
+        }
+        _ => AssuranceScope::Unscoped(UnscopedReason::LockNotRecorded),
+    }
+}
+
 /// Render the JSON report.
 pub fn render_json(c: &Campaign) -> String {
     render_json_from(&CampaignReport::new(c))
