@@ -9,9 +9,9 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 use spl_token_2022_interface::{
     extension::{
-        BaseStateWithExtensions, ExtensionType, default_account_state, group_member_pointer,
-        group_pointer, interest_bearing_mint, metadata_pointer, mint_close_authority, pausable,
-        scaled_ui_amount, transfer_fee, transfer_hook,
+        BaseStateWithExtensions, ExtensionType, confidential_transfer, default_account_state,
+        group_member_pointer, group_pointer, interest_bearing_mint, metadata_pointer,
+        mint_close_authority, pausable, scaled_ui_amount, transfer_fee, transfer_hook,
     },
     instruction as token_ix,
     state::{AccountState, Mint},
@@ -81,6 +81,13 @@ pub enum MintExt {
         /// Address holding the member.
         member_address: Option<Pubkey>,
     },
+    /// `ConfidentialTransferMint` with the harness payer as authority and no auditor key. This
+    /// only initializes the mint configuration. It generates no proof and enables no
+    /// confidential transfer.
+    ConfidentialTransferMint {
+        /// Whether newly configured accounts need no authority approval.
+        auto_approve_new_accounts: bool,
+    },
 }
 
 impl MintExt {
@@ -99,6 +106,7 @@ impl MintExt {
             Self::MetadataPointer { .. } => ExtensionType::MetadataPointer,
             Self::GroupPointer { .. } => ExtensionType::GroupPointer,
             Self::GroupMemberPointer { .. } => ExtensionType::GroupMemberPointer,
+            Self::ConfidentialTransferMint { .. } => ExtensionType::ConfidentialTransferMint,
         }
     }
 
@@ -171,6 +179,15 @@ impl MintExt {
                 mint,
                 *authority,
                 *member_address,
+            ),
+            Self::ConfidentialTransferMint {
+                auto_approve_new_accounts,
+            } => confidential_transfer::instruction::initialize_mint(
+                &token,
+                mint,
+                Some(*payer),
+                *auto_approve_new_accounts,
+                None,
             ),
         };
         ix.map_err(|e| ExecError::Setup {
@@ -842,5 +859,108 @@ impl Harness {
         let have = self.lamports_of(address).unwrap_or(0);
         let need = self.rent_exempt_balance(new_len).saturating_sub(have);
         solana_system_interface::instruction::transfer(&self.payer(), address, need)
+    }
+}
+
+/// Public configuration of a `ConfidentialTransferMint`. Only plain configuration fields are
+/// decoded. Nothing here reads, derives or recovers an encrypted amount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfidentialMintView {
+    /// Authority that can change the configuration and approve accounts, if any.
+    pub authority: Option<Pubkey>,
+    /// Whether newly configured accounts need no approval.
+    pub auto_approve_new_accounts: bool,
+    /// Whether an auditor ElGamal public key is set.
+    pub auditor_elgamal_pubkey_set: bool,
+}
+
+/// Public configuration of a `ConfidentialTransferAccount`. Encrypted balances and the
+/// decryptable balance are deliberately not decoded. The token account's `amount` is only the
+/// public balance and does not include them, so the account's total amount is unobservable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfidentialAccountView {
+    /// Whether the mint authority has approved the account for confidential use.
+    pub approved: bool,
+    /// Whether an ElGamal public key is set (non-zero bytes).
+    pub elgamal_pubkey_set: bool,
+    /// Whether the account accepts confidential credits.
+    pub allow_confidential_credits: bool,
+    /// Whether the account accepts non-confidential credits.
+    pub allow_non_confidential_credits: bool,
+    /// Pending confidential credits received so far.
+    pub pending_balance_credit_counter: u64,
+    /// Credits allowed before the pending balance must be applied.
+    pub maximum_pending_balance_credit_counter: u64,
+}
+
+/// Decode a mint's `ConfidentialTransferMint` configuration. `Ok(None)` means the extension is
+/// absent. `Err` means the data could not be decoded, which is not the same as absent.
+pub fn confidential_mint_view(data: &[u8]) -> Result<Option<ConfidentialMintView>, String> {
+    use spl_token_2022_interface::extension::StateWithExtensions;
+    let state = StateWithExtensions::<Mint>::unpack(data).map_err(|e| e.to_string())?;
+    // A mint with no extension area reports no types. Lookup by type alone would call that
+    // "invalid data", so absence is decided from the listed types, and only a listed extension
+    // that fails to decode is an error.
+    let types = state.get_extension_types().map_err(|e| e.to_string())?;
+    if !types.contains(&ExtensionType::ConfidentialTransferMint) {
+        return Ok(None);
+    }
+    let config = state
+        .get_extension::<confidential_transfer::ConfidentialTransferMint>()
+        .map_err(|e| e.to_string())?;
+    Ok(Some(ConfidentialMintView {
+        authority: Option::<Pubkey>::from(config.authority),
+        auto_approve_new_accounts: bool::from(config.auto_approve_new_accounts),
+        auditor_elgamal_pubkey_set: config.auditor_elgamal_pubkey.get().is_some(),
+    }))
+}
+
+/// Decode a token account's `ConfidentialTransferAccount` configuration. `Ok(None)` means the
+/// extension is absent. `Err` means the data could not be decoded and must not be read as absent.
+pub fn confidential_account_view(data: &[u8]) -> Result<Option<ConfidentialAccountView>, String> {
+    use spl_token_2022_interface::{extension::StateWithExtensions, state::Account};
+    let state = StateWithExtensions::<Account>::unpack(data).map_err(|e| e.to_string())?;
+    let types = state.get_extension_types().map_err(|e| e.to_string())?;
+    if !types.contains(&ExtensionType::ConfidentialTransferAccount) {
+        return Ok(None);
+    }
+    let config = state
+        .get_extension::<confidential_transfer::ConfidentialTransferAccount>()
+        .map_err(|e| e.to_string())?;
+    Ok(Some(ConfidentialAccountView {
+        approved: bool::from(config.approved),
+        elgamal_pubkey_set: config.elgamal_pubkey.0.iter().any(|b| *b != 0),
+        allow_confidential_credits: bool::from(config.allow_confidential_credits),
+        allow_non_confidential_credits: bool::from(config.allow_non_confidential_credits),
+        pending_balance_credit_counter: u64::from(config.pending_balance_credit_counter),
+        maximum_pending_balance_credit_counter: u64::from(
+            config.maximum_pending_balance_credit_counter,
+        ),
+    }))
+}
+
+impl Harness {
+    /// The mint's confidential-transfer configuration, or `None` without the extension.
+    pub fn mint_confidential_transfer(
+        &self,
+        mint: &Pubkey,
+    ) -> Result<Option<ConfidentialMintView>, ExecError> {
+        let account = self.raw_account(mint)?;
+        confidential_mint_view(&account.data).map_err(|detail| ExecError::Decode {
+            account: mint.to_string(),
+            detail,
+        })
+    }
+
+    /// The token account's confidential-transfer configuration, or `None` without the extension.
+    pub fn account_confidential_transfer(
+        &self,
+        account: &Pubkey,
+    ) -> Result<Option<ConfidentialAccountView>, ExecError> {
+        let raw = self.raw_account(account)?;
+        confidential_account_view(&raw.data).map_err(|detail| ExecError::Decode {
+            account: account.to_string(),
+            detail,
+        })
     }
 }

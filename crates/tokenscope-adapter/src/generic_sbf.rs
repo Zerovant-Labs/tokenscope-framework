@@ -430,6 +430,25 @@ fn absent_like(present: &AccountInspection) -> AccountInspection {
     }
 }
 
+/// Flow kind for a token account's balance. An account that carries a confidential-transfer
+/// extension has a total amount that cannot be observed, because its encrypted balances are not
+/// decoded, so its public amount is reported as `balance_unobservable` rather than `balance`.
+/// Data that cannot be decoded is treated the same way: only a decoded account without the
+/// extension is an ordinary balance. No proof is generated and no encrypted amount is read.
+pub fn balance_flow_kind(before: &[u8], after: &[u8]) -> &'static str {
+    let observable = |data: &[u8]| {
+        matches!(
+            tokenscope_executor::confidential_account_view(data),
+            Ok(None)
+        )
+    };
+    if observable(before) && observable(after) {
+        "balance"
+    } else {
+        tokenscope_model::UNOBSERVABLE_BALANCE_KIND
+    }
+}
+
 fn read_u64_le(data: &[u8], offset: usize) -> Option<u64> {
     let slice = data.get(offset..offset.checked_add(8)?)?;
     let mut buf = [0u8; 8];
@@ -1168,7 +1187,7 @@ impl GenericSbfSession {
                     before: i128::from(bt.amount),
                     after: i128::from(at.amount),
                     delta: i128::from(at.amount) - i128::from(bt.amount),
-                    kind: "balance".to_string(),
+                    kind: balance_flow_kind(&b.data, &a.data).to_string(),
                 });
                 if let (Some(bw), Some(aw)) = (bt.withheld, at.withheld)
                     && bw != aw

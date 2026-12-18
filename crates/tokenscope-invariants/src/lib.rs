@@ -1008,6 +1008,30 @@ const NOT_A_DEPOSIT: &str = "the step action is not a deposit";
 const NOT_A_NONZERO_DEPOSIT: &str = "the step action is not a non-zero deposit";
 const NO_REJECTION_REQUIRED: &str = "the step action does not require rejection";
 
+const UNOBSERVABLE_AMOUNT: &str =
+    "a token amount in this step is confidential and not observable, so no amount check can hold";
+
+/// The built-ins whose verdict depends on observed token amounts.
+const AMOUNT_INVARIANTS: [&str; 7] = [
+    "INV-ACCT-001",
+    "INV-SOLV-001",
+    "INV-CONS-001",
+    "INV-CUST-001",
+    "INV-ZERO-001",
+    "INV-DILUT-001",
+    "INV-SYMM-001",
+];
+
+/// Whether a step observed a token account whose amount cannot be observed. An amount check
+/// on such a step is not applicable, and never held.
+fn has_unobservable_amount(step: &StepRecord) -> bool {
+    step.observation.as_ref().is_some_and(|obs| {
+        obs.value_flows
+            .iter()
+            .any(|flow| flow.kind == tokenscope_model::UNOBSERVABLE_BALANCE_KIND)
+    })
+}
+
 fn d(after: u64, before: u64) -> i128 {
     i128::from(after) - i128::from(before)
 }
@@ -1860,6 +1884,11 @@ impl BuiltinInvariant {
         match trace.observation_model {
             ObservationModel::Escrow => (self.escrow_check)(step),
             ObservationModel::Generic => {
+                // First, so the recorded reason is the real cause: the unobservable flow also
+                // fails the trace-level gates below, which would otherwise give no reason.
+                if AMOUNT_INVARIANTS.contains(&self.def.id) && has_unobservable_amount(step) {
+                    return Err(Some(UNOBSERVABLE_AMOUNT));
+                }
                 (self.generic_applicable)(trace)?;
                 (self.generic_check)(step)
             }

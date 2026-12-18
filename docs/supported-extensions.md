@@ -63,8 +63,8 @@ inconclusive or failed. [Profile specification](specifications/compatibility-pro
 | 1 | TransferFeeConfig | Mint | Supported | Fee arithmetic, authority, epoch delay, harvest, withdrawal | [transfer_fee.rs](../crates/tokenscope-executor/tests/transfer_fee.rs) |
 | 2 | TransferFeeAmount | Account | Supported | Withheld amount as derived account state | [transfer_fee.rs](../crates/tokenscope-executor/tests/transfer_fee.rs) |
 | 3 | MintCloseAuthority | Mint | Supported | Supply above zero denies closure (`MintHasSupply`, 28), a wrong or unsigned authority is denied, an empty mint closes with its lamports moving to the destination, and rotation and clearing are verified. A mint without the extension cannot close | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
-| 4 | ConfidentialTransferMint | Mint | Unsupported | No builder and no behavior test. The pinned ELF accepts the initializer alone, which is the only observation | [Not supported](#not-supported-no-claim-is-made) |
-| 5 | ConfidentialTransferAccount | Account | Unsupported | No builder, no test | Same |
+| 4 | ConfidentialTransferMint | Mint | Unsupported | Configuration only. A builder initializes the mint with the payer as authority and no auditor key, and a decoder reads authority, auto-approve and whether an auditor key is set ([ext_confidential.rs](../crates/tokenscope-executor/tests/ext_confidential.rs), X23). No confidential transfer, proof or amount is observed | [Not supported](#not-supported-no-claim-is-made) |
+| 5 | ConfidentialTransferAccount | Account | Unsupported | The pinned runtime lists the extension only after `ConfigureAccount`, which needs a proof this framework does not generate. A decoder reads public configuration of a synthetic account. Any account carrying it has an unobservable total amount ([S12](specifications/unobservable-amounts.md)) | Same |
 | 6 | DefaultAccountState | Mint | Supported | Frozen and initialized defaults, update, thaw, authority rotation and renunciation, and fee and pause compositions | [ext_default_state.rs](../crates/tokenscope-executor/tests/ext_default_state.rs) |
 | 7 | ImmutableOwner | Account | Supported | `SetAuthority(AccountOwner)` is denied (`ImmutableOwner`, 34) with a mutable control that succeeds. Also forced on accounts of `NonTransferable` mints. Cannot be added after `InitializeAccount3` | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
 | 8 | MemoTransfer | Account | Supported | Direct top-level ordering and rollback. A memo CPI at the transfer's stack height is untested | [ext_memo_transfer.rs](../crates/tokenscope-executor/tests/ext_memo_transfer.rs) |
@@ -75,7 +75,7 @@ inconclusive or failed. [Profile specification](specifications/compatibility-pro
 | 13 | NonTransferableAccount | Account | Supported | Derived from the mint by the harness | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
 | 14 | TransferHook | Mint | Supported | Fixture hook only. Two validation-list layouts supported (static counter, literal-seed PDA counter) and seven classified unsupported. Third-party hook programs are not exercised | [ext_transfer_hook.rs](../crates/tokenscope-executor/tests/ext_transfer_hook.rs) |
 | 15 | TransferHookAccount | Account | Supported | The `transferring` flag, observed through the fixture hook | [ext_transfer_hook.rs](../crates/tokenscope-executor/tests/ext_transfer_hook.rs) |
-| 16 | ConfidentialTransferFeeConfig | Mint | Unsupported | No builder, no test | [Not supported](#not-supported-no-claim-is-made) |
+| 16 | ConfidentialTransferFeeConfig | Mint | Unsupported | Initializer probed with a placeholder all-zero ElGamal key ([ext_confidential.rs](../crates/tokenscope-executor/tests/ext_confidential.rs), X24). Initialization is observed. No fee behavior is | [Not supported](#not-supported-no-claim-is-made) |
 | 17 | ConfidentialTransferFeeAmount | Account | Unsupported | No builder, no test | Same |
 | 18 | MetadataPointer | Mint | Supported | Pointer state and authority only | [ext_pointers.rs](../crates/tokenscope-executor/tests/ext_pointers.rs) |
 | 19 | TokenMetadata | Mint | Supported | Record contents, update authority, additional keys and immutability on the mint, independent of the pointer. `Emit` is untested | [ext_pointers.rs](../crates/tokenscope-executor/tests/ext_pointers.rs) |
@@ -83,7 +83,7 @@ inconclusive or failed. [Profile specification](specifications/compatibility-pro
 | 21 | TokenGroup | Mint | Supported | Size and maximum size, update authority and immutability. Observed: a group initializes when its pointer names another address | [ext_pointers.rs](../crates/tokenscope-executor/tests/ext_pointers.rs) |
 | 22 | GroupMemberPointer | Mint | Supported | Pointer state and authority only | [ext_pointers.rs](../crates/tokenscope-executor/tests/ext_pointers.rs) |
 | 23 | TokenGroupMember | Mint | Supported | Member numbering, double-join denial, full and immutable group denials. Member removal has no instruction and is untested | [ext_pointers.rs](../crates/tokenscope-executor/tests/ext_pointers.rs) |
-| 24 | ConfidentialMintBurn | Mint | Unsupported | No builder, no test | [Not supported](#not-supported-no-claim-is-made) |
+| 24 | ConfidentialMintBurn | Mint | Unsupported | Initializer probed with placeholder values ([ext_confidential.rs](../crates/tokenscope-executor/tests/ext_confidential.rs), X24). Initialization is observed. No mint or burn behavior is | [Not supported](#not-supported-no-claim-is-made) |
 | 25 | ScaledUiAmount | Mint | Supported | Raw-to-display truncation toward zero, scheduled multiplier at its effective timestamp (inclusive), non-inverse reverse conversion, authority denial and the prohibited combination | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
 | 26 | Pausable | Mint | Supported | Transfer, mint and burn policy, pause-authority rotation and renunciation (renouncing while paused leaves the mint permanently paused) | [ext_pausable.rs](../crates/tokenscope-executor/tests/ext_pausable.rs) |
 | 27 | PausableAccount | Account | Supported | Derived from the mint by the harness | [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
@@ -97,9 +97,9 @@ and `MintPaddingTest` are padding and test values, not issuer extensions, and ar
 | Configuration | Basis |
 |---|---|
 | `ScaledUiAmount` with `InterestBearingConfig` | Observed: the pinned runtime rejects `InitializeMint2` with `InvalidExtensionCombination` (51), and the interface rule agrees. [ext_compat.rs](../crates/tokenscope-executor/tests/ext_compat.rs) |
-| `ConfidentialTransferFeeConfig` without both `TransferFeeConfig` and `ConfidentialTransferMint` | Interface rule only. Runtime rejection is untested |
+| `ConfidentialTransferFeeConfig` without both `TransferFeeConfig` and `ConfidentialTransferMint` | Observed: the pinned runtime rejects `InitializeMint2` with `InvalidExtensionCombination` (51) alone, with only the fee, and with only the confidential mint, and the interface rule agrees. [ext_confidential.rs](../crates/tokenscope-executor/tests/ext_confidential.rs) |
 | `TransferFeeConfig` with `ConfidentialTransferMint` and no `ConfidentialTransferFeeConfig` | Observed: the pinned runtime rejects `InitializeMint2` with `InvalidExtensionCombination` (51), and the interface rule agrees. [probe](../crates/tokenscope-executor/tests/ext_compat.rs) |
-| `ConfidentialMintBurn` without `ConfidentialTransferMint` | Interface rule only. Runtime rejection is untested |
+| `ConfidentialMintBurn` without `ConfidentialTransferMint` | Observed: the pinned runtime rejects `InitializeMint2` with `InvalidExtensionCombination` (51), and the interface rule agrees. [ext_confidential.rs](../crates/tokenscope-executor/tests/ext_confidential.rs) |
 
 Inconclusive: `NonTransferable` with `ConfidentialTransferMint` and no `ConfidentialMintBurn`. Interface 3.1.2
 forbids it, yet the pinned ELF accepts the mint. The sources disagree, so the pair is neither prohibited nor
@@ -120,7 +120,9 @@ Run `cargo test -p tokenscope-executor --test ext_compat x26`.
 | All 66 pairs of the 12 builder-backed mint extensions (TransferFeeConfig, TransferHook, DefaultAccountState, Pausable, PermanentDelegate, NonTransferable, MintCloseAuthority, InterestBearingConfig, ScaledUiAmount, MetadataPointer, GroupPointer, GroupMemberPointer) | 65 accepted, each reporting exactly its two extensions. 1 rejected: `InterestBearingConfig` + `ScaledUiAmount` (`InvalidExtensionCombination`, 51). The runtime result equals the interface rule for every pair | `x26_pairwise_matrix_matches_the_interface_rule_on_the_pinned_runtime` |
 | `TransferFeeConfig` + `ConfidentialTransferMint` | Rejected at `InitializeMint2` (51). Prohibited | `x26_probes_without_builders_on_the_pinned_runtime` |
 | `NonTransferable` + `ConfidentialTransferMint` | Accepted by the ELF, forbidden by the interface. Inconclusive | Same |
-| `ConfidentialTransferMint` alone | Initializer accepted. No behavior observed | Same |
+| `ConfidentialTransferMint` alone | Initializer accepted. Configuration decodes (X23). No transfer behavior observed | Same, and `x23_*` |
+| `TransferFeeConfig` + `ConfidentialTransferMint` + `ConfidentialTransferFeeConfig` | Initialized with placeholder keys. Initialization only | `x24_interface_only_confidential_rules_match_the_pinned_runtime_on_this_identity` |
+| `ConfidentialTransferMint` + `ConfidentialMintBurn`, with and without `NonTransferable` | Initialized with placeholder values. Initialization only. This also shows the pinned ELF accepts `NonTransferable` + `ConfidentialTransferMint` when `ConfidentialMintBurn` is present, as the interface requires | Same |
 | `PermissionedBurn` alone | Initializer rejected, `InvalidInstruction` (12) | Same |
 | Named combinations in [Extension compatibility](#extension-compatibility-and-configuration-failures) and the 5-extension, fee+hook+default-state+pausable+permanent-delegate mint | Accepted, extension set reported exactly | `valid_combinations_initialize_and_report_exactly_their_extensions` |
 
@@ -130,7 +132,7 @@ authorities behave correctly together. Behavior across a pair is supported only 
 hook, memo with CPI, and delegate CPI under CPI Guard).
 
 Untested: every combination of three or more extensions other than the named sets above, mint extensions with different authorities or non-default parameters,
-and all confidential extension combinations other than the two probes. The `round3` composition test needs the
+and all confidential extension combinations other than those named above. The `round3` composition test needs the
 forwarder fixture. It requires `scripts/build-programs.sh` and was not run for this recording.
 
 ### Not yet classified
@@ -513,7 +515,7 @@ acceptance of the implementing task; acceptance is recorded separately, and this
 | TokenGroup, TokenGroupMember | Size limits, numbering, immutability | 3406457176 to 3406457181, 22, 51 | Measured (X22) |
 | All 66 pairs of the 12 builder-backed mint extensions | 65 accepted, 1 rejected | `InvalidExtensionCombination` 51 | Measured |
 | Combinations of three or more extensions beyond the named sets | Untested | Not applicable | Not measured |
-| Confidential transfer extensions, `PermissionedBurn` | Unsupported | `InvalidInstruction` 12 for `PermissionedBurn` | Unsupported (inventory) |
+| Confidential transfer extensions, `PermissionedBurn` | Unsupported for behavior. Mint configuration decodes (X23). Initialization and combination rules observed (X24) | `InvalidExtensionCombination` 51 for the three interface-only rules, `InvalidInstruction` 12 for `PermissionedBurn` | Measured for configuration and initialization only. Unsupported for transfers, fees, mint and burn |
 
 Official constraints tracked. These come from `check_for_invalid_mint_extension_combinations` in interface
 3.1.2 and are compared with the runtime in the composition matrix:
@@ -522,8 +524,8 @@ Official constraints tracked. These come from `check_for_invalid_mint_extension_
 |---|---|
 | `ScaledUiAmount` with `InterestBearingConfig` is invalid | Rejected, 51. Interface and runtime agree |
 | `TransferFeeConfig` with `ConfidentialTransferMint` needs `ConfidentialTransferFeeConfig` | Rejected, 51. Agree |
-| `ConfidentialTransferFeeConfig` needs both `TransferFeeConfig` and `ConfidentialTransferMint` | Runtime rejection untested |
-| `ConfidentialMintBurn` needs `ConfidentialTransferMint` | Runtime rejection untested |
+| `ConfidentialTransferFeeConfig` needs both `TransferFeeConfig` and `ConfidentialTransferMint` | Rejected, 51. Agree (X24) |
+| `ConfidentialMintBurn` needs `ConfidentialTransferMint` | Rejected, 51. Agree (X24) |
 | `NonTransferable` with `ConfidentialTransferMint` needs `ConfidentialMintBurn` | ELF accepts. Inconclusive |
 | `NonTransferable` with `TransferFeeConfig` is not forbidden | ELF accepts. The Solana docs example calling it invalid does not match |
 

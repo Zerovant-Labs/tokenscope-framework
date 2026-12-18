@@ -11,7 +11,10 @@ mod harness;
 mod hook;
 
 pub use error::ExecError;
-pub use extensions::{MintExt, MintPlan};
+pub use extensions::{
+    ConfidentialAccountView, ConfidentialMintView, MintExt, MintPlan, confidential_account_view,
+    confidential_mint_view,
+};
 pub use forwarder::{demo_forwarder_program_id, forward_instruction};
 pub use harness::{
     AccountInspection, ExecReport, Harness, PointerView, SvmSnapshot, TokenAccountView,
