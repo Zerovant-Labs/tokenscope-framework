@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Decide how much CI a change needs. Anything uncertain is `full`.
 
-Writes `mode` and `snapshot` to GITHUB_OUTPUT. CI runs the base branch's copy of this file, so a
+Writes `mode`, `snapshot` and `audit` to GITHUB_OUTPUT. `audit=false` is written only for a `full`
+change that touched no dependency, toolchain, workflow or CI-script input. CI runs the base branch's copy of this file, so a
 change cannot reclassify itself.
 
   docs      only documentation changed
@@ -86,6 +87,21 @@ def public_inputs_match():
             and pins["scan"]["rev"] == snapshot["scan_rev"])
 
 
+# Inputs the dependency audit reads, or that change what it checks. Anything else cannot change an
+# advisory result, and the weekly scheduled run audits the default branch regardless.
+AUDIT_NAMES = ("Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "rust-toolchain", "deny.toml",
+               "audit.toml")
+AUDIT_PREFIXES = (".cargo/", ".github/", "scripts/ci-", "integration/")
+
+
+def audit_needed(changed):
+    """Whether the dependency audit must run. Uncertain means yes."""
+    if not changed:
+        return True
+    return any(PurePosixPath(path).name in AUDIT_NAMES or path.startswith(AUDIT_PREFIXES)
+               for path, _ in changed)
+
+
 def classify(event):
     if event == "schedule":
         return "audit", False
@@ -102,15 +118,26 @@ def classify(event):
     return ("full" if public_inputs_match() else "private"), snapshot
 
 
+def audit_flag(event):
+    """`true` unless a pull request or push changed nothing the audit reads."""
+    if event not in ("pull_request", "push"):
+        return True
+    try:
+        return audit_needed(changes())
+    except Exception:  # fail closed
+        return True
+
+
 def main():
     try:
         mode, snapshot = classify(os.environ.get("GITHUB_EVENT_NAME", ""))
     except Exception as error:  # fail closed
         print(f"::warning::classification failed, running everything: {error}")
         mode, snapshot = "full", True
-    print(f"mode={mode} snapshot={str(snapshot).lower()}")
+    audit = True if mode != "full" else audit_flag(os.environ.get("GITHUB_EVENT_NAME", ""))
+    print(f"mode={mode} snapshot={str(snapshot).lower()} audit={str(audit).lower()}")
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        output.write(f"mode={mode}\nsnapshot={str(snapshot).lower()}\n")
+        output.write(f"mode={mode}\nsnapshot={str(snapshot).lower()}\naudit={str(audit).lower()}\n")
 
 
 if __name__ == "__main__":

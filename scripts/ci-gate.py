@@ -29,6 +29,12 @@ def main():
     required = set()
     if mode == "full":
         required = set(results)
+        # The scheduled-only job never runs on a change. If it did run, a failure still fails below.
+        required.discard("scheduled")
+        # Only an explicit `false` from the classifier excuses the audit. A missing or any other
+        # value (an older classifier) keeps it required, so an absent output fails closed.
+        if classify["outputs"].get("audit") == "false":
+            required.discard("audit")
         if "snapshot" in required and classify["outputs"].get("snapshot") != "true":
             required.discard("snapshot")
     elif mode in ("private", "audit"):
