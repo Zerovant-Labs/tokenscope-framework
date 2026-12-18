@@ -71,6 +71,10 @@ pub const MAX_CAMPAIGN_JOBS: usize = 16;
 pub struct Replay {
     /// Whether the finding's invariant was violated again.
     pub reproduced: bool,
+    /// Whether this engine's registry contains the finding's invariant. When `false`,
+    /// `reproduced == false` means the invariant was never evaluated, not that the
+    /// finding no longer occurs. Replay with the catalog the finding was recorded under.
+    pub invariant_registered: bool,
     /// The replayed run.
     pub run: RunRecord,
 }
@@ -524,7 +528,16 @@ impl Engine {
             .findings
             .iter()
             .any(|f| f.invariant_id == finding.invariant_id);
-        Replay { reproduced, run }
+        let invariant_registered = self
+            .registry
+            .catalog()
+            .iter()
+            .any(|def| def.id == finding.invariant_id);
+        Replay {
+            reproduced,
+            invariant_registered,
+            run,
+        }
     }
 
     /// Explicitly replay a finding and compare with its saved source run.

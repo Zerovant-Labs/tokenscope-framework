@@ -8,6 +8,7 @@ use tokenscope_model::{
     Action, CorpusCase, Expectation, Finding, MintSpec, OutcomeClass, SCHEMA_VERSION, Scenario,
     TransferFeeParams,
 };
+use tokenscope_scenarios::builtin_suite;
 use tokenscope_shrinker::ShrinkConfig;
 
 const VULN: &str = "demo-escrow-vulnerable";
@@ -324,4 +325,29 @@ fn recurrence_does_not_supply_full_saved_replay_identity() {
         compare_replay_evidence(&source, &changed, property).measured_evidence,
         IdentityMatch::Unavailable
     );
+}
+
+#[test]
+fn replay_distinguishes_an_unregistered_invariant_from_a_fixed_finding() {
+    let extended = Engine::with_extended_invariants();
+    let finding = builtin_suite(FIXED)
+        .iter()
+        .flat_map(|s| extended.run_scenario(s).findings)
+        .find(|f| f.invariant_id == "INV-ZERO-001")
+        .expect("extended catalog flags truncation on the corrected target");
+
+    // The recorded catalog reproduces it.
+    let same = extended.replay_finding(&finding);
+    assert!(same.reproduced && same.invariant_registered);
+
+    // The default catalog cannot evaluate it: not reproduced, and not evidence of a fix.
+    let plain = Engine::new().replay_finding(&finding);
+    assert!(!plain.reproduced);
+    assert!(!plain.invariant_registered);
+
+    // A genuinely fixed finding stays registered but unreproduced.
+    let mut fixed = acct_finding(&Engine::new());
+    fixed.reproduction.scenario.target = FIXED.into();
+    let r = Engine::new().replay_finding(&fixed);
+    assert!(!r.reproduced && r.invariant_registered);
 }

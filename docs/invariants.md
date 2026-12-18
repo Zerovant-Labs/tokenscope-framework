@@ -40,6 +40,37 @@ redacted detail and unavailable evidence. Compatibility dispositions apply to
 the exact binary, runtime, issuer policy and scope of a current PROFILE-1
 declaration. [Property evidence catalog](specifications/property-evidence.md#campaign-property-catalog) · [Scoped compatibility profiles](specifications/compatibility-profile.md)
 
+### Reading a position's result
+
+`CatalogPropertyPosition::diagnostic()` explains each declared position with a stable code and
+an action. It is derived from the saved evidence and adds nothing to the persisted formats.
+Only `held` and a justified `excluded` count as evidence.
+
+| Code | Meaning | Evidence |
+| --- | --- | --- |
+| `held` | An applicable check ran and held | yes |
+| `violated` | An applicable check failed; the producer diagnostic is quoted | no |
+| `excluded` | Inapplicable with a reason, and the declaration allows exclusions | yes |
+| `inapplicable_not_allowed` | Inapplicable with a reason, but exclusions are not allowed | no |
+| `inapplicable_without_reason` | Inapplicable and no reason recorded | no |
+| `observation_missing` | The trace has no step at the position | no |
+| `evaluation_missing` | The step exists but no verdict was recorded | no |
+| `unknown_definition_unresolved`, `unknown_definition_version_unknown`, `unknown_definition_ambiguous`, `unknown` | The verdict cannot be established | no |
+
+`Engine::replay_finding` sets `invariant_registered`. When it is `false`, a non-reproduced
+finding was never evaluated, which differs from a fixed one. Replay extended-catalog findings
+with `Engine::with_extended_invariants()`.
+
+## Economic-model declarations
+
+`tokenscope_model::economic::EconomicModelDeclaration` states accounting, supply
+conservation, rounding and fee assumptions independently of any customer, with checks that
+compare observed values against them. A check is `Held`, `Violated` or `Unavailable`; an
+undeclared rule or a missing observation is `Unavailable`, never `Held`. The `examples`
+module holds synthetic controls that match `ReserveLedger` and `ShareVault`. They certify no
+production program. A customer-attributed declaration reports blocked assurance until it
+cites a supplied model, and even then fidelity to that model is not asserted.
+
 ## INV-ACCT-001: deposit credit equals amount received
 
 * **Precondition:** the step is a deposit, it succeeded, and the vault is a Token-2022 account read

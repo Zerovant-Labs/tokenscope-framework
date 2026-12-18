@@ -2023,6 +2023,441 @@ pub mod accounting {
     }
 }
 
+/// A generic, customer-independent declaration of an economic model, with checks that compare
+/// observed quantities against what the declaration states.
+///
+/// **Scope.** A declaration states assumptions; a check reports agreement with those assumptions
+/// and nothing more. Synthetic declarations are controls for owned fixtures. A declaration
+/// attributed to a customer has no assurance until it cites the supplied model it transcribes,
+/// and even then no accuracy of the transcription is claimed. A missing observation is reported
+/// as `Unavailable`, never as `Held`.
+pub mod economic {
+    use super::accounting::{
+        AccountingError, BPS, Reconciliation, Rounding, convert_decimals, mul_div,
+    };
+
+    /// Where the declared assumptions come from.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum ModelOrigin {
+        /// Written by this project for owned synthetic fixtures.
+        Synthetic,
+        /// Transcribed from a model a customer supplied. `source_ref` must identify that model.
+        CustomerSupplied {
+            /// Reference to the supplied model document, or `None` while none has been supplied.
+            source_ref: Option<String>,
+        },
+    }
+
+    /// How far a declaration may be relied on.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Assurance {
+        /// Valid as a synthetic control only. Not a certification of any production program.
+        SyntheticControlOnly,
+        /// Cites a supplied customer model. The declaration is checkable; its fidelity to that
+        /// model is not asserted here.
+        DeclaredFromSuppliedModel,
+        /// No customer model has been supplied, so no customer-specific assurance exists.
+        Blocked {
+            /// Why assurance is blocked.
+            reason: &'static str,
+        },
+    }
+
+    /// An asset and its decimal precision.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct AssetDeclaration {
+        /// Asset identifier.
+        pub asset: String,
+        /// Decimal places of the raw amount.
+        pub decimals: u8,
+    }
+
+    /// A fee charged on an amount: `min(round(amount * basis_points / 10_000), maximum)`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct FeeDeclaration {
+        /// Rate in basis points, at most 10 000.
+        pub basis_points: u16,
+        /// Cap on one fee, in raw units.
+        pub maximum: u128,
+        /// Rounding of the uncapped fee.
+        pub rounding: Rounding,
+    }
+
+    /// Declared accounting expectation for a vault or ledger.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct AccountingDeclaration {
+        /// Whether assets above liabilities plus fees are allowed (donations, dust).
+        pub allow_surplus: bool,
+    }
+
+    /// A declared economic model. Every rule is optional; a rule that is not declared is not
+    /// checked and reports `Unavailable`.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct EconomicModelDeclaration {
+        /// Stable model identifier.
+        pub model_id: String,
+        /// Declaration version.
+        pub version: String,
+        /// Provenance of the assumptions.
+        pub origin: ModelOrigin,
+        /// Declared assets.
+        pub assets: Vec<AssetDeclaration>,
+        /// Asset/liability accounting rule.
+        pub accounting: Option<AccountingDeclaration>,
+        /// Whether supply must be conserved: `before + minted - burned == after`.
+        pub supply_conserved: bool,
+        /// Rounding of conversions and ratio calculations.
+        pub rounding: Option<Rounding>,
+        /// Fee rule.
+        pub fee: Option<FeeDeclaration>,
+    }
+
+    /// A declaration that cannot be used.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum DeclarationError {
+        /// Identifier or version is empty.
+        #[error("model_id and version must be non-empty")]
+        MissingIdentity,
+        /// An asset is declared twice or has unsupported precision.
+        #[error("invalid asset declaration: {0}")]
+        InvalidAsset(String),
+        /// The fee rate is above 100%.
+        #[error("fee above 100%")]
+        FeeAboveFull,
+        /// The declaration states no rule at all.
+        #[error("declaration states no rule")]
+        NoRules,
+        /// A customer-attributed declaration does not cite a supplied model.
+        #[error("customer model not supplied: no source reference")]
+        CustomerModelNotSupplied,
+    }
+
+    /// The kind of rule a check evaluates.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CheckKind {
+        /// Assets cover liabilities and fees.
+        Accounting,
+        /// Supply is conserved across an operation.
+        SupplyConservation,
+        /// A conversion or ratio matches the declared rounding.
+        Rounding,
+        /// A fee matches the declared fee rule.
+        Fee,
+    }
+
+    impl CheckKind {
+        /// Stable identifier.
+        pub fn id(self) -> &'static str {
+            match self {
+                Self::Accounting => "ECON-ACCT",
+                Self::SupplyConservation => "ECON-SUPPLY",
+                Self::Rounding => "ECON-ROUND",
+                Self::Fee => "ECON-FEE",
+            }
+        }
+    }
+
+    /// Result of one check.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum CheckOutcome {
+        /// Observed values agree with the declaration.
+        Held,
+        /// Observed values disagree with the declaration.
+        Violated {
+            /// Expected and observed values.
+            detail: String,
+        },
+        /// The check could not run: the rule is undeclared or an observation is missing.
+        Unavailable {
+            /// What is missing.
+            reason: &'static str,
+        },
+    }
+
+    /// One check with its stable kind.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ModelCheck {
+        /// Rule evaluated.
+        pub kind: CheckKind,
+        /// Result.
+        pub outcome: CheckOutcome,
+    }
+
+    fn check(kind: CheckKind, outcome: CheckOutcome) -> ModelCheck {
+        ModelCheck { kind, outcome }
+    }
+
+    fn unavailable(kind: CheckKind, reason: &'static str) -> ModelCheck {
+        check(kind, CheckOutcome::Unavailable { reason })
+    }
+
+    fn compare(kind: CheckKind, label: &str, expected: u128, observed: u128) -> ModelCheck {
+        if expected == observed {
+            check(kind, CheckOutcome::Held)
+        } else {
+            check(
+                kind,
+                CheckOutcome::Violated {
+                    detail: format!("{label}: expected {expected}, observed {observed}"),
+                },
+            )
+        }
+    }
+
+    impl EconomicModelDeclaration {
+        /// A placeholder for a customer whose model has not been supplied. It validates as an
+        /// error and reports blocked assurance.
+        pub fn awaiting_customer_model(model_id: &str, version: &str) -> Self {
+            Self {
+                model_id: model_id.into(),
+                version: version.into(),
+                origin: ModelOrigin::CustomerSupplied { source_ref: None },
+                assets: Vec::new(),
+                accounting: None,
+                supply_conserved: false,
+                rounding: None,
+                fee: None,
+            }
+        }
+
+        /// Check the declaration is internally usable.
+        pub fn validate(&self) -> Result<(), DeclarationError> {
+            if self.model_id.trim().is_empty() || self.version.trim().is_empty() {
+                return Err(DeclarationError::MissingIdentity);
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for asset in &self.assets {
+                if asset.asset.trim().is_empty() || asset.decimals > 38 {
+                    return Err(DeclarationError::InvalidAsset(asset.asset.clone()));
+                }
+                if !seen.insert(asset.asset.as_str()) {
+                    return Err(DeclarationError::InvalidAsset(format!(
+                        "{} declared twice",
+                        asset.asset
+                    )));
+                }
+            }
+            if self
+                .fee
+                .is_some_and(|fee| u128::from(fee.basis_points) > BPS)
+            {
+                return Err(DeclarationError::FeeAboveFull);
+            }
+            if let ModelOrigin::CustomerSupplied { source_ref } = &self.origin
+                && source_ref
+                    .as_deref()
+                    .is_none_or(|text| text.trim().is_empty())
+            {
+                return Err(DeclarationError::CustomerModelNotSupplied);
+            }
+            if self.accounting.is_none()
+                && !self.supply_conserved
+                && self.rounding.is_none()
+                && self.fee.is_none()
+            {
+                return Err(DeclarationError::NoRules);
+            }
+            Ok(())
+        }
+
+        /// How far this declaration may be relied on.
+        pub fn assurance(&self) -> Assurance {
+            match (&self.origin, self.validate()) {
+                (
+                    ModelOrigin::CustomerSupplied { .. },
+                    Err(DeclarationError::CustomerModelNotSupplied),
+                ) => Assurance::Blocked {
+                    reason: "no customer economic model has been supplied",
+                },
+                (_, Err(_)) => Assurance::Blocked {
+                    reason: "the declaration is not valid",
+                },
+                (ModelOrigin::Synthetic, Ok(())) => Assurance::SyntheticControlOnly,
+                (ModelOrigin::CustomerSupplied { .. }, Ok(())) => {
+                    Assurance::DeclaredFromSuppliedModel
+                }
+            }
+        }
+
+        /// The fee the declaration expects on `amount`, or `None` when no fee rule is declared.
+        pub fn expected_fee(&self, amount: u128) -> Result<Option<u128>, AccountingError> {
+            let Some(fee) = self.fee else {
+                return Ok(None);
+            };
+            let raw = mul_div(amount, u128::from(fee.basis_points), BPS, fee.rounding)?;
+            Ok(Some(raw.min(fee.maximum)))
+        }
+
+        /// Compare an observed vault/ledger reconciliation with the accounting rule.
+        pub fn check_accounting(&self, observed: Option<Reconciliation>) -> ModelCheck {
+            let kind = CheckKind::Accounting;
+            let Some(rule) = self.accounting else {
+                return unavailable(kind, "no accounting rule is declared");
+            };
+            let Some(observed) = observed else {
+                return unavailable(kind, "no reconciliation was observed");
+            };
+            let held = observed.surplus == 0 || (rule.allow_surplus && observed.surplus > 0);
+            if held {
+                check(kind, CheckOutcome::Held)
+            } else {
+                check(
+                    kind,
+                    CheckOutcome::Violated {
+                        detail: format!(
+                            "assets {} against liabilities {} and fees {}: surplus {}",
+                            observed.assets,
+                            observed.liabilities,
+                            observed.protocol_fees,
+                            observed.surplus
+                        ),
+                    },
+                )
+            }
+        }
+
+        /// Compare supply before and after an operation: `before + minted - burned == after`.
+        pub fn check_supply(
+            &self,
+            before: Option<u128>,
+            minted: u128,
+            burned: u128,
+            after: Option<u128>,
+        ) -> ModelCheck {
+            let kind = CheckKind::SupplyConservation;
+            if !self.supply_conserved {
+                return unavailable(kind, "supply conservation is not declared");
+            }
+            let (Some(before), Some(after)) = (before, after) else {
+                return unavailable(
+                    kind,
+                    "supply was not observed on both sides of the operation",
+                );
+            };
+            match before
+                .checked_add(minted)
+                .and_then(|sum| sum.checked_sub(burned))
+            {
+                Some(expected) => compare(kind, "supply", expected, after),
+                None => check(
+                    kind,
+                    CheckOutcome::Violated {
+                        detail: format!(
+                            "burned {burned} exceeds supply {before} plus minted {minted}"
+                        ),
+                    },
+                ),
+            }
+        }
+
+        /// Compare an observed `amount * numerator / denominator` with the declared rounding.
+        pub fn check_ratio(
+            &self,
+            amount: u128,
+            numerator: u128,
+            denominator: u128,
+            observed: Option<u128>,
+        ) -> ModelCheck {
+            let kind = CheckKind::Rounding;
+            let Some(rounding) = self.rounding else {
+                return unavailable(kind, "no rounding rule is declared");
+            };
+            let Some(observed) = observed else {
+                return unavailable(kind, "the result was not observed");
+            };
+            match mul_div(amount, numerator, denominator, rounding) {
+                Ok(expected) => compare(kind, "ratio", expected, observed),
+                Err(_) => unavailable(kind, "the expected value is not representable"),
+            }
+        }
+
+        /// Compare an observed decimal conversion with the declared rounding.
+        pub fn check_conversion(
+            &self,
+            amount: u128,
+            from: u8,
+            to: u8,
+            observed: Option<u128>,
+        ) -> ModelCheck {
+            let kind = CheckKind::Rounding;
+            let Some(rounding) = self.rounding else {
+                return unavailable(kind, "no rounding rule is declared");
+            };
+            let Some(observed) = observed else {
+                return unavailable(kind, "the result was not observed");
+            };
+            match convert_decimals(amount, from, to, rounding) {
+                Ok(expected) => compare(kind, "conversion", expected, observed),
+                Err(_) => unavailable(kind, "the expected value is not representable"),
+            }
+        }
+
+        /// Compare an observed fee with the declared fee rule.
+        pub fn check_fee(&self, amount: u128, observed: Option<u128>) -> ModelCheck {
+            let kind = CheckKind::Fee;
+            let Some(observed) = observed else {
+                return unavailable(kind, "the fee was not observed");
+            };
+            match self.expected_fee(amount) {
+                Ok(Some(expected)) => compare(kind, "fee", expected, observed),
+                Ok(None) => unavailable(kind, "no fee rule is declared"),
+                Err(_) => unavailable(kind, "the expected value is not representable"),
+            }
+        }
+    }
+
+    /// Synthetic example declarations used as controls. They state assumptions for owned
+    /// fixtures and certify no program.
+    pub mod examples {
+        use super::*;
+
+        fn synthetic(id: &str) -> EconomicModelDeclaration {
+            EconomicModelDeclaration {
+                model_id: id.into(),
+                version: "1".into(),
+                origin: ModelOrigin::Synthetic,
+                assets: vec![AssetDeclaration {
+                    asset: "USD".into(),
+                    decimals: 6,
+                }],
+                accounting: None,
+                supply_conserved: false,
+                rounding: None,
+                fee: None,
+            }
+        }
+
+        /// Matches [`super::super::accounting::ReserveLedger`]: a withdrawal fee rounded up,
+        /// retained in the vault, with exact reconciliation.
+        pub fn reserve_ledger(withdraw_fee_bps: u16) -> EconomicModelDeclaration {
+            EconomicModelDeclaration {
+                accounting: Some(AccountingDeclaration {
+                    allow_surplus: true,
+                }),
+                fee: Some(FeeDeclaration {
+                    basis_points: withdraw_fee_bps,
+                    maximum: u128::MAX,
+                    rounding: Rounding::Up,
+                }),
+                ..synthetic("synthetic-reserve-ledger")
+            }
+        }
+
+        /// Matches [`super::super::accounting::ShareVault`]: floor rounding and conserved share
+        /// supply.
+        pub fn share_vault() -> EconomicModelDeclaration {
+            EconomicModelDeclaration {
+                supply_conserved: true,
+                rounding: Some(Rounding::Down),
+                accounting: Some(AccountingDeclaration {
+                    allow_surplus: true,
+                }),
+                ..synthetic("synthetic-share-vault")
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod accounting_tests {
     use super::accounting::*;
@@ -2423,5 +2858,225 @@ mod collateral_tests {
         ));
         assert!(p.set_price("AAA", 0).is_err());
         assert_eq!(p, before);
+    }
+}
+
+#[cfg(test)]
+mod economic_tests {
+    use super::accounting::{ReserveLedger, Rounding, ShareVault};
+    use super::economic::examples::{reserve_ledger, share_vault};
+    use super::economic::*;
+
+    fn violated(check: &ModelCheck) -> bool {
+        matches!(check.outcome, CheckOutcome::Violated { .. })
+    }
+
+    #[test]
+    fn synthetic_declarations_are_valid_controls_only() {
+        for declaration in [reserve_ledger(250), share_vault()] {
+            assert_eq!(declaration.validate(), Ok(()));
+            assert_eq!(declaration.assurance(), Assurance::SyntheticControlOnly);
+        }
+    }
+
+    #[test]
+    fn customer_assurance_stays_blocked_until_a_model_is_supplied() {
+        let mut declaration = EconomicModelDeclaration::awaiting_customer_model("acme", "1");
+        assert_eq!(
+            declaration.validate(),
+            Err(DeclarationError::CustomerModelNotSupplied)
+        );
+        assert!(matches!(declaration.assurance(), Assurance::Blocked { .. }));
+        // Rules alone do not supply a model.
+        declaration.rounding = Some(Rounding::Down);
+        assert!(matches!(declaration.assurance(), Assurance::Blocked { .. }));
+        declaration.origin = ModelOrigin::CustomerSupplied {
+            source_ref: Some("  ".into()),
+        };
+        assert_eq!(
+            declaration.validate(),
+            Err(DeclarationError::CustomerModelNotSupplied)
+        );
+        declaration.origin = ModelOrigin::CustomerSupplied {
+            source_ref: Some("customer-model-doc-7".into()),
+        };
+        assert_eq!(
+            declaration.assurance(),
+            Assurance::DeclaredFromSuppliedModel
+        );
+    }
+
+    #[test]
+    fn invalid_declarations_are_rejected_and_blocked() {
+        let mut d = reserve_ledger(250);
+        d.model_id = " ".into();
+        assert_eq!(d.validate(), Err(DeclarationError::MissingIdentity));
+        let mut d = reserve_ledger(250);
+        d.assets.push(d.assets[0].clone());
+        assert!(matches!(
+            d.validate(),
+            Err(DeclarationError::InvalidAsset(_))
+        ));
+        let mut d = reserve_ledger(250);
+        d.assets[0].decimals = 39;
+        assert!(matches!(
+            d.validate(),
+            Err(DeclarationError::InvalidAsset(_))
+        ));
+        assert_eq!(
+            reserve_ledger(10_001).validate(),
+            Err(DeclarationError::FeeAboveFull)
+        );
+        let mut d = reserve_ledger(250);
+        d.accounting = None;
+        d.fee = None;
+        assert_eq!(d.validate(), Err(DeclarationError::NoRules));
+        assert!(matches!(d.assurance(), Assurance::Blocked { .. }));
+    }
+
+    #[test]
+    fn fee_and_accounting_agree_with_the_reserve_ledger_model() {
+        let declaration = reserve_ledger(250);
+        let mut ledger = ReserveLedger::new(250).unwrap();
+        ledger.deposit("alice", 1_001).unwrap();
+        let (payout, fee) = ledger.withdraw("alice", 1_001).unwrap();
+        assert_eq!(payout + fee, 1_001);
+        assert_eq!(
+            declaration.check_fee(1_001, Some(fee)).outcome,
+            CheckOutcome::Held
+        );
+        // A program that rounds the fee down is caught: 1001 * 2.5% = 25.025, up is 26.
+        assert!(violated(&declaration.check_fee(1_001, Some(25))));
+        assert_eq!(
+            declaration
+                .check_accounting(Some(ledger.reconcile()))
+                .outcome,
+            CheckOutcome::Held
+        );
+        // A vault that holds less than was credited is insolvent.
+        let short = ledger.reconcile_against(0);
+        let mut other = ReserveLedger::new(250).unwrap();
+        other.deposit("bob", 500).unwrap();
+        assert!(violated(
+            &declaration.check_accounting(Some(other.reconcile_against(400)))
+        ));
+        assert_eq!(
+            short.surplus,
+            0 - i128::try_from(short.protocol_fees).unwrap()
+        );
+        // Surplus from a donation is allowed here and rejected when the declaration forbids it.
+        other.donate(10);
+        assert_eq!(
+            declaration
+                .check_accounting(Some(other.reconcile()))
+                .outcome,
+            CheckOutcome::Held
+        );
+        let mut strict = declaration.clone();
+        strict.accounting = Some(AccountingDeclaration {
+            allow_surplus: false,
+        });
+        assert!(violated(&strict.check_accounting(Some(other.reconcile()))));
+    }
+
+    #[test]
+    fn fee_cap_and_zero_amounts() {
+        let mut d = reserve_ledger(100);
+        d.fee = Some(FeeDeclaration {
+            basis_points: 100,
+            maximum: 5,
+            rounding: Rounding::Up,
+        });
+        assert_eq!(d.expected_fee(1_000_000), Ok(Some(5)));
+        assert_eq!(d.expected_fee(0), Ok(Some(0)));
+        assert_eq!(share_vault().expected_fee(10), Ok(None));
+    }
+
+    #[test]
+    fn supply_and_rounding_agree_with_the_share_vault_model() {
+        let declaration = share_vault();
+        let mut vault = ShareVault::new(0, 0);
+        let first = vault.deposit(1_000).unwrap();
+        let before = vault.shares();
+        let preview = vault.preview_deposit(333).unwrap();
+        let minted = vault.deposit(333).unwrap();
+        assert_eq!(minted, preview);
+        assert_eq!(
+            declaration
+                .check_supply(Some(before), minted, 0, Some(vault.shares()))
+                .outcome,
+            CheckOutcome::Held
+        );
+        assert!(violated(&declaration.check_supply(
+            Some(before),
+            minted,
+            0,
+            Some(vault.shares() + 1)
+        )));
+        assert!(violated(&declaration.check_supply(Some(1), 0, 2, Some(0))));
+        // 333 assets at the current ratio, floor rounded.
+        assert_eq!(
+            declaration
+                .check_ratio(333, first, 1_000, Some(minted))
+                .outcome,
+            CheckOutcome::Held
+        );
+        // 333 / 7 = 47.57: floor is 47, so a ceiling-rounded 48 is a violation.
+        assert_eq!(
+            declaration.check_ratio(333, 1, 7, Some(47)).outcome,
+            CheckOutcome::Held
+        );
+        assert!(violated(&declaration.check_ratio(333, 1, 7, Some(48))));
+        // Conversion drops precision with the declared floor.
+        assert_eq!(
+            declaration.check_conversion(1_999, 6, 3, Some(1)).outcome,
+            CheckOutcome::Held
+        );
+        assert!(violated(&declaration.check_conversion(
+            1_999,
+            6,
+            3,
+            Some(2)
+        )));
+    }
+
+    #[test]
+    fn missing_observations_and_undeclared_rules_are_never_held() {
+        let d = share_vault();
+        for check in [
+            d.check_supply(None, 1, 0, Some(1)),
+            d.check_supply(Some(0), 1, 0, None),
+            d.check_ratio(1, 1, 2, None),
+            d.check_conversion(1, 6, 3, None),
+            d.check_accounting(None),
+            d.check_fee(10, Some(0)),
+        ] {
+            assert!(
+                matches!(check.outcome, CheckOutcome::Unavailable { .. }),
+                "{:?}",
+                check.kind
+            );
+        }
+        let mut bare = reserve_ledger(0);
+        bare.rounding = None;
+        bare.supply_conserved = false;
+        assert!(matches!(
+            bare.check_supply(Some(1), 0, 0, Some(1)).outcome,
+            CheckOutcome::Unavailable { .. }
+        ));
+        assert!(matches!(
+            bare.check_ratio(1, 1, 1, Some(1)).outcome,
+            CheckOutcome::Unavailable { .. }
+        ));
+        let ids: Vec<_> = [
+            CheckKind::Accounting,
+            CheckKind::SupplyConservation,
+            CheckKind::Rounding,
+            CheckKind::Fee,
+        ]
+        .iter()
+        .map(|k| k.id())
+        .collect();
+        assert_eq!(ids, ["ECON-ACCT", "ECON-SUPPLY", "ECON-ROUND", "ECON-FEE"]);
     }
 }
