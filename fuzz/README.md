@@ -146,7 +146,7 @@ No on-chain program code or external target was instrumented or fuzzed.
 | Sanitizer | `-Zsanitizer=address` with the SanitizerCoverage flags and `-Cdebug-assertions` set by the script |
 | Standard library | Rebuilt and instrumented with `CARGO_UNSTABLE_BUILD_STD=std,panic_unwind` |
 | Dalek backend | `serial`, as emitted by the `curve25519-dalek` build script on this target |
-| Lock | Detached `fuzz/Cargo.lock`, `--locked`, SHA-256 `8e7cb647e693343859ebfa79f4d39f2ea6f9d56c113a44d752a667a0c29a38c0` |
+| Lock | Detached `fuzz/Cargo.lock`, `--locked`, SHA-256 `bb2a8d49cc76de6e54d45df862ce9cbcfa703bb16104dafcb7bce58ad3d9f0bf` |
 | Runtime options | `ASAN_OPTIONS` unset. Leak detection is not listed as supported on this target and was not enabled |
 | `cargo-fuzz` | 0.13.2. `cargo fuzz build parse_scenario` succeeds with this nightly; the runs below used `scripts/fuzz.sh` |
 
