@@ -407,13 +407,12 @@ impl ProcessRunner {
         #[cfg(target_os = "linux")]
         {
             let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-            return crate::cgroup::DelegatedCgroup::locate(
-                &text,
-                Path::new(crate::cgroup::CGROUP_MOUNT),
-            );
+            crate::cgroup::DelegatedCgroup::locate(&text, Path::new(crate::cgroup::CGROUP_MOUNT))
         }
         #[cfg(not(target_os = "linux"))]
-        None
+        {
+            None
+        }
     }
 
     /// Why cgroups were not used for this runner, if the probe found a reason.
