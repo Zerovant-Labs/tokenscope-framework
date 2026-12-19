@@ -133,6 +133,14 @@ pub enum WorkerFailure {
         /// Why.
         reason: String,
     },
+    /// The memory watchdog saw the worker's resident set over the limit and killed its process
+    /// group. Only used where the operating system could not enforce the limit itself.
+    MemoryExceeded {
+        /// The resident set size observed, in bytes.
+        rss_bytes: u64,
+        /// The limit, in bytes.
+        limit_bytes: u64,
+    },
 }
 
 impl WorkerFailure {
@@ -145,6 +153,7 @@ impl WorkerFailure {
             Self::ResultTooLarge => "result_too_large",
             Self::StartFailed { .. } => "start_failed",
             Self::BadResult { .. } => "bad_result",
+            Self::MemoryExceeded { .. } => "memory_exceeded",
         }
     }
 
@@ -172,6 +181,7 @@ pub struct ProcessRunner {
     /// Required-property declaration sent to every worker with its scenario.
     pub property_requirements: Option<PropertyRequirements>,
     enforcement: std::sync::Arc<Mutex<std::collections::BTreeMap<String, String>>>,
+    probed: std::sync::Arc<std::sync::OnceLock<std::collections::BTreeMap<String, String>>>,
 }
 
 /// Per-worker operating-system resource limits, applied with the shell's `ulimit` (which sets
@@ -188,6 +198,25 @@ pub struct ResourceLimits {
     pub cpu_seconds: Option<u64>,
     /// Process-count limit (`RLIMIT_NPROC`, `ulimit -u`).
     pub max_processes: Option<u64>,
+    /// Which requested limits are mandatory. A mandatory limit that cannot be established
+    /// (reported neither `enforced` nor `enforced_by_watchdog` before any worker starts) refuses
+    /// the whole run. An optional limit is only reported.
+    #[serde(default)]
+    pub required: RequiredLimits,
+}
+
+/// Which limits are mandatory (see [`ResourceLimits::required`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequiredLimits {
+    /// The memory limit is mandatory.
+    #[serde(default)]
+    pub memory: bool,
+    /// The CPU-time limit is mandatory.
+    #[serde(default)]
+    pub cpu: bool,
+    /// The process-count limit is mandatory.
+    #[serde(default)]
+    pub processes: bool,
 }
 
 impl ResourceLimits {
@@ -206,6 +235,10 @@ impl LimitStatus {
     pub const UNSUPPORTED: &'static str = "unsupported";
     /// The platform refused to set it, or it did not read back.
     pub const FAILED: &'static str = "failed";
+    /// The OS could not enforce it, so the parent polls the worker's resident set size (`ps`) and
+    /// kills its process group when over the limit. Polled, so a short spike can be missed, and
+    /// only the worker process itself is measured, not its descendants.
+    pub const ENFORCED_BY_WATCHDOG: &'static str = "enforced_by_watchdog";
     /// Requested, but no worker reported (none finished starting).
     pub const UNREPORTED: &'static str = "unreported";
     /// Not requested.
@@ -237,6 +270,12 @@ pub trait ScenarioWorker: Sync {
     fn limit_enforcement(&self) -> std::collections::BTreeMap<String, String> {
         std::collections::BTreeMap::new()
     }
+
+    /// Establish the requested limits before any worker starts. `Err` names a mandatory limit
+    /// that cannot be established, and the run is refused.
+    fn establish_limits(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl ScenarioWorker for ProcessRunner {
@@ -251,6 +290,29 @@ impl ScenarioWorker for ProcessRunner {
 
     fn resource_limits(&self) -> ResourceLimits {
         self.resources
+    }
+
+    fn establish_limits(&self) -> Result<(), String> {
+        let probed = self.probe_limits();
+        let r = &self.resources;
+        for (name, requested, required) in [
+            ("memory", r.memory_bytes.is_some(), r.required.memory),
+            ("cpu", r.cpu_seconds.is_some(), r.required.cpu),
+            ("processes", r.max_processes.is_some(), r.required.processes),
+        ] {
+            if required && !requested {
+                return Err(format!("{name} limit is mandatory but no value was given"));
+            }
+            if requested && required {
+                let status = probed.get(name).map(String::as_str).unwrap_or("unreported");
+                if status != LimitStatus::ENFORCED && status != LimitStatus::ENFORCED_BY_WATCHDOG {
+                    return Err(format!(
+                        "mandatory {name} limit cannot be established on this platform ({status})"
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn property_requirements(&self) -> Option<PropertyRequirements> {
@@ -276,7 +338,84 @@ impl ProcessRunner {
             resources: ResourceLimits::default(),
             property_requirements: None,
             enforcement: Default::default(),
+            probed: Default::default(),
         }
+    }
+
+    /// What this platform can do for each requested limit, found once by starting the shell with
+    /// the limits and a no-op program. Memory the OS cannot limit falls back to the watchdog when
+    /// `ps` can read a resident set size. The first answer is kept for the runner's life, so
+    /// change `resources` only before the first run.
+    fn probe_limits(&self) -> std::collections::BTreeMap<String, String> {
+        self.probed
+            .get_or_init(|| {
+                let mut out = std::collections::BTreeMap::new();
+                let r = &self.resources;
+                let requested = [
+                    ("memory", r.memory_bytes.is_some()),
+                    ("cpu", r.cpu_seconds.is_some()),
+                    ("processes", r.max_processes.is_some()),
+                ];
+                #[cfg(unix)]
+                {
+                    let mut command = Command::new("sh");
+                    command
+                        .arg("-c")
+                        .arg(LIMIT_SCRIPT)
+                        .arg("tokenscope-worker-limits")
+                        .arg("true")
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::piped());
+                    if let Some(bytes) = r.memory_bytes {
+                        command.env("TS_MEM_KIB", bytes.div_ceil(1024).to_string());
+                    }
+                    if let Some(seconds) = r.cpu_seconds {
+                        command.env("TS_CPU_SEC", seconds.to_string());
+                    }
+                    if let Some(n) = r.max_processes {
+                        command.env("TS_NPROC", n.to_string());
+                    }
+                    if let Ok(done) = command.output() {
+                        for line in String::from_utf8_lossy(&done.stderr).lines() {
+                            if let Some((name, status)) = line
+                                .strip_prefix("tokenscope-limit:")
+                                .and_then(|l| l.split_once('='))
+                            {
+                                out.insert(name.to_string(), status.to_string());
+                            }
+                        }
+                    }
+                    if r.memory_bytes.is_some()
+                        && out.get("memory").map(String::as_str) != Some(LimitStatus::ENFORCED)
+                        && rss_bytes(std::process::id()).is_some()
+                    {
+                        out.insert("memory".into(), LimitStatus::ENFORCED_BY_WATCHDOG.into());
+                    }
+                }
+                for (name, asked) in requested {
+                    if asked {
+                        // Windows and anything the probe could not reach: stated, not assumed.
+                        #[cfg(not(unix))]
+                        out.insert(name.into(), LimitStatus::UNSUPPORTED.into());
+                        out.entry(name.into())
+                            .or_insert_with(|| LimitStatus::UNREPORTED.into());
+                    }
+                }
+                if let Ok(mut seen) = self.enforcement.lock() {
+                    for (name, status) in &out {
+                        seen.insert(name.clone(), status.clone());
+                    }
+                }
+                out
+            })
+            .clone()
+    }
+
+    fn memory_watchdog(&self) -> Option<u64> {
+        let limit = self.resources.memory_bytes?;
+        (self.probe_limits().get("memory").map(String::as_str)
+            == Some(LimitStatus::ENFORCED_BY_WATCHDOG))
+        .then_some(limit)
     }
 
     /// Keep the limit reports the worker's shell wrote, and return stderr without them.
@@ -289,7 +428,12 @@ impl ProcessRunner {
                     if let (Some((name, status)), Ok(mut seen)) =
                         (report.split_once('='), self.enforcement.lock())
                     {
-                        seen.insert(name.to_string(), status.to_string());
+                        let watchdog = name == "memory"
+                            && seen.get("memory").map(String::as_str)
+                                == Some(LimitStatus::ENFORCED_BY_WATCHDOG);
+                        if !watchdog {
+                            seen.insert(name.to_string(), status.to_string());
+                        }
                     }
                 }
                 None => {
@@ -390,6 +534,8 @@ impl ProcessRunner {
         });
 
         let started = Instant::now();
+        let watchdog = self.memory_watchdog();
+        let mut last_poll = Instant::now();
         let outcome = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
@@ -400,8 +546,24 @@ impl ProcessRunner {
                     });
                 }
             }
+            let mut over = None;
+            if let Some(limit) = watchdog
+                && last_poll.elapsed() >= Duration::from_millis(50)
+            {
+                last_poll = Instant::now();
+                if let Some(rss) = rss_bytes(child.id())
+                    && rss > limit
+                {
+                    over = Some(WorkerFailure::MemoryExceeded {
+                        rss_bytes: rss,
+                        limit_bytes: limit,
+                    });
+                }
+            }
             let failure = if cancelled.load(Ordering::Relaxed) {
                 Some(WorkerFailure::Cancelled)
+            } else if over.is_some() {
+                over
             } else if rx.try_recv().is_ok() {
                 Some(WorkerFailure::ResultTooLarge)
             } else if started.elapsed() >= limits.scenario_timeout {
@@ -460,6 +622,26 @@ apply processes -u "$TS_NPROC"
 exec "$@"
 "#;
 
+/// The resident set size of process `pid` in bytes, from `ps -o rss=` (kibibytes). `None` when
+/// `ps` is missing, the process is gone, or the output is not a number.
+fn rss_bytes(pid: u32) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let out = Command::new("ps")
+            .args(["-o", "rss=", "-p", &pid.to_string()])
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let kib: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+        Some(kib * 1024)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// Kill the child and, on Unix, its whole process group (best effort, through `kill(1)`, because
 /// this crate forbids unsafe code).
 fn kill_group(child: &mut std::process::Child) {
@@ -516,6 +698,9 @@ pub struct IsolatedRun {
     pub resources: ResourceLimits,
     /// The required-property declaration the workers evaluated, if any.
     pub requirements: Option<PropertyRequirements>,
+    /// Why the run was refused before any worker started (a mandatory limit could not be
+    /// established). Every slot is then `NotStarted`.
+    pub refused: Option<String>,
     /// Per limit, what the workers reported (see [`LimitStatus`]). Empty when none was requested.
     pub enforcement: std::collections::BTreeMap<String, String>,
 }
@@ -604,6 +789,23 @@ pub fn run_isolated_with<W: ScenarioWorker>(
         max_attempts: limits.max_attempts.clamp(1, 3),
         ..limits
     };
+    if let Err(reason) = runner.establish_limits() {
+        // Refused before any worker starts: every scenario is not started, and the run says why.
+        return IsolatedRun {
+            slots: scenarios
+                .iter()
+                .map(|s| ProcessSlot::NotStarted {
+                    scenario_id: s.id(),
+                })
+                .collect(),
+            cancelled: cancelled.load(Ordering::Relaxed),
+            limits,
+            resources: runner.resource_limits(),
+            requirements: runner.property_requirements(),
+            enforcement: runner.limit_enforcement(),
+            refused: Some(reason),
+        };
+    }
     if let Some(dir) = journal {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -681,6 +883,7 @@ pub fn run_isolated_with<W: ScenarioWorker>(
         resources: runner.resource_limits(),
         requirements: runner.property_requirements(),
         enforcement: runner.limit_enforcement(),
+        refused: None,
     }
 }
 
@@ -713,6 +916,9 @@ pub struct WorkerRunLimits {
     /// `unreported`. Empty when nothing was requested. Absent in older documents.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub enforcement: std::collections::BTreeMap<String, String>,
+    /// The limits that were mandatory (`memory`, `cpu`, `processes`). Absent when none were.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required: Vec<String>,
 }
 
 /// One scenario of a saved worker run.
@@ -796,6 +1002,9 @@ pub struct WorkerRun {
     /// The required-property declaration the workers evaluated. Absent when none was sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub property_requirements: Option<WorkerRunRequirements>,
+    /// Why the run was refused before any worker started. Absent when it was not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
     /// One entry per scenario, in order.
     pub slots: Vec<WorkerRunSlot>,
 }
@@ -892,7 +1101,17 @@ impl From<&IsolatedRun> for WorkerRun {
                 .filter(|(_, requested)| *requested)
                 .map(|(name, requested)| (name.to_string(), enforcement_of(run, name, requested)))
                 .collect(),
+                required: [
+                    ("memory", run.resources.required.memory),
+                    ("cpu", run.resources.required.cpu),
+                    ("processes", run.resources.required.processes),
+                ]
+                .into_iter()
+                .filter(|(_, r)| *r)
+                .map(|(n, _)| n.to_string())
+                .collect(),
             },
+            refused: run.refused.clone(),
             property_requirements: declared.map(|d| {
                 let (profile_id, profile_version) = d.profile();
                 let mut properties: Vec<String> = d
@@ -976,6 +1195,12 @@ impl WorkerRun {
             self.limits.max_attempts,
             printable(&self.limits.memory_limit),
         );
+        if let Some(reason) = &self.refused {
+            out.push_str(&format!(
+                "  REFUSED before any worker started: {}\n",
+                printable(reason)
+            ));
+        }
         for (name, status) in &self.limits.enforcement {
             out.push_str(&format!(
                 "  limit {}: {}\n",

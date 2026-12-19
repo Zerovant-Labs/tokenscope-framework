@@ -25,6 +25,20 @@ and no new dependency. The shell reports each limit and the document records it 
 block unrelated processes. No cgroups are used. On the Darwin arm64 development host the CPU limit is `enforced` (a
 busy worker is ended by the OS) and the address-space limit is `failed`. Linux was not measured here.
 
+### Mandatory and optional limits, and the memory watchdog
+
+`ResourceLimits.required` (`RequiredLimits { memory, cpu, processes }`) marks limits as mandatory. Before any worker
+starts, the runner probes the platform. A mandatory limit that is not `enforced` or `enforced_by_watchdog` (or has no
+value) refuses the whole run: every slot is `not_started` and the document's `refused` says why. An optional limit is
+reported `enforced`, `enforced_by_watchdog`, `unsupported` or `failed`.
+
+Where `ulimit -v` cannot limit memory (macOS refuses it), a watchdog polls the worker's resident set size
+(`ps -o rss= -p PID`, every 50 ms) and kills its process group when it exceeds the limit. The slot is `interrupted` with
+`memory_exceeded` and the limit is reported `enforced_by_watchdog`. It measures resident memory, not address space, only
+the worker process and not its descendants, and a spike shorter than the poll can be missed. On Windows every limit is
+`unsupported` and a mandatory one refuses the run. **Not implemented:** Linux cgroup v2. It could not be verified on the
+development host, so it is neither claimed nor attempted; Linux uses `ulimit` (and the watchdog if `ulimit -v` fails).
+
 ## The saved document
 
 `WorkerRun::parse(text)` reads a saved `tokenscope.worker-run` v1 document (rejecting another schema or version, counts

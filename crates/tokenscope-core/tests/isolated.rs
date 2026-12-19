@@ -347,7 +347,8 @@ fn every_requested_limit_is_reported_as_enforced_unsupported_or_failed() {
     for name in ["memory", "cpu"] {
         let status = doc.limits.enforcement.get(name).unwrap();
         assert!(
-            ["enforced", "unsupported", "failed"].contains(&status.as_str()),
+            ["enforced", "enforced_by_watchdog", "unsupported", "failed"]
+                .contains(&status.as_str()),
             "{name}: {status}"
         );
     }
@@ -489,4 +490,147 @@ fn a_worker_run_carries_property_evidence_for_every_state() {
         std::fs::write(dir.join("worker-run.json"), format!("{}\n", doc.to_json())).unwrap();
     }
     println!("{}", read.render());
+}
+
+#[test]
+fn a_mandatory_limit_that_cannot_be_established_refuses_before_any_worker_starts() {
+    use tokenscope_core::isolated::{RequiredLimits, ResourceLimits};
+    let s = scenarios();
+    // A worker that would leave evidence if it ever started.
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("started");
+    let script = dir.path().join("w.sh");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\ntouch {}\ncat >/dev/null\n", marker.display()),
+    )
+    .unwrap();
+    let mut runner = ProcessRunner::new("sh");
+    runner.args = vec![script.to_string_lossy().into_owned()];
+    // Required but never given a value: cannot be established on any platform.
+    runner.resources = ResourceLimits {
+        required: RequiredLimits {
+            cpu: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let run = run_isolated_processes(&runner, &s, limits(2), &AtomicBool::new(false), None);
+    assert!(
+        run.refused.as_deref().unwrap().contains("cpu"),
+        "{:?}",
+        run.refused
+    );
+    assert!(
+        run.slots
+            .iter()
+            .all(|x| matches!(x, ProcessSlot::NotStarted { .. }))
+    );
+    assert!(!marker.exists(), "no worker may start");
+    let doc = run.to_document();
+    assert!(doc.refused.is_some() && doc.render().contains("REFUSED"));
+    assert_eq!(
+        tokenscope_core::isolated::WorkerRun::parse(&doc.to_json()).unwrap(),
+        doc
+    );
+    // An optional limit with the same problem does not refuse.
+    runner.resources.required = RequiredLimits::default();
+    assert!(
+        run_isolated_processes(&runner, &s, limits(1), &AtomicBool::new(true), None)
+            .refused
+            .is_none()
+    );
+}
+
+#[test]
+fn a_mandatory_cpu_limit_that_the_platform_enforces_is_accepted() {
+    use tokenscope_core::isolated::{RequiredLimits, ResourceLimits};
+    let mut runner = real();
+    runner.resources = ResourceLimits {
+        cpu_seconds: Some(60),
+        required: RequiredLimits {
+            cpu: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let s = scenarios();
+    let run = run_isolated_processes(&runner, &s[..1], limits(1), &AtomicBool::new(false), None);
+    assert!(run.refused.is_none(), "{:?}", run.refused);
+    assert_eq!(run.to_document().limits.enforcement["cpu"], "enforced");
+    assert_eq!(run.to_document().limits.required, vec!["cpu".to_string()]);
+}
+
+#[test]
+fn a_worker_over_the_memory_limit_is_ended_and_the_limit_is_reported_as_enforced() {
+    use tokenscope_core::isolated::{RequiredLimits, ResourceLimits};
+    if std::process::Command::new("python3")
+        .arg("-c")
+        .arg("pass")
+        .status()
+        .is_err()
+    {
+        return;
+    }
+    let s = scenarios();
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("hog.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nexec python3 -c \"b = b'x' * (400 << 20); import time; time.sleep(20)\"\n",
+    )
+    .unwrap();
+    let mut runner = ProcessRunner::new("sh");
+    runner.args = vec![script.to_string_lossy().into_owned()];
+    runner.resources = ResourceLimits {
+        memory_bytes: Some(150 << 20),
+        required: RequiredLimits {
+            memory: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut l = limits(1);
+    l.scenario_timeout = Duration::from_secs(15);
+    l.max_attempts = 1;
+    let started = Instant::now();
+    let run = run_isolated_processes(&runner, &s[..1], l, &AtomicBool::new(false), None);
+    assert!(run.refused.is_none(), "{:?}", run.refused);
+    let status = run.to_document().limits.enforcement["memory"].clone();
+    assert!(
+        status == "enforced" || status == "enforced_by_watchdog",
+        "{status}"
+    );
+    match &run.slots[0] {
+        ProcessSlot::Interrupted { failure, .. } => {
+            if status == "enforced_by_watchdog" {
+                assert!(
+                    matches!(failure, WorkerFailure::MemoryExceeded { .. }),
+                    "{failure:?}"
+                );
+            }
+        }
+        other => panic!("the hog must not complete: {other:?}"),
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(14),
+        "it was killed, not waited out"
+    );
+    println!("memory limit: {status}");
+}
+
+#[test]
+fn a_platform_without_a_limit_is_reported_unsupported_not_assumed() {
+    // The document type states every possible status; an unrequested limit is never claimed.
+    let run = run_isolated_processes(
+        &real(),
+        &scenarios()[..1],
+        limits(1),
+        &AtomicBool::new(false),
+        None,
+    );
+    let doc = run.to_document();
+    assert!(doc.limits.enforcement.is_empty());
+    assert_eq!(doc.limits.memory_limit, "not enforced");
+    assert!(doc.refused.is_none() && doc.limits.required.is_empty());
 }

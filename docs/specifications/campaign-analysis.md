@@ -28,6 +28,17 @@ An `EscrowAdapter` registers under both escrow target IDs, so one registered eng
 `observed_coverage()` collect locations for every program in a generic session (the share ledger included), and
 `GenericBatchOutput.instruction_coverage` carries them (absent = unavailable).
 
+### What each adapter collects
+
+| Adapter | Collected when | What | Absent means |
+|---|---|---|---|
+| Built-in escrow (`EscrowAdapter`, both flavors) | `with_observed_coverage(limit)`, or `Engine::with_observed_coverage` | Executed SBF instruction locations of every program the run loaded: the escrow, Token-2022 and, when used, the demo hook. Per program ID and ELF digest. A session (`EscrowSession::into_trace`) reports the whole session. | unavailable |
+| Generic SBF (`GenericSbfAdapter`, `GenericSbfSession`) | `with_observed_coverage(limit)` or `deploy_observed` | The same, for every program the session deployed, `extra_programs` included. In `GenericBatchOutput.instruction_coverage` and on the trace. | unavailable |
+| Share ledger | Through the generic adapter (it is a generic SBF target) | The ledger program's locations, plus any program deployed beside it. | unavailable |
+
+Locations are instruction indices that executed. Native programs without an SBF ELF are not observed. A run that
+reached its limit is `truncated`. No adapter reports a denominator.
+
 ## Chains
 
 `run_chain(engine, &[ChainStep { target, scenario }])` runs the links in order. Link *n+1* starts with the depositor
@@ -40,7 +51,15 @@ account's full raw state, not only a balance, is the next link's starting state.
 state when it started and when it ended, and `state_carried` says the start equals the previous end. Programs of several
 targets share the session through the config's `extra_programs`. This is for generic SBF targets.
 
-**Limit, built-in escrows:** state is not carried between escrow links beyond the balance. The escrow adapter builds its
+**Built-in escrows, full state:** `EscrowAdapter::open_session(&scenario)` builds the mint, extensions, accounts and
+initialized escrow once. `EscrowSession::run_actions` runs batches against them, and `state_digest()` is a SHA-256 over
+every account the escrow involves (mint, state, vault, depositor, destination, attacker, issuer, delegate and other-mint
+accounts, payer, hook accounts: address, lamports, owner, executable flag, data digest). `run_escrow_session_chain`
+records the digest at the start and end of every link, as the generic session chain does, and the same
+`tokenscope.session-chain` view applies. State stays bound to one program ID, so a chain does not move state between the
+vulnerable and the corrected escrow. The balance-only `run_chain` remains for chains across targets.
+
+**Superseded limit (now solved for one escrow target):** state is not carried between escrow links beyond the balance. The escrow adapter builds its
 mint, token accounts and PDA vault inside one `run_loaded` call and cannot continue an existing harness, and the escrow
 state and vault are bound to one program ID, so no state transfers between the vulnerable and the corrected escrow.
 Carrying full state there needs a session API in the escrow adapter that does not exist.
