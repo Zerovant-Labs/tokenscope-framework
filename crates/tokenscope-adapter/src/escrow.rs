@@ -246,11 +246,11 @@ impl EscrowAdapter {
         let elf = self.read_elf(self.flavor.elf_name())?;
         #[cfg(feature = "sbf-coverage")]
         let coverage = self.coverage_limit.map(|limit| {
-            (
-                self.program_dir
-                    .join(self.flavor.elf_name().trim_end_matches(".so")),
-                limit,
-            )
+            let stem = self
+                .program_dir
+                .join(self.flavor.elf_name().trim_end_matches(".so"));
+            // Mollusk resolves the stem itself, so give it a path that does not depend on cwd.
+            (std::path::absolute(&stem).unwrap_or(stem), limit)
         });
         #[cfg(not(feature = "sbf-coverage"))]
         let coverage = None;

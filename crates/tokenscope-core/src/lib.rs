@@ -34,6 +34,9 @@ use tokenscope_shrinker::{ShrinkConfig, ShrinkError, ShrinkReport, shrink};
 
 pub mod chain;
 pub mod corpus;
+pub mod isolated;
+#[cfg(feature = "sbf-coverage")]
+pub mod observed;
 pub mod research;
 pub mod workers;
 
