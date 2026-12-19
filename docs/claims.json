@@ -1,7 +1,7 @@
 {
   "generated_from": {
     "docs/supported-extensions.md": "1baf5867f614dfc713f57d81d3b2ead57320e80327192ea2d7b16df9132a5b59",
-    "docs/pilot-claims.md": "1585640d186a9fe23abf2fd1b7cfcf658f246afce6562cf896d11a6ce4968035"
+    "docs/pilot-claims.md": "d61360ca1e75e8bd9e71d0b05455359ec61e89e58f919915f3bfe450635def77"
   },
   "note": "Derived by scripts/export-claims.py from the two documents named above. Edit the documents, not this file.",
   "supported_extensions": {
@@ -1533,6 +1533,37 @@
           "guides/evaluation.md#strategy-comparison-and-coverage-informed-selection-q25-q16",
           "architecture.md#instruction-coverage-in-reports",
           "research/q15-coverage-premise-finding.md"
+        ]
+      },
+      {
+        "section": [
+          "What a pilot assessment may and may not claim",
+          "Call graph, economic checks and runtime identity"
+        ],
+        "statements": [
+          {
+            "text": "**Invocation graph.** It shows the calls one step's runtime log recorded: depth, caller-to-callee edges and the programs each program invoked. A call with no established caller is listed as unresolved, a graph that hit its bound says how much it dropped, and the privilege of a CPI is unobserved. It is not whole-program analysis and says nothing about calls that did not happen. invocation-graph.md",
+            "links": [
+              "specifications/invocation-graph.md"
+            ]
+          },
+          {
+            "text": "**Economic checks.** Share issuance, redemption accounting, rounding, deposits and withdrawals, transfer fees, multi-asset accounting, insolvency and unauthorized balance change are checked against controlled corrected and faulty synthetic implementations. The sets are tiny, so there is no accuracy claim, and no customer model has been assured. invariants.md",
+            "links": [
+              "invariants.md#s03-economic-assurance-on-synthetic-models"
+            ]
+          },
+          {
+            "text": "**Runtime identity.** Expected outcomes are recorded per runtime. A runtime with no record is reported as not recorded, never as agreeing. Only the pinned runtime graph has records. runtime-identity.md",
+            "links": [
+              "specifications/runtime-identity.md"
+            ]
+          }
+        ],
+        "links": [
+          "specifications/invocation-graph.md",
+          "invariants.md#s03-economic-assurance-on-synthetic-models",
+          "specifications/runtime-identity.md"
         ]
       },
       {
