@@ -1,7 +1,7 @@
 {
   "generated_from": {
     "docs/supported-extensions.md": "1baf5867f614dfc713f57d81d3b2ead57320e80327192ea2d7b16df9132a5b59",
-    "docs/pilot-claims.md": "d61360ca1e75e8bd9e71d0b05455359ec61e89e58f919915f3bfe450635def77"
+    "docs/pilot-claims.md": "f8f8c564ca7f4531dcaab7516653c54f137cc0293d7655559510d37ddaebd1fa"
   },
   "note": "Derived by scripts/export-claims.py from the two documents named above. Edit the documents, not this file.",
   "supported_extensions": {
@@ -1564,6 +1564,39 @@
           "specifications/invocation-graph.md",
           "invariants.md#s03-economic-assurance-on-synthetic-models",
           "specifications/runtime-identity.md"
+        ]
+      },
+      {
+        "section": [
+          "What a pilot assessment may and may not claim",
+          "Runtime comparison, research building blocks and workers"
+        ],
+        "statements": [
+          {
+            "text": "**Runtime comparison.** Runtimes that differ in name, version or lock are incomparable, and no outcome comparison is reported for them. A difference limited to named features is reported as a controlled difference on that case. Only the pinned runtime is built, so no historical runtime has been compared. runtime-comparison.md",
+            "links": [
+              "specifications/runtime-comparison.md"
+            ]
+          },
+          {
+            "text": "**Research building blocks.** Multi-target campaigns, saved-environment digests, a cross-program conservation function, corpus bundles and a two-ledger exploration selection exist as tested library functions. No campaign produces observed coverage yet, and the selection is not shown to find defects faster. research-platform.md",
+            "links": [
+              "specifications/research-platform.md"
+            ]
+          },
+          {
+            "text": "**Workers.** Partitioning, panic recovery that keeps completed evidence, grouping of repeated findings, corpus synchronization and compute budgets exist. They do not survive a process abort, and no speedup is claimed. Process-level isolation (E19) is a research specification only. workers.md, e19-isolated-worker-recovery.md",
+            "links": [
+              "specifications/workers.md",
+              "research/e19-isolated-worker-recovery.md"
+            ]
+          }
+        ],
+        "links": [
+          "specifications/runtime-comparison.md",
+          "specifications/research-platform.md",
+          "specifications/workers.md",
+          "research/e19-isolated-worker-recovery.md"
         ]
       },
       {
