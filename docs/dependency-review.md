@@ -17,6 +17,24 @@ unmaintained warnings. The host lock SHA-256 is
 `c61b81beb96f0809336b50bf4fd9b6c3238ea6c5bf13df22ed85c47d7e652e69`.
 The stable-host exception remains owned by the existing workflow. [Dalek advisory](https://rustsec.org/advisories/RUSTSEC-2026-0620.html) · [crypto-bigint advisory](https://rustsec.org/advisories/RUSTSEC-2026-0387.html) · [Audit configuration](../.cargo/audit.toml) · [Stable host check](../.github/workflows/ci.yml)
 
+Re-evaluation 2026-12-19 against crates.io, with the locked graph unchanged (Dalek 4.1.3, crypto-bigint 0.5.5, Mollusk
+0.16.2). Candidate versions: `curve25519-dalek` 5.1.0 (released 2026-11-29, Rust 1.85, within the 1.99.0 toolchain),
+`crypto-bigint` 0.7.12, `elliptic-curve` 0.14.3, `k256` 0.14.0, `solana-address` 2.10.0, `mollusk-svm` 0.18.1. None is
+adoptable by a Framework-only change:
+
+- Dalek: the latest stable `solana-curve25519` is still 4.0.1 and requires `curve25519-dalek` `^4.1.3`, so Dalek 5.1.0
+  cannot enter the graph while the Solana runtime crates stay on the 4.x line. `solana-address` 2.10.0 lists no Dalek
+  dependency, but the locked path through `solana-curve25519` remains, so moving `solana-address` alone does not remove it.
+  Mollusk 0.18.1 would move the whole runtime to Agave 4.4.x, a runtime change that is a separate decision (the pinned
+  product runtime is 0.16.2 and the comparison runtime 0.13.4).
+- crypto-bigint: `solana-secp256k1-recover` 3.3.0 still requires `k256` `^0.13.0`, which pins `crypto-bigint` 0.5. The fixed
+  0.7.x line is reachable only through `k256` 0.14 and `elliptic-curve` 0.14, which the locked Solana crates do not accept.
+
+Applicability is unchanged from the table above. This re-evaluation read upstream manifests and versions; `cargo-audit` was
+not re-run on this host (not installed), so the audit finding set is the one recorded above. **Residual-risk disposition
+dated 2026-12-19:** accepted for the scoped, pinned graph. Review again when `solana-curve25519` or
+`solana-secp256k1-recover` releases a version that accepts Dalek 5 or `k256` 0.14, or at the next Solana runtime upgrade.
+
 ## R12 · Detached dependency scopes
 
 Framework owns the following detached locks. Counts include workspace and
