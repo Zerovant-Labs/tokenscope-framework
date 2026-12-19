@@ -174,6 +174,11 @@ unknown, unavailable, missing or redacted, or a missing lock, makes it not eligi
   isolation (E19) is a research specification only. [workers.md](specifications/workers.md),
   [e19-isolated-worker-recovery.md](research/e19-isolated-worker-recovery.md)
 
+## Capability surfaces
+
+The invocation graph, economic checks and runtime comparison have versioned JSON and text views. They add no
+capability and change no existing report. [capability-surfaces.md](specifications/capability-surfaces.md)
+
 ## What is not claimed anywhere
 
 No certification, no safety score, no behavior of a program on a runtime or host that was not run,

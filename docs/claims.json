@@ -1,7 +1,7 @@
 {
   "generated_from": {
     "docs/supported-extensions.md": "1baf5867f614dfc713f57d81d3b2ead57320e80327192ea2d7b16df9132a5b59",
-    "docs/pilot-claims.md": "f8f8c564ca7f4531dcaab7516653c54f137cc0293d7655559510d37ddaebd1fa"
+    "docs/pilot-claims.md": "f072e8dc9ed28bdcd36d5cdf9611a63ba2ba636aba262e3972243bee4769df56"
   },
   "note": "Derived by scripts/export-claims.py from the two documents named above. Edit the documents, not this file.",
   "supported_extensions": {
@@ -1597,6 +1597,23 @@
           "specifications/research-platform.md",
           "specifications/workers.md",
           "research/e19-isolated-worker-recovery.md"
+        ]
+      },
+      {
+        "section": [
+          "What a pilot assessment may and may not claim",
+          "Capability surfaces"
+        ],
+        "statements": [
+          {
+            "text": "The invocation graph, economic checks and runtime comparison have versioned JSON and text views. They add no capability and change no existing report. capability-surfaces.md",
+            "links": [
+              "specifications/capability-surfaces.md"
+            ]
+          }
+        ],
+        "links": [
+          "specifications/capability-surfaces.md"
         ]
       },
       {
