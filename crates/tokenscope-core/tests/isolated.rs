@@ -586,6 +586,11 @@ fn a_worker_over_the_memory_limit_is_ended_and_the_limit_is_reported_as_enforced
         memory_bytes: Some(150 << 20),
         required: RequiredLimits {
             memory: true,
+            // macOS can only watch memory, so a mandatory limit must say that is acceptable.
+            allow_approximate: tokenscope_core::isolated::ApproximateLimits {
+                memory: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         ..Default::default()
@@ -633,4 +638,195 @@ fn a_platform_without_a_limit_is_reported_unsupported_not_assumed() {
     assert!(doc.limits.enforcement.is_empty());
     assert_eq!(doc.limits.memory_limit, "not enforced");
     assert!(doc.refused.is_none() && doc.limits.required.is_empty());
+}
+
+/// A directory of plain files standing in for a delegated cgroup v2 parent. **Real cgroup
+/// enforcement is not exercised here**: only the file protocol is.
+fn fake_cgroup(dir: &Path, controllers: &str) -> PathBuf {
+    let parent = dir.join("delegated");
+    std::fs::create_dir_all(&parent).unwrap();
+    std::fs::write(parent.join("cgroup.controllers"), controllers).unwrap();
+    std::fs::write(parent.join("cgroup.subtree_control"), controllers).unwrap();
+    parent
+}
+
+fn worker_dirs(parent: &Path) -> Vec<String> {
+    std::fs::read_dir(parent)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("tokenscope-worker-"))
+        .collect()
+}
+
+#[test]
+fn a_delegated_cgroup_carries_memory_and_processes_and_is_removed_afterwards() {
+    use tokenscope_core::isolated::{RequiredLimits, ResourceLimits};
+    let dir = tempfile::tempdir().unwrap();
+    let parent = fake_cgroup(dir.path(), "memory pids");
+    let seen = dir.path().join("seen");
+    let script = dir.path().join("w.sh");
+    // The worker copies what its cgroup was set to, then ends without a result.
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ncat $TS_CGROUP/memory.max $TS_CGROUP/pids.max > {}\ncat >/dev/null\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    let mut runner = ProcessRunner::new("sh");
+    runner.args = vec![script.to_string_lossy().into_owned()];
+    runner.cgroup_parent = Some(parent.clone());
+    runner.resources = ResourceLimits {
+        memory_bytes: Some(256 << 20),
+        max_processes: Some(64),
+        required: RequiredLimits {
+            memory: true,
+            processes: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut l = limits(1);
+    l.max_attempts = 1;
+    let run = run_isolated_processes(&runner, &scenarios()[..1], l, &AtomicBool::new(false), None);
+    assert!(run.refused.is_none(), "{:?}", run.refused);
+    let doc = run.to_document();
+    assert_eq!(doc.limits.enforcement["memory"], "enforced_by_cgroup");
+    assert_eq!(doc.limits.enforcement["processes"], "enforced_by_cgroup");
+    assert_eq!(doc.limits.satisfied_by["memory"], "enforced_by_cgroup");
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        format!("{}64", 256u64 << 20)
+    );
+    assert!(
+        worker_dirs(&parent).is_empty(),
+        "the per-worker cgroup is removed"
+    );
+    assert!(doc.limits.cgroup_note.is_none());
+}
+
+#[test]
+fn without_the_controller_the_cgroup_is_not_used_and_the_note_says_why() {
+    use tokenscope_core::isolated::ResourceLimits;
+    let dir = tempfile::tempdir().unwrap();
+    let parent = fake_cgroup(dir.path(), "pids");
+    let mut runner = real();
+    runner.cgroup_parent = Some(parent.clone());
+    runner.resources = ResourceLimits {
+        memory_bytes: Some(16 << 30),
+        ..Default::default()
+    };
+    let run = run_isolated_processes(
+        &runner,
+        &scenarios()[..1],
+        limits(1),
+        &AtomicBool::new(false),
+        None,
+    );
+    let doc = run.to_document();
+    assert!(
+        doc.limits
+            .cgroup_note
+            .as_deref()
+            .unwrap()
+            .contains("memory"),
+        "{:?}",
+        doc.limits.cgroup_note
+    );
+    assert_ne!(doc.limits.enforcement["memory"], "enforced_by_cgroup");
+    assert!(worker_dirs(&parent).is_empty());
+    // A parent that is not a cgroup at all.
+    runner = real();
+    runner.cgroup_parent = Some(dir.path().join("missing"));
+    runner.resources = ResourceLimits {
+        memory_bytes: Some(16 << 30),
+        ..Default::default()
+    };
+    let run = run_isolated_processes(
+        &runner,
+        &scenarios()[..1],
+        limits(1),
+        &AtomicBool::new(false),
+        None,
+    );
+    assert!(
+        run.to_document()
+            .limits
+            .cgroup_note
+            .unwrap()
+            .contains("cgroup.controllers")
+    );
+}
+
+#[test]
+fn a_mandatory_limit_met_only_by_the_watchdog_is_refused_unless_approximate_is_allowed() {
+    use tokenscope_core::isolated::{ApproximateLimits, RequiredLimits, ResourceLimits};
+    let dir = tempfile::tempdir().unwrap();
+    let parent = fake_cgroup(dir.path(), "pids"); // no memory controller
+    let make = |allow: bool| {
+        let mut runner = real();
+        runner.cgroup_parent = Some(parent.clone());
+        runner.resources = ResourceLimits {
+            memory_bytes: Some(16 << 30),
+            required: RequiredLimits {
+                memory: true,
+                allow_approximate: ApproximateLimits {
+                    memory: allow,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        runner
+    };
+    let strict = run_isolated_processes(
+        &make(false),
+        &scenarios()[..1],
+        limits(1),
+        &AtomicBool::new(false),
+        None,
+    );
+    let doc = strict.to_document();
+    match strict.refused.as_deref() {
+        // macOS: memory can only be watched, so the strict requirement is refused, no worker runs.
+        Some(reason) => {
+            assert!(reason.contains("approximate"), "{reason}");
+            assert_eq!(doc.limits.enforcement["memory"], "enforced_by_watchdog");
+            assert!(
+                strict
+                    .slots
+                    .iter()
+                    .all(|x| matches!(x, ProcessSlot::NotStarted { .. }))
+            );
+        }
+        // Where ulimit -v works the limit is exact and nothing is downgraded.
+        None => assert_eq!(doc.limits.satisfied_by["memory"], "enforced"),
+    }
+    let relaxed = run_isolated_processes(
+        &make(true),
+        &scenarios()[..1],
+        limits(1),
+        &AtomicBool::new(false),
+        None,
+    );
+    assert!(relaxed.refused.is_none(), "{:?}", relaxed.refused);
+    let doc = relaxed.to_document();
+    assert_eq!(doc.limits.allow_approximate, vec!["memory".to_string()]);
+    if let Some(out) = std::env::var_os("TOKENSCOPE_WRITE_EXAMPLES") {
+        let out = PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(
+            out.join("worker-run-limits.json"),
+            format!("{}\n", doc.to_json()),
+        )
+        .unwrap();
+    }
+    let satisfied = &doc.limits.satisfied_by["memory"];
+    assert!(
+        satisfied == "enforced" || satisfied == "enforced_by_watchdog",
+        "{satisfied}"
+    );
 }

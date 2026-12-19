@@ -32,6 +32,7 @@ use tokenscope_model::{
 };
 use tokenscope_shrinker::{ShrinkConfig, ShrinkError, ShrinkReport, shrink};
 
+pub mod cgroup;
 pub mod chain;
 pub mod corpus;
 pub mod isolated;

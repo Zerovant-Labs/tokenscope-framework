@@ -181,7 +181,20 @@ pub struct ProcessRunner {
     /// Required-property declaration sent to every worker with its scenario.
     pub property_requirements: Option<PropertyRequirements>,
     enforcement: std::sync::Arc<Mutex<std::collections::BTreeMap<String, String>>>,
-    probed: std::sync::Arc<std::sync::OnceLock<std::collections::BTreeMap<String, String>>>,
+    probed: std::sync::Arc<std::sync::OnceLock<Probe>>,
+    /// Directory to use as the delegated cgroup v2 parent. `None` on Linux looks up the process's
+    /// own cgroup; elsewhere cgroups are not attempted. A path here is used as given (tests pass a
+    /// fake directory).
+    pub cgroup_parent: Option<PathBuf>,
+}
+
+/// What the platform can do for the requested limits, found once.
+#[derive(Debug)]
+struct Probe {
+    statuses: std::collections::BTreeMap<String, String>,
+    cgroup: Option<crate::cgroup::DelegatedCgroup>,
+    /// Why cgroups were not used, when they were not.
+    cgroup_note: Option<String>,
 }
 
 /// Per-worker operating-system resource limits, applied with the shell's `ulimit` (which sets
@@ -217,6 +230,24 @@ pub struct RequiredLimits {
     /// The process-count limit is mandatory.
     #[serde(default)]
     pub processes: bool,
+    /// Mandatory limits that may be satisfied by an approximate enforcement (the memory
+    /// watchdog). Default none: a mandatory limit met only by the watchdog is refused.
+    #[serde(default)]
+    pub allow_approximate: ApproximateLimits,
+}
+
+/// Which mandatory limits accept approximate enforcement (see [`RequiredLimits`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproximateLimits {
+    /// A mandatory memory limit may be met by the watchdog.
+    #[serde(default)]
+    pub memory: bool,
+    /// A mandatory CPU limit may be met approximately (no approximate CPU mechanism exists).
+    #[serde(default)]
+    pub cpu: bool,
+    /// A mandatory process limit may be met approximately (no approximate mechanism exists).
+    #[serde(default)]
+    pub processes: bool,
 }
 
 impl ResourceLimits {
@@ -235,6 +266,8 @@ impl LimitStatus {
     pub const UNSUPPORTED: &'static str = "unsupported";
     /// The platform refused to set it, or it did not read back.
     pub const FAILED: &'static str = "failed";
+    /// Enforced by a child cgroup v2 of the worker: `memory.max` (hard) or `pids.max`.
+    pub const ENFORCED_BY_CGROUP: &'static str = "enforced_by_cgroup";
     /// The OS could not enforce it, so the parent polls the worker's resident set size (`ps`) and
     /// kills its process group when over the limit. Polled, so a short spike can be missed, and
     /// only the worker process itself is measured, not its descendants.
@@ -271,6 +304,11 @@ pub trait ScenarioWorker: Sync {
         std::collections::BTreeMap::new()
     }
 
+    /// Why cgroups were not used, when they were not.
+    fn cgroup_note(&self) -> Option<String> {
+        None
+    }
+
     /// Establish the requested limits before any worker starts. `Err` names a mandatory limit
     /// that cannot be established, and the run is refused.
     fn establish_limits(&self) -> Result<(), String> {
@@ -292,6 +330,10 @@ impl ScenarioWorker for ProcessRunner {
         self.resources
     }
 
+    fn cgroup_note(&self) -> Option<String> {
+        ProcessRunner::cgroup_note(self)
+    }
+
     fn establish_limits(&self) -> Result<(), String> {
         let probed = self.probe_limits();
         let r = &self.resources;
@@ -305,10 +347,25 @@ impl ScenarioWorker for ProcessRunner {
             }
             if requested && required {
                 let status = probed.get(name).map(String::as_str).unwrap_or("unreported");
-                if status != LimitStatus::ENFORCED && status != LimitStatus::ENFORCED_BY_WATCHDOG {
-                    return Err(format!(
-                        "mandatory {name} limit cannot be established on this platform ({status})"
-                    ));
+                let approximate_ok = match name {
+                    "memory" => r.required.allow_approximate.memory,
+                    "cpu" => r.required.allow_approximate.cpu,
+                    _ => r.required.allow_approximate.processes,
+                };
+                match status {
+                    LimitStatus::ENFORCED | LimitStatus::ENFORCED_BY_CGROUP => {}
+                    LimitStatus::ENFORCED_BY_WATCHDOG if approximate_ok => {}
+                    LimitStatus::ENFORCED_BY_WATCHDOG => {
+                        return Err(format!(
+                            "mandatory {name} limit is met only by the approximate watchdog, \
+                             and approximate enforcement was not allowed"
+                        ));
+                    }
+                    _ => {
+                        return Err(format!(
+                            "mandatory {name} limit cannot be established on this platform ({status})"
+                        ));
+                    }
                 }
             }
         }
@@ -339,7 +396,29 @@ impl ProcessRunner {
             property_requirements: None,
             enforcement: Default::default(),
             probed: Default::default(),
+            cgroup_parent: None,
         }
+    }
+
+    fn cgroup_candidate(&self) -> Option<PathBuf> {
+        if let Some(path) = &self.cgroup_parent {
+            return Some(path.clone());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+            return crate::cgroup::DelegatedCgroup::locate(
+                &text,
+                Path::new(crate::cgroup::CGROUP_MOUNT),
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
+    /// Why cgroups were not used for this runner, if the probe found a reason.
+    pub fn cgroup_note(&self) -> Option<String> {
+        self.probe().cgroup_note.clone()
     }
 
     /// What this platform can do for each requested limit, found once by starting the shell with
@@ -347,68 +426,107 @@ impl ProcessRunner {
     /// `ps` can read a resident set size. The first answer is kept for the runner's life, so
     /// change `resources` only before the first run.
     fn probe_limits(&self) -> std::collections::BTreeMap<String, String> {
-        self.probed
-            .get_or_init(|| {
-                let mut out = std::collections::BTreeMap::new();
-                let r = &self.resources;
-                let requested = [
-                    ("memory", r.memory_bytes.is_some()),
-                    ("cpu", r.cpu_seconds.is_some()),
-                    ("processes", r.max_processes.is_some()),
-                ];
-                #[cfg(unix)]
-                {
-                    let mut command = Command::new("sh");
-                    command
-                        .arg("-c")
-                        .arg(LIMIT_SCRIPT)
-                        .arg("tokenscope-worker-limits")
-                        .arg("true")
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::piped());
-                    if let Some(bytes) = r.memory_bytes {
-                        command.env("TS_MEM_KIB", bytes.div_ceil(1024).to_string());
+        self.probe().statuses.clone()
+    }
+
+    fn probe(&self) -> &Probe {
+        self.probed.get_or_init(|| {
+            let mut out = std::collections::BTreeMap::new();
+            let r = &self.resources;
+            let requested = [
+                ("memory", r.memory_bytes.is_some()),
+                ("cpu", r.cpu_seconds.is_some()),
+                ("processes", r.max_processes.is_some()),
+            ];
+            // A delegated cgroup is preferred for memory and process count.
+            let mut cgroup = None;
+            let mut cgroup_note = None;
+            if r.memory_bytes.is_some() || r.max_processes.is_some() {
+                match self.cgroup_candidate() {
+                    None => {
+                        cgroup_note = Some("no cgroup v2 on this platform".to_string());
                     }
-                    if let Some(seconds) = r.cpu_seconds {
-                        command.env("TS_CPU_SEC", seconds.to_string());
-                    }
-                    if let Some(n) = r.max_processes {
-                        command.env("TS_NPROC", n.to_string());
-                    }
-                    if let Ok(done) = command.output() {
-                        for line in String::from_utf8_lossy(&done.stderr).lines() {
-                            if let Some((name, status)) = line
-                                .strip_prefix("tokenscope-limit:")
-                                .and_then(|l| l.split_once('='))
-                            {
-                                out.insert(name.to_string(), status.to_string());
+                    Some(dir) => match crate::cgroup::DelegatedCgroup::detect(&dir) {
+                        Err(why) => cgroup_note = Some(why),
+                        Ok(found) => match found.create_worker(r.memory_bytes, r.max_processes) {
+                            Ok(_probe) => {
+                                for (name, asked) in [
+                                    ("memory", r.memory_bytes.is_some()),
+                                    ("processes", r.max_processes.is_some()),
+                                ] {
+                                    if asked {
+                                        out.insert(
+                                            name.into(),
+                                            LimitStatus::ENFORCED_BY_CGROUP.into(),
+                                        );
+                                    }
+                                }
+                                cgroup = Some(found);
                             }
+                            Err(why) => cgroup_note = Some(why),
+                        },
+                    },
+                }
+            }
+            #[cfg(unix)]
+            {
+                let mut command = Command::new("sh");
+                command
+                    .arg("-c")
+                    .arg(LIMIT_SCRIPT)
+                    .arg("tokenscope-worker-limits")
+                    .arg("true")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped());
+                if let (Some(bytes), None) = (r.memory_bytes, out.get("memory")) {
+                    command.env("TS_MEM_KIB", bytes.div_ceil(1024).to_string());
+                }
+                if let Some(seconds) = r.cpu_seconds {
+                    command.env("TS_CPU_SEC", seconds.to_string());
+                }
+                if let (Some(n), None) = (r.max_processes, out.get("processes")) {
+                    command.env("TS_NPROC", n.to_string());
+                }
+                if let Ok(done) = command.output() {
+                    for line in String::from_utf8_lossy(&done.stderr).lines() {
+                        if let Some((name, status)) = line
+                            .strip_prefix("tokenscope-limit:")
+                            .and_then(|l| l.split_once('='))
+                        {
+                            out.insert(name.to_string(), status.to_string());
                         }
                     }
-                    if r.memory_bytes.is_some()
-                        && out.get("memory").map(String::as_str) != Some(LimitStatus::ENFORCED)
-                        && rss_bytes(std::process::id()).is_some()
-                    {
-                        out.insert("memory".into(), LimitStatus::ENFORCED_BY_WATCHDOG.into());
-                    }
                 }
-                for (name, asked) in requested {
-                    if asked {
-                        // Windows and anything the probe could not reach: stated, not assumed.
-                        #[cfg(not(unix))]
-                        out.insert(name.into(), LimitStatus::UNSUPPORTED.into());
-                        out.entry(name.into())
-                            .or_insert_with(|| LimitStatus::UNREPORTED.into());
-                    }
+                if r.memory_bytes.is_some()
+                    && !matches!(
+                        out.get("memory").map(String::as_str),
+                        Some(LimitStatus::ENFORCED | LimitStatus::ENFORCED_BY_CGROUP)
+                    )
+                    && rss_bytes(std::process::id()).is_some()
+                {
+                    out.insert("memory".into(), LimitStatus::ENFORCED_BY_WATCHDOG.into());
                 }
-                if let Ok(mut seen) = self.enforcement.lock() {
-                    for (name, status) in &out {
-                        seen.insert(name.clone(), status.clone());
-                    }
+            }
+            for (name, asked) in requested {
+                if asked {
+                    // Windows and anything the probe could not reach: stated, not assumed.
+                    #[cfg(not(unix))]
+                    out.insert(name.into(), LimitStatus::UNSUPPORTED.into());
+                    out.entry(name.into())
+                        .or_insert_with(|| LimitStatus::UNREPORTED.into());
                 }
-                out
-            })
-            .clone()
+            }
+            if let Ok(mut seen) = self.enforcement.lock() {
+                for (name, status) in &out {
+                    seen.insert(name.clone(), status.clone());
+                }
+            }
+            Probe {
+                statuses: out,
+                cgroup,
+                cgroup_note,
+            }
+        })
     }
 
     fn memory_watchdog(&self) -> Option<u64> {
@@ -462,6 +580,19 @@ impl ProcessRunner {
             reason: e.to_string(),
         })?;
         let mut command;
+        // A child cgroup for this worker when the probe found delegated cgroups (removed on drop).
+        let worker_cgroup = self.probe().cgroup.as_ref().and_then(|parent| {
+            let via = |name: &str| {
+                self.probe().statuses.get(name).map(String::as_str)
+                    == Some(LimitStatus::ENFORCED_BY_CGROUP)
+            };
+            parent
+                .create_worker(
+                    self.resources.memory_bytes.filter(|_| via("memory")),
+                    self.resources.max_processes.filter(|_| via("processes")),
+                )
+                .ok()
+        });
         #[cfg(unix)]
         {
             if self.resources.any() {
@@ -473,13 +604,31 @@ impl ProcessRunner {
                     .arg("tokenscope-worker-limits")
                     .arg(&self.program)
                     .args(&self.args);
-                if let Some(bytes) = self.resources.memory_bytes {
+                let status = |name: &str| self.probe().statuses.get(name).map(String::as_str);
+                let memory_cg = status("memory") == Some(LimitStatus::ENFORCED_BY_CGROUP);
+                let pids_cg = status("processes") == Some(LimitStatus::ENFORCED_BY_CGROUP);
+                if let Some(cg) = &worker_cgroup {
+                    command.env("TS_CGROUP", cg.dir());
+                    if memory_cg {
+                        command.env("TS_CG_MEM", "1");
+                    }
+                    if pids_cg {
+                        command.env("TS_CG_PIDS", "1");
+                    }
+                }
+                // A limit the cgroup carries is not also set with ulimit.
+                let carried = |cg: bool| cg && worker_cgroup.is_some();
+                if let Some(bytes) = self.resources.memory_bytes
+                    && !carried(memory_cg)
+                {
                     command.env("TS_MEM_KIB", bytes.div_ceil(1024).to_string());
                 }
                 if let Some(seconds) = self.resources.cpu_seconds {
                     command.env("TS_CPU_SEC", seconds.to_string());
                 }
-                if let Some(n) = self.resources.max_processes {
+                if let Some(n) = self.resources.max_processes
+                    && !carried(pids_cg)
+                {
                     command.env("TS_NPROC", n.to_string());
                 }
             } else {
@@ -573,6 +722,9 @@ impl ProcessRunner {
             };
             if let Some(failure) = failure {
                 kill_group(&mut child);
+                if let Some(cg) = &worker_cgroup {
+                    cg.kill();
+                }
                 let _ = child.wait();
                 // The reader threads end when the pipes close. They are not joined: a descendant
                 // that escaped the group and kept a pipe open must not hold the parent.
@@ -616,6 +768,11 @@ apply() {
   if ! ( ulimit "$2" ) >/dev/null 2>&1; then report "$1" unsupported; return 0; fi
   if ulimit "$2" "$3" 2>/dev/null && [ "$(ulimit "$2")" = "$3" ]; then report "$1" enforced; else report "$1" failed; fi
 }
+if [ -n "$TS_CGROUP" ]; then
+  if echo $$ > "$TS_CGROUP/cgroup.procs" 2>/dev/null; then s=enforced_by_cgroup; else s=failed; fi
+  [ -n "$TS_CG_MEM" ] && report memory $s
+  [ -n "$TS_CG_PIDS" ] && report processes $s
+fi
 apply memory -v "$TS_MEM_KIB"
 apply cpu -t "$TS_CPU_SEC"
 apply processes -u "$TS_NPROC"
@@ -701,6 +858,8 @@ pub struct IsolatedRun {
     /// Why the run was refused before any worker started (a mandatory limit could not be
     /// established). Every slot is then `NotStarted`.
     pub refused: Option<String>,
+    /// Why cgroups were not used, if limits a cgroup could carry were requested.
+    pub cgroup_note: Option<String>,
     /// Per limit, what the workers reported (see [`LimitStatus`]). Empty when none was requested.
     pub enforcement: std::collections::BTreeMap<String, String>,
 }
@@ -804,6 +963,7 @@ pub fn run_isolated_with<W: ScenarioWorker>(
             requirements: runner.property_requirements(),
             enforcement: runner.limit_enforcement(),
             refused: Some(reason),
+            cgroup_note: runner.cgroup_note(),
         };
     }
     if let Some(dir) = journal {
@@ -884,6 +1044,7 @@ pub fn run_isolated_with<W: ScenarioWorker>(
         requirements: runner.property_requirements(),
         enforcement: runner.limit_enforcement(),
         refused: None,
+        cgroup_note: runner.cgroup_note(),
     }
 }
 
@@ -919,6 +1080,16 @@ pub struct WorkerRunLimits {
     /// The limits that were mandatory (`memory`, `cpu`, `processes`). Absent when none were.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required: Vec<String>,
+    /// Mandatory limits that accepted approximate enforcement. Absent when none did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_approximate: Vec<String>,
+    /// For each mandatory limit, the status that satisfied it (`enforced`, `enforced_by_cgroup`,
+    /// `enforced_by_watchdog` only when approximate was allowed). Absent when none were mandatory.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub satisfied_by: std::collections::BTreeMap<String, String>,
+    /// Why cgroups were not used, when limits were requested that a cgroup could have carried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cgroup_note: Option<String>,
 }
 
 /// One scenario of a saved worker run.
@@ -1110,6 +1281,32 @@ impl From<&IsolatedRun> for WorkerRun {
                 .filter(|(_, r)| *r)
                 .map(|(n, _)| n.to_string())
                 .collect(),
+                allow_approximate: [
+                    ("memory", run.resources.required.allow_approximate.memory),
+                    ("cpu", run.resources.required.allow_approximate.cpu),
+                    (
+                        "processes",
+                        run.resources.required.allow_approximate.processes,
+                    ),
+                ]
+                .into_iter()
+                .filter(|(_, r)| *r)
+                .map(|(n, _)| n.to_string())
+                .collect(),
+                satisfied_by: [
+                    ("memory", run.resources.required.memory),
+                    ("cpu", run.resources.required.cpu),
+                    ("processes", run.resources.required.processes),
+                ]
+                .into_iter()
+                .filter(|(_, r)| *r)
+                .filter_map(|(n, _)| {
+                    run.enforcement
+                        .get(n)
+                        .map(|status| (n.to_string(), status.clone()))
+                })
+                .collect(),
+                cgroup_note: run.cgroup_note.clone(),
             },
             refused: run.refused.clone(),
             property_requirements: declared.map(|d| {

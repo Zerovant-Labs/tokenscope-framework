@@ -25,19 +25,39 @@ and no new dependency. The shell reports each limit and the document records it 
 block unrelated processes. No cgroups are used. On the Darwin arm64 development host the CPU limit is `enforced` (a
 busy worker is ended by the OS) and the address-space limit is `failed`. Linux was not measured here.
 
-### Mandatory and optional limits, and the memory watchdog
+### Mandatory and optional limits
 
-`ResourceLimits.required` (`RequiredLimits { memory, cpu, processes }`) marks limits as mandatory. Before any worker
-starts, the runner probes the platform. A mandatory limit that is not `enforced` or `enforced_by_watchdog` (or has no
-value) refuses the whole run: every slot is `not_started` and the document's `refused` says why. An optional limit is
-reported `enforced`, `enforced_by_watchdog`, `unsupported` or `failed`.
+`ResourceLimits.required` (`RequiredLimits { memory, cpu, processes, allow_approximate }`) marks limits mandatory.
+Before any worker starts the runner probes the platform and each requested limit gets one status:
 
-Where `ulimit -v` cannot limit memory (macOS refuses it), a watchdog polls the worker's resident set size
-(`ps -o rss= -p PID`, every 50 ms) and kills its process group when it exceeds the limit. The slot is `interrupted` with
-`memory_exceeded` and the limit is reported `enforced_by_watchdog`. It measures resident memory, not address space, only
-the worker process and not its descendants, and a spike shorter than the poll can be missed. On Windows every limit is
-`unsupported` and a mandatory one refuses the run. **Not implemented:** Linux cgroup v2. It could not be verified on the
-development host, so it is neither claimed nor attempted; Linux uses `ulimit` (and the watchdog if `ulimit -v` fails).
+| Status | Meaning | Exact? |
+|---|---|---|
+| `enforced` | `ulimit` (setrlimit) set and read back equal inside the worker's shell | yes |
+| `enforced_by_cgroup` | a per-worker cgroup v2 child holds `memory.max` (hard) and/or `pids.max` | yes |
+| `enforced_by_watchdog` | the parent polls the worker's resident set (`ps -o rss= -p PID`, every 50 ms) and kills its process group over the limit | **approximate**: RSS not address space, the worker process only, a short spike can be missed |
+| `unsupported`, `failed`, `unreported` | not enforced | |
+
+**No silent downgrade.** A mandatory limit with no value, or with a status that is not exact, refuses the whole run
+before any worker starts: every slot is `not_started` and the document's `refused` says why. The one exception is
+explicit: `allow_approximate.<limit>` (default false) accepts `enforced_by_watchdog` for that mandatory limit. The
+document lists `limits.required`, `limits.allow_approximate` and, per mandatory limit, `limits.satisfied_by`, the status that
+satisfied it. An optional limit is only reported.
+
+**Linux cgroup v2.** The own cgroup comes from `/proc/self/cgroup`; it is used only when it is a delegated parent: it has
+`cgroup.controllers`, a probe child can be created and removed there, and the `memory` / `pids` controllers are enabled in
+`cgroup.subtree_control` (asked for with `+name`; the kernel refuses while the cgroup holds processes of its own, and
+then cgroups are not used). Each worker gets a child cgroup with `memory.max` and `pids.max` set and read back, joins by its
+shell writing its PID to `cgroup.procs` before it execs the worker, and the child is killed (`cgroup.kill`) and removed
+afterwards. CPU time uses `RLIMIT_CPU`, not `cpu.max` (which limits rate, not time). When cgroups are not used,
+`limits.cgroup_note` says why, and memory and processes fall back to `ulimit`, and for optional or explicitly approximate
+memory to the watchdog. `ProcessRunner::cgroup_parent` names the delegated directory instead of looking it up.
+
+**Tested only against a fake directory.** This host is macOS. The file protocol (detect, create, set, read back, join,
+remove) is tested on a directory of plain files. **Real cgroup enforcement has not been exercised on any host.**
+
+**macOS:** `ulimit -v` is refused, so memory is `enforced_by_watchdog` only. A mandatory memory limit is therefore refused
+unless `allow_approximate.memory` is set. **Windows:** outside the supported scope; every limit is `unsupported` and a
+mandatory one refuses the run (not tested on this host).
 
 ## The saved document
 
