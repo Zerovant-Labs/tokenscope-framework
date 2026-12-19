@@ -161,6 +161,19 @@ unknown, unavailable, missing or redacted, or a missing lock, makes it not eligi
 * **Runtime identity.** Expected outcomes are recorded per runtime. A runtime with no record is reported as not
   recorded, never as agreeing. Only the pinned runtime graph has records. [runtime-identity.md](specifications/runtime-identity.md)
 
+## Runtime comparison, research building blocks and workers
+
+* **Runtime comparison.** Runtimes that differ in name, version or lock are incomparable, and no outcome comparison is
+  reported for them. A difference limited to named features is reported as a controlled difference on that case. Only the
+  pinned runtime is built, so no historical runtime has been compared. [runtime-comparison.md](specifications/runtime-comparison.md)
+* **Research building blocks.** Multi-target campaigns, saved-environment digests, a cross-program conservation function,
+  corpus bundles and a two-ledger exploration selection exist as tested library functions. No campaign produces
+  observed coverage yet, and the selection is not shown to find defects faster. [research-platform.md](specifications/research-platform.md)
+* **Workers.** Partitioning, panic recovery that keeps completed evidence, grouping of repeated findings, corpus
+  synchronization and compute budgets exist. They do not survive a process abort, and no speedup is claimed. Process-level
+  isolation (E19) is a research specification only. [workers.md](specifications/workers.md),
+  [e19-isolated-worker-recovery.md](research/e19-isolated-worker-recovery.md)
+
 ## What is not claimed anywhere
 
 No certification, no safety score, no behavior of a program on a runtime or host that was not run,

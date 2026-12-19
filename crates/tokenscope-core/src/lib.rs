@@ -33,6 +33,8 @@ use tokenscope_model::{
 use tokenscope_shrinker::{ShrinkConfig, ShrinkError, ShrinkReport, shrink};
 
 pub mod corpus;
+pub mod research;
+pub mod workers;
 
 /// Largest JSON document (scenario, finding, campaign, trace, corpus case, run config) the tool
 /// will read: 32 MiB. Larger inputs are rejected before parsing to bound memory use.

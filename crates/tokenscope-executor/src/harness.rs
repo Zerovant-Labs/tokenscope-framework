@@ -43,6 +43,39 @@ pub struct SvmSnapshot {
     unix_timestamp: i64,
 }
 
+impl SvmSnapshot {
+    /// SHA-256 over the clock and every account in sorted address order (lamports, owner,
+    /// executable flag, rent epoch and data). Equal environments give equal digests, whatever order
+    /// the store holds them in, so a saved environment can be checked before it is reused.
+    pub fn digest(&self) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(self.slot.to_le_bytes());
+        hasher.update(self.unix_timestamp.to_le_bytes());
+        let mut addresses: Vec<&Pubkey> = self.store.keys().collect();
+        addresses.sort();
+        for address in addresses {
+            let account = &self.store[address];
+            hasher.update(address.as_ref());
+            hasher.update(account.lamports.to_le_bytes());
+            hasher.update(account.owner.as_ref());
+            hasher.update([u8::from(account.executable)]);
+            hasher.update(account.rent_epoch.to_le_bytes());
+            hasher.update((account.data.len() as u64).to_le_bytes());
+            hasher.update(&account.data);
+        }
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// Number of accounts in the saved environment.
+    pub fn account_count(&self) -> usize {
+        self.store.len()
+    }
+}
+
 /// Decoded generic inspection of one Solana account in the active store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountInspection {
@@ -326,6 +359,161 @@ impl Harness {
     /// Access to the underlying Mollusk context (for target program registration).
     pub fn context(&self) -> &MolluskContext<HashMap<Pubkey, Account>> {
         &self.ctx
+    }
+
+    /// The SVM feature set in effect, as sorted `name=value` entries, for use as the `features` of
+    /// a runtime identity. The field list is that of `solana-svm-feature-set` 4.3.2, which the
+    /// lock pins: a runtime build with a different feature-set crate has a different identity
+    /// through its version, and this list is reviewed with that update.
+    pub fn svm_feature_identity(&self) -> Vec<String> {
+        let fs = &self.ctx.mollusk.feature_set;
+        let mut features: Vec<String> = [
+            (
+                "move_precompile_verification_to_svm",
+                fs.move_precompile_verification_to_svm,
+            ),
+            (
+                "syscall_parameter_address_restrictions",
+                fs.syscall_parameter_address_restrictions,
+            ),
+            (
+                "virtual_address_space_adjustments",
+                fs.virtual_address_space_adjustments,
+            ),
+            (
+                "account_data_direct_mapping",
+                fs.account_data_direct_mapping,
+            ),
+            (
+                "enable_bpf_loader_set_authority_checked_ix",
+                fs.enable_bpf_loader_set_authority_checked_ix,
+            ),
+            (
+                "deplete_cu_meter_on_vm_failure",
+                fs.deplete_cu_meter_on_vm_failure,
+            ),
+            ("abort_on_invalid_curve", fs.abort_on_invalid_curve),
+            ("blake3_syscall_enabled", fs.blake3_syscall_enabled),
+            ("curve25519_syscall_enabled", fs.curve25519_syscall_enabled),
+            ("disable_fees_sysvar", fs.disable_fees_sysvar),
+            ("disable_sbpf_v0_execution", fs.disable_sbpf_v0_execution),
+            (
+                "disable_sbpf_v0_v1_v2_deployment",
+                fs.disable_sbpf_v0_v1_v2_deployment,
+            ),
+            (
+                "enable_alt_bn128_compression_syscall",
+                fs.enable_alt_bn128_compression_syscall,
+            ),
+            ("enable_alt_bn128_syscall", fs.enable_alt_bn128_syscall),
+            ("enable_big_mod_exp_syscall", fs.enable_big_mod_exp_syscall),
+            (
+                "enable_get_epoch_stake_syscall",
+                fs.enable_get_epoch_stake_syscall,
+            ),
+            ("enable_poseidon_syscall", fs.enable_poseidon_syscall),
+            ("get_sysvar_syscall_enabled", fs.get_sysvar_syscall_enabled),
+            ("last_restart_slot_sysvar", fs.last_restart_slot_sysvar),
+            ("reenable_sbpf_v0_execution", fs.reenable_sbpf_v0_execution),
+            (
+                "remaining_compute_units_syscall_enabled",
+                fs.remaining_compute_units_syscall_enabled,
+            ),
+            (
+                "remove_bpf_loader_incorrect_program_id",
+                fs.remove_bpf_loader_incorrect_program_id,
+            ),
+            (
+                "move_stake_and_move_lamports_ixs",
+                fs.move_stake_and_move_lamports_ixs,
+            ),
+            ("deprecate_legacy_vote_ixs", fs.deprecate_legacy_vote_ixs),
+            (
+                "simplify_alt_bn128_syscall_error_codes",
+                fs.simplify_alt_bn128_syscall_error_codes,
+            ),
+            (
+                "fix_alt_bn128_multiplication_input_length",
+                fs.fix_alt_bn128_multiplication_input_length,
+            ),
+            (
+                "increase_tx_account_lock_limit",
+                fs.increase_tx_account_lock_limit,
+            ),
+            (
+                "formalize_loaded_transaction_data_size",
+                fs.formalize_loaded_transaction_data_size,
+            ),
+            (
+                "disable_zk_elgamal_proof_program",
+                fs.disable_zk_elgamal_proof_program,
+            ),
+            (
+                "reenable_zk_elgamal_proof_program",
+                fs.reenable_zk_elgamal_proof_program,
+            ),
+            ("delay_commission_updates", fs.delay_commission_updates),
+            (
+                "raise_cpi_nesting_limit_to_8",
+                fs.raise_cpi_nesting_limit_to_8,
+            ),
+            (
+                "increase_cpi_account_info_limit",
+                fs.increase_cpi_account_info_limit,
+            ),
+            ("poseidon_enforce_padding", fs.poseidon_enforce_padding),
+            (
+                "fix_alt_bn128_pairing_length_check",
+                fs.fix_alt_bn128_pairing_length_check,
+            ),
+            ("alt_bn128_little_endian", fs.alt_bn128_little_endian),
+            (
+                "create_account_allow_prefund",
+                fs.create_account_allow_prefund,
+            ),
+            (
+                "bls_pubkey_management_in_vote_account",
+                fs.bls_pubkey_management_in_vote_account,
+            ),
+            (
+                "enable_alt_bn128_g2_syscalls",
+                fs.enable_alt_bn128_g2_syscalls,
+            ),
+            (
+                "commission_rate_in_basis_points",
+                fs.commission_rate_in_basis_points,
+            ),
+            (
+                "custom_commission_collector",
+                fs.custom_commission_collector,
+            ),
+            ("enable_bls12_381_syscall", fs.enable_bls12_381_syscall),
+            ("block_revenue_sharing", fs.block_revenue_sharing),
+            ("vote_account_initialize_v2", fs.vote_account_initialize_v2),
+            (
+                "direct_account_pointers_in_program_input",
+                fs.direct_account_pointers_in_program_input,
+            ),
+            (
+                "loader_v3_minimum_extend_program_size",
+                fs.loader_v3_minimum_extend_program_size,
+            ),
+            ("enable_sha512_syscall", fs.enable_sha512_syscall),
+            (
+                "relax_post_exec_min_balance_check",
+                fs.relax_post_exec_min_balance_check,
+            ),
+            (
+                "define_ltds_fee_only_semantics",
+                fs.define_ltds_fee_only_semantics,
+            ),
+            ("relax_fee_payer_constraint", fs.relax_fee_payer_constraint),
+        ]
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+        features.sort();
+        features
     }
 
     /// Mutable access to the underlying Mollusk (for target program registration).

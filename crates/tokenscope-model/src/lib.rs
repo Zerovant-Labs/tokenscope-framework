@@ -12,6 +12,7 @@ mod finding;
 pub mod invocation_graph;
 mod raw_state;
 mod reference;
+pub mod runtime_comparison;
 pub mod runtime_identity;
 mod scenario;
 pub mod trace;

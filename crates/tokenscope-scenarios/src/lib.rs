@@ -11,6 +11,7 @@ use tokenscope_model::{
 };
 
 mod dimensions;
+pub mod exploration;
 mod guided;
 mod stateful;
 
