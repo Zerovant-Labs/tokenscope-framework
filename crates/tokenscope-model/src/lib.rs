@@ -9,8 +9,10 @@ mod corpus;
 mod error;
 pub mod evidence_view;
 mod finding;
+pub mod invocation_graph;
 mod raw_state;
 mod reference;
+pub mod runtime_identity;
 mod scenario;
 pub mod trace;
 

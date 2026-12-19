@@ -1112,3 +1112,60 @@ fn batch_property_ledger_distinguishes_held_missing_and_unresolved() {
     spec.checks.push(spec.checks[0].clone());
     assert!(evaluate_batch_evidence(&spec, &output).is_err());
 }
+
+#[test]
+fn invocation_graph_shows_the_observed_cpi_tree_and_what_it_cannot_know() {
+    let batch = GenericBatchSpec {
+        config: build_forwarder_token_config("generic-forwarder-graph"),
+        scenario: None,
+        calls: vec![],
+        checks: vec![],
+    };
+    let calls = vec![
+        approve_call(500),
+        forwarded_delegate_transfer_call(200, true, true),
+    ];
+    let adapter = GenericSbfAdapter::new(batch).with_transaction_steps(vec![calls.clone()]);
+    let sc = scenario_for(adapter.target_id(), None, vec![Action::generic(0)]);
+    let trace = adapter.run(&sc).expect("forwarder transaction trace");
+    let observation = trace.steps[0].observation.as_ref().unwrap();
+    let top_level: Vec<_> = calls.iter().map(|c| c.declared_privileges()).collect();
+    let graph = observation.invocation_graph(&top_level);
+
+    // Two top-level instructions, and the forwarder's CPI into Token-2022 under the second.
+    assert!(graph.is_fully_resolved(), "{graph:?}");
+    assert!(graph.max_depth >= 2);
+    let cpi = graph
+        .nodes
+        .iter()
+        .find(|n| n.depth == 2 && n.program_label == "token2022")
+        .expect("the CPI into token2022");
+    let edge = graph
+        .edges
+        .iter()
+        .find(|e| e.child == cpi.index)
+        .expect("its caller");
+    assert_eq!(graph.nodes[edge.parent].program_label, "forwarder");
+    assert!(graph.dependencies["forwarder"].contains(&"token2022".to_string()));
+
+    // Privilege: observed for the declared top-level instructions, unobserved for the CPI.
+    use tokenscope_model::invocation_graph::PrivilegeEvidence;
+    assert!(matches!(
+        cpi.privilege,
+        PrivilegeEvidence::Unobserved { .. }
+    ));
+    assert!(
+        graph
+            .nodes
+            .iter()
+            .filter(|n| n.depth == 1)
+            .all(|n| matches!(n.privilege, PrivilegeEvidence::Observed { .. }))
+    );
+    assert!(!graph.privilege_fully_observed());
+
+    // The same step gives the same bytes.
+    assert_eq!(
+        graph.to_json(),
+        observation.invocation_graph(&top_level).to_json()
+    );
+}

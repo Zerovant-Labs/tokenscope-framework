@@ -71,6 +71,25 @@ module holds synthetic controls that match `ReserveLedger` and `ShareVault`. The
 production program. A customer-attributed declaration reports blocked assurance until it
 cites a supplied model, and even then fidelity to that model is not asserted.
 
+### S03 economic assurance on synthetic models
+
+`crates/tokenscope-adapter/tests/s03_economic_assurance.rs` runs each declared economic rule against a controlled
+corrected implementation and a controlled faulty one, all owned and synthetic (small Rust implementations, and the
+owned `demo-share-ledger` program in both flavors, specs in `examples/generic-sbf`):
+
+| Topic | Check | Faulty control the check reports |
+|---|---|---|
+| Share issuance and rounding | `check_ratio` | issuance rounded up |
+| Redemption accounting and insolvency | `check_accounting` | payout above the liability, vault drained |
+| Deposits and withdrawals, transfer fees | `check_accounting`, `check_fee` | nominal amount credited instead of the amount received, fee rounded down |
+| Multi-asset accounting | `check_accounting` per asset | a deposit booked on the wrong asset |
+| Unauthorized balance change | `check_supply` | shares removed or created with no issuance or redemption |
+| Share ledger program | `check_supply` | the faulty flavor reports a larger delta than it issued |
+
+An exact division cannot expose a rounding fault, and the test reports those cases as agreeing, not as detections. The
+sets are a handful of values each. They show the checks separate these controls. They are not an accuracy measurement,
+and they say nothing about any program or model that is not in the tests. A customer-attributed declaration stays blocked.
+
 ## INV-ACCT-001: deposit credit equals amount received
 
 * **Precondition:** the step is a deposit, it succeeded, and the vault is a Token-2022 account read

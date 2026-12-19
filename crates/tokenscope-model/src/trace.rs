@@ -101,6 +101,17 @@ pub struct ObservedProgramInvocation {
     pub succeeded: bool,
 }
 
+impl StepObservation {
+    /// The invocation graph this step's observed invocations show. See
+    /// [`crate::invocation_graph`] for what it does and does not establish.
+    pub fn invocation_graph(
+        &self,
+        top_level: &[(Vec<String>, Vec<String>)],
+    ) -> crate::invocation_graph::InvocationGraph {
+        crate::invocation_graph::InvocationGraph::from_invocations(&self.invocations, top_level)
+    }
+}
+
 fn default_instruction_count() -> usize {
     1
 }

@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "note": "Outcomes recorded for the pinned runtime graph only (docs/toolchain.md, E12 matrix). A record applies to the runtime named in it and to no other: a different Mollusk, program-runtime, feature-set or SBPF version has no record, and the absence is reported as not recorded, never as agreement. No lock digest is recorded here, so the entries apply to any dependency lock of exactly this runtime.",
+  "entries": [
+    {
+      "runtime": {
+        "schema_version": 1,
+        "name": "mollusk-svm",
+        "version": "0.16.2",
+        "features": ["solana-program-runtime@4.3.2", "solana-sbpf@0.23.0", "solana-svm-feature-set@4.3.2"],
+        "lock_sha256": null
+      },
+      "case": "corrected",
+      "outcome": "Pass"
+    },
+    {
+      "runtime": {
+        "schema_version": 1,
+        "name": "mollusk-svm",
+        "version": "0.16.2",
+        "features": ["solana-program-runtime@4.3.2", "solana-sbpf@0.23.0", "solana-svm-feature-set@4.3.2"],
+        "lock_sha256": null
+      },
+      "case": "vulnerable",
+      "outcome": "InvariantViolation"
+    }
+  ]
+}

@@ -219,6 +219,26 @@ pub struct SbfCallSpec {
     pub fn_name: Option<String>,
 }
 
+impl SbfCallSpec {
+    /// The signer and writable account labels this call declares, each sorted. These are the
+    /// observed top-level privileges for an invocation graph (see
+    /// `tokenscope_model::invocation_graph`). A CPI's metas are not recorded anywhere.
+    pub fn declared_privileges(&self) -> (Vec<String>, Vec<String>) {
+        let pick = |keep: fn(&SbfAccountMetaSpec) -> bool| {
+            let mut labels: Vec<String> = self
+                .accounts
+                .iter()
+                .filter(|meta| keep(meta))
+                .map(|meta| meta.label.clone())
+                .collect();
+            labels.sort();
+            labels.dedup();
+            labels
+        };
+        (pick(|m| m.is_signer), pick(|m| m.is_writable))
+    }
+}
+
 /// Complete configuration for provisioning a [`GenericSbfSession`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GenericSbfConfig {

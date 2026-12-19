@@ -1216,6 +1216,7 @@ mod deterministic_evidence {
     use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
     use tokenscope_core::Engine;
+    use tokenscope_model::runtime_identity::{RuntimeExpectations, RuntimeIdentity, Verdict};
     use tokenscope_model::{Campaign, CorpusCase, Expectation, trace::evidence_sha256};
 
     const LOCK: &str = include_str!("../../../Cargo.lock");
@@ -1315,6 +1316,34 @@ mod deterministic_evidence {
             );
             let observed = Expectation::from_run(&first.runs[0]);
             assert_eq!(observed, control.expect);
+            // The outcome expected on THIS runtime, recorded for it and for no other.
+            let features = [
+                format!(
+                    "solana-program-runtime@{}",
+                    locked_version("solana-program-runtime")
+                ),
+                format!("solana-sbpf@{}", locked_version("solana-sbpf")),
+                format!(
+                    "solana-svm-feature-set@{}",
+                    locked_version("solana-svm-feature-set")
+                ),
+            ];
+            let runtime = RuntimeIdentity::new(
+                "mollusk-svm",
+                locked_version("mollusk-svm"),
+                &features.iter().map(String::as_str).collect::<Vec<_>>(),
+                Some(&evidence_sha256(LOCK.as_bytes())),
+            )
+            .unwrap();
+            let recorded = RuntimeExpectations::from_json(include_str!(
+                "../../../fixtures/runtime-expectations/pinned.json"
+            ))
+            .unwrap();
+            assert_eq!(
+                recorded.check(&runtime, name, &format!("{:?}", observed.outcome)),
+                Verdict::Agrees,
+                "{name}: record the outcome for this runtime in fixtures/runtime-expectations"
+            );
             let raw = first.to_json();
             assert!(
                 raw == second.to_json(),

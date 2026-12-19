@@ -148,6 +148,19 @@ unknown, unavailable, missing or redacted, or a missing lock, makes it not eligi
   [q15-coverage-premise-finding.md](research/q15-coverage-premise-finding.md)
 * A pilot assessment may not state a coverage percentage for a partner program.
 
+## Call graph, economic checks and runtime identity
+
+* **Invocation graph.** It shows the calls one step's runtime log recorded: depth, caller-to-callee edges and the programs
+  each program invoked. A call with no established caller is listed as unresolved, a graph that hit its bound says how
+  much it dropped, and the privilege of a CPI is unobserved. It is not whole-program analysis and says nothing about
+  calls that did not happen. [invocation-graph.md](specifications/invocation-graph.md)
+* **Economic checks.** Share issuance, redemption accounting, rounding, deposits and withdrawals, transfer fees,
+  multi-asset accounting, insolvency and unauthorized balance change are checked against controlled corrected and faulty
+  synthetic implementations. The sets are tiny, so there is no accuracy claim, and no customer model has been assured.
+  [invariants.md](invariants.md#s03-economic-assurance-on-synthetic-models)
+* **Runtime identity.** Expected outcomes are recorded per runtime. A runtime with no record is reported as not
+  recorded, never as agreeing. Only the pinned runtime graph has records. [runtime-identity.md](specifications/runtime-identity.md)
+
 ## What is not claimed anywhere
 
 No certification, no safety score, no behavior of a program on a runtime or host that was not run,
