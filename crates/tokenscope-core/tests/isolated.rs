@@ -24,12 +24,9 @@ fn programs() -> PathBuf {
 }
 
 fn real() -> ProcessRunner {
-    ProcessRunner {
-        program: WORKER.into(),
-        args: vec![],
-        program_dir: Some(programs()),
-        extended_invariants: false,
-    }
+    let mut runner = ProcessRunner::new(WORKER);
+    runner.program_dir = Some(programs());
+    runner
 }
 
 /// A wrapper that fails the scheduled scenarios by name and otherwise runs the real worker.
@@ -51,11 +48,10 @@ printf '%s' "$in" | exec "{WORKER}"
         ),
     )
     .unwrap();
-    ProcessRunner {
-        program: "sh".into(),
-        args: vec![script.to_string_lossy().into_owned()],
-        ..real()
-    }
+    let mut runner = real();
+    runner.program = "sh".into();
+    runner.args = vec![script.to_string_lossy().into_owned()];
+    runner
 }
 
 fn scenarios() -> Vec<Scenario> {
@@ -235,6 +231,134 @@ fn an_unstartable_worker_is_reported_never_a_pass() {
     let json: serde_json::Value = serde_json::from_str(&run.to_json()).unwrap();
     assert_eq!(json["schema"], "tokenscope.worker-run");
     assert_eq!(json["limits"]["memory_limit"], "not enforced");
+    assert!(json["limits"].get("enforcement").is_none());
+}
+
+#[test]
+fn a_saved_worker_run_reads_back_and_renders() {
+    use tokenscope_core::isolated::WorkerRun;
+    let dir = tempfile::tempdir().unwrap();
+    let s = scenarios();
+    let run = run_isolated_processes(
+        &faulty(dir.path()),
+        &s,
+        limits(2),
+        &AtomicBool::new(false),
+        None,
+    );
+    let document = run.to_json();
+    if let Some(dir) = std::env::var_os("TOKENSCOPE_WRITE_EXAMPLES") {
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("worker-run.json"), format!("{document}\n")).unwrap();
+    }
+    let read = WorkerRun::parse(&document).unwrap();
+    assert_eq!(read, run.to_document());
+    assert_eq!((read.scenarios, read.completed, read.incomplete), (8, 4, 4));
+    assert_eq!(read.to_json(), document);
+    assert_eq!(read.render(), run.render());
+    assert!(read.render().contains("interrupted: signaled"));
+    // Rejections carry a reason.
+    assert!(WorkerRun::parse("{}").is_err());
+    assert!(
+        WorkerRun::parse(&document.replace("tokenscope.worker-run", "other"))
+            .unwrap_err()
+            .contains("schema")
+    );
+    assert!(
+        WorkerRun::parse(&document.replace("\"completed\":4", "\"completed\":5"))
+            .unwrap_err()
+            .contains("counts")
+    );
+    // A document written before the limit fields existed still reads.
+    let mut old: serde_json::Value = serde_json::from_str(&document).unwrap();
+    old["limits"].as_object_mut().unwrap().remove("enforcement");
+    assert!(WorkerRun::parse(&old.to_string()).is_ok());
+}
+
+#[test]
+fn scheduled_faults_are_checked_against_the_undisturbed_run_for_every_worker_count() {
+    use tokenscope_core::isolated::{
+        FaultSchedule, ScheduledFaults, check_schedule, run_isolated_with,
+    };
+    let s = scenarios();
+    let schedule = FaultSchedule::new()
+        .fail(&s[1], WorkerFailure::Signaled { signal: 11 })
+        .fail(&s[4], WorkerFailure::TimedOut)
+        .fail(&s[6], WorkerFailure::ResultTooLarge);
+    let reference = Engine::with_program_dir(programs());
+    let real = real();
+    let worker = ScheduledFaults {
+        inner: &real,
+        schedule: schedule.clone(),
+    };
+    for workers in [1, 2, 4] {
+        let run = run_isolated_with(&worker, &s, limits(workers), &AtomicBool::new(false), None);
+        let check = check_schedule(&run, &s, &schedule, |sc| reference.run_scenario(sc));
+        assert!(check.holds(), "{workers} workers: {check:?}");
+        assert_eq!(run.incomplete().len(), 3);
+    }
+    // A check that does not hold says why: nothing scheduled, one scenario fails anyway.
+    let run = run_isolated_with(&worker, &s, limits(1), &AtomicBool::new(false), None);
+    let wrong = check_schedule(
+        &run,
+        &s,
+        &FaultSchedule::new().fail(&s[1], WorkerFailure::TimedOut),
+        |sc| reference.run_scenario(sc),
+    );
+    assert!(!wrong.holds());
+    assert_eq!(wrong.wrong_failure.len(), 1);
+    assert_eq!(wrong.unexpected_incomplete.len(), 2);
+}
+
+#[test]
+fn a_cpu_limit_ends_a_busy_worker_and_the_run_reports_it_was_enforced() {
+    let s = scenarios();
+    let mut runner = ProcessRunner::new("sh");
+    runner.args = vec!["-c".into(), "while :; do :; done".into()];
+    runner.resources.cpu_seconds = Some(1);
+    let mut l = limits(1);
+    l.scenario_timeout = Duration::from_secs(30);
+    l.max_attempts = 1;
+    let run = run_isolated_processes(&runner, &s[..1], l, &AtomicBool::new(false), None);
+    assert!(
+        matches!(
+            run.slots[0],
+            ProcessSlot::Interrupted {
+                failure: WorkerFailure::Signaled { .. },
+                ..
+            }
+        ),
+        "{:?}",
+        run.slots[0]
+    );
+    let doc = run.to_document();
+    assert_eq!(doc.limits.cpu_limit_seconds, Some(1));
+    assert_eq!(
+        doc.limits.enforcement.get("cpu").map(String::as_str),
+        Some("enforced")
+    );
+    assert_eq!(doc.limits.memory_limit, "not enforced");
+}
+
+#[test]
+fn every_requested_limit_is_reported_as_enforced_unsupported_or_failed() {
+    let s = scenarios();
+    let mut runner = real();
+    runner.resources.memory_bytes = Some(16 * 1024 * 1024 * 1024);
+    runner.resources.cpu_seconds = Some(600);
+    let run = run_isolated_processes(&runner, &s[..1], limits(1), &AtomicBool::new(false), None);
+    let doc = run.to_document();
+    for name in ["memory", "cpu"] {
+        let status = doc.limits.enforcement.get(name).unwrap();
+        assert!(
+            ["enforced", "unsupported", "failed"].contains(&status.as_str()),
+            "{name}: {status}"
+        );
+    }
+    println!("{}", run.render());
+    // A generous limit does not stop a healthy worker.
+    assert_eq!(run.completed().count(), 1);
 }
 
 /// Wall time of the same 24 real scenarios on 1, 2 and 4 worker processes.

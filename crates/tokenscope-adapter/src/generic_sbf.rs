@@ -598,7 +598,51 @@ fn decode_mint_state(data: &[u8]) -> Option<MintDecoded> {
 impl GenericSbfSession {
     /// Provision a fresh Mollusk VM from `config`, load ELFs, create mints/accounts, and run `setup_calls`.
     pub fn deploy(config: GenericSbfConfig) -> Result<Self, ExecError> {
+        Self::deploy_inner(config, None)
+    }
+
+    /// Like [`deploy`](Self::deploy), collecting the executed instruction locations of every
+    /// program loaded in the session (at most `limit` unique locations). Read them with
+    /// [`observed_coverage`](Self::observed_coverage).
+    #[cfg(feature = "sbf-coverage")]
+    pub fn deploy_observed(
+        config: GenericSbfConfig,
+        limit: std::num::NonZeroUsize,
+    ) -> Result<Self, ExecError> {
+        Self::deploy_inner(config, Some(limit))
+    }
+
+    /// The executed locations observed since deployment, or `None` when collection was not enabled.
+    #[cfg(feature = "sbf-coverage")]
+    pub fn observed_coverage(&self) -> Option<tokenscope_model::InstructionCoverageObservation> {
+        self.harness
+            .sbf_coverage()
+            .map(|c| c.to_observation(tokenscope_model::evidence_view::Evidence::Unavailable))
+    }
+
+    fn deploy_inner(
+        config: GenericSbfConfig,
+        coverage: Option<std::num::NonZeroUsize>,
+    ) -> Result<Self, ExecError> {
         validate_deployment_limits(&config)?;
+        let _ = &coverage;
+        #[cfg(feature = "sbf-coverage")]
+        let mut h = match coverage {
+            Some(limit) => {
+                let stem = config.elf_path.with_extension("");
+                let stem = std::path::absolute(&stem).unwrap_or(stem);
+                Harness::new_with_sbf_coverage(
+                    &parse_or_derive(
+                        config.program_id.as_deref(),
+                        &format!("program/{}", config.target_id),
+                    )?,
+                    &stem.to_string_lossy(),
+                    limit,
+                )
+            }
+            None => Harness::new(),
+        };
+        #[cfg(not(feature = "sbf-coverage"))]
         let mut h = Harness::new();
         let target_program_id = parse_or_derive(
             config.program_id.as_deref(),
@@ -1698,6 +1742,8 @@ pub struct GenericSbfAdapter {
     batch: GenericBatchSpec,
     apply_scenario_mint: bool,
     transaction_steps: Vec<Vec<SbfCallSpec>>,
+    #[cfg(feature = "sbf-coverage")]
+    coverage_limit: Option<std::num::NonZeroUsize>,
 }
 
 impl GenericSbfAdapter {
@@ -1707,6 +1753,8 @@ impl GenericSbfAdapter {
             batch,
             apply_scenario_mint: false,
             transaction_steps: Vec::new(),
+            #[cfg(feature = "sbf-coverage")]
+            coverage_limit: None,
         }
     }
 
@@ -1717,12 +1765,22 @@ impl GenericSbfAdapter {
             batch,
             apply_scenario_mint: true,
             transaction_steps: Vec::new(),
+            #[cfg(feature = "sbf-coverage")]
+            coverage_limit: None,
         }
     }
 
     /// Configure multi-instruction atomic transaction steps indexed by `Action::Generic { slot, .. }`.
     pub fn with_transaction_steps(mut self, steps: Vec<Vec<SbfCallSpec>>) -> Self {
         self.transaction_steps = steps;
+        self
+    }
+
+    /// Attach the executed instruction locations of every run to its trace (see
+    /// [`GenericSbfSession::deploy_observed`]).
+    #[cfg(feature = "sbf-coverage")]
+    pub fn with_observed_coverage(mut self, limit: std::num::NonZeroUsize) -> Self {
+        self.coverage_limit = Some(limit);
         self
     }
 
@@ -1733,6 +1791,12 @@ impl GenericSbfAdapter {
 
     /// Execute `self.batch` cleanly, producing raw observations paired with optional [`Scenario`].
     pub fn execute_batch(&self) -> Result<GenericBatchOutput, ExecError> {
+        #[cfg(feature = "sbf-coverage")]
+        let mut sess = match self.coverage_limit {
+            Some(limit) => GenericSbfSession::deploy_observed(self.batch.config.clone(), limit)?,
+            None => GenericSbfSession::deploy(self.batch.config.clone())?,
+        };
+        #[cfg(not(feature = "sbf-coverage"))]
         let mut sess = GenericSbfSession::deploy(self.batch.config.clone())?;
         let raw_initial = sess.raw_snapshot();
         let accounts = sess.resolved_accounts();
@@ -1741,8 +1805,12 @@ impl GenericSbfAdapter {
             steps.push(sess.call(c)?);
         }
         let findings = evaluate_checks(&self.batch.checks, &self.batch.calls, &steps);
+        #[cfg(feature = "sbf-coverage")]
+        let instruction_coverage = sess.observed_coverage();
         Ok(GenericBatchOutput {
             target_id: self.batch.config.target_id.clone(),
+            #[cfg(feature = "sbf-coverage")]
+            instruction_coverage,
             accounts,
             raw_initial,
             steps,
@@ -1765,6 +1833,11 @@ pub struct GenericBatchOutput {
     /// Failed checks declared in the batch spec.
     #[serde(default)]
     pub findings: Vec<CheckFinding>,
+    /// Executed instruction locations, when the adapter collected them (feature `sbf-coverage`).
+    /// Absent means unavailable.
+    #[cfg(feature = "sbf-coverage")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction_coverage: Option<tokenscope_model::InstructionCoverageObservation>,
 }
 
 impl TargetAdapter for GenericSbfAdapter {
@@ -1921,6 +1994,12 @@ impl TargetAdapter for GenericSbfAdapter {
         let adapter_config_sha256 = serde_json::to_vec(&(&config, &resolved_steps))
             .ok()
             .map(|config| sha256_hex(&config));
+        #[cfg(feature = "sbf-coverage")]
+        let mut sess = match self.coverage_limit {
+            Some(limit) => GenericSbfSession::deploy_observed(config, limit)?,
+            None => GenericSbfSession::deploy(config)?,
+        };
+        #[cfg(not(feature = "sbf-coverage"))]
         let mut sess = GenericSbfSession::deploy(config)?;
         let raw_initial = sess.raw_snapshot();
         let mut accounts: Vec<tokenscope_model::AccountRef> = sess
@@ -1968,6 +2047,10 @@ impl TargetAdapter for GenericSbfAdapter {
                     privilege_violations: obs.privilege_violations,
                 }),
             });
+        }
+        #[cfg(feature = "sbf-coverage")]
+        if self.coverage_limit.is_some() {
+            trace.instruction_coverage = sess.observed_coverage();
         }
         Ok(trace)
     }

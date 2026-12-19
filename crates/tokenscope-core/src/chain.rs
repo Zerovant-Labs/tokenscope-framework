@@ -7,7 +7,11 @@
 //! stated reason: nothing is invented to continue. Execution is deterministic, so a chain is
 //! reproducible from its plan.
 
-use tokenscope_model::campaign_analysis::{CarriedState, ChainLink, StatefulChain};
+use tokenscope_adapter::{GenericSbfSession, SbfCallSpec};
+use tokenscope_model::campaign_analysis::{
+    CarriedState, ChainLink, SessionChain, SessionLink, StatefulChain,
+};
+use tokenscope_model::trace::evidence_sha256;
 use tokenscope_model::{OutcomeClass, RunRecord, Scenario};
 
 use crate::Engine;
@@ -107,4 +111,52 @@ pub fn run_chain(engine: &Engine, plan: &[ChainStep]) -> ChainOutcome {
         chain: StatefulChain::new(links, stopped),
         runs,
     }
+}
+
+/// One link of a session chain: the instructions of one atomic step, run in the shared session.
+#[derive(Debug, Clone)]
+pub struct SessionStep {
+    /// Caller's label for the link.
+    pub label: String,
+    /// The instructions, executed together as one transaction.
+    pub calls: Vec<SbfCallSpec>,
+}
+
+fn state_digest(state: &tokenscope_model::RawSnapshot) -> String {
+    evidence_sha256(&serde_json::to_vec(state).unwrap_or_default())
+}
+
+/// Run `steps` in order in one persistent [`GenericSbfSession`]. Because the harness persists, all
+/// tracked account state (not only a balance) is the next link's starting state, and the record
+/// holds the digests that show it. Programs of several targets are loaded in the same session by
+/// the session's `extra_programs`. The chain stops, with the reason, at the first link the session
+/// refuses to run.
+pub fn run_session_chain(session: &mut GenericSbfSession, steps: &[SessionStep]) -> SessionChain {
+    let mut links: Vec<SessionLink> = Vec::new();
+    let mut stopped = None;
+    for (index, step) in steps.iter().enumerate() {
+        match session.call_many(&step.calls) {
+            Err(error) => {
+                stopped = Some(format!("link {index} could not run: {error}"));
+                break;
+            }
+            Ok(observation) => {
+                let before = state_digest(&observation.raw_before);
+                let carried = links.last().map(|prev| prev.state_after_sha256 == before);
+                links.push(SessionLink {
+                    index,
+                    label: step.label.clone(),
+                    status: if observation.status == "ok" {
+                        "ok".into()
+                    } else {
+                        observation.revert_reason.clone()
+                    },
+                    state_before_sha256: before,
+                    state_after_sha256: state_digest(&observation.raw_after),
+                    state_carried: carried,
+                });
+            }
+        }
+    }
+    SessionChain::new(links, stopped)
 }

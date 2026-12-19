@@ -27,10 +27,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use tokenscope_model::RunRecord;
 use tokenscope_model::Scenario;
-use tokenscope_model::surface::{SURFACE_VERSION, envelope, printable};
+use tokenscope_model::surface::{SURFACE_VERSION, printable};
 
 use crate::{Engine, MAX_CAMPAIGN_JOBS};
 
@@ -155,6 +154,91 @@ pub struct ProcessRunner {
     pub program_dir: Option<PathBuf>,
     /// Use the extended invariant set in every worker.
     pub extended_invariants: bool,
+    /// Operating-system limits for every worker.
+    pub resources: ResourceLimits,
+    enforcement: std::sync::Arc<Mutex<std::collections::BTreeMap<String, String>>>,
+}
+
+/// Per-worker operating-system resource limits, applied with the shell's `ulimit` (which sets
+/// `RLIMIT_AS`, `RLIMIT_CPU` and `RLIMIT_NPROC`) before the worker starts. `None` means not requested.
+///
+/// `RLIMIT_NPROC` counts every process of the user, not only the worker's, so a low value can stop
+/// unrelated processes from starting: use it with care. Whether each limit took effect is reported
+/// per limit ([`LimitStatus`]); nothing is assumed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceLimits {
+    /// Address-space limit in bytes (`RLIMIT_AS`, `ulimit -v`).
+    pub memory_bytes: Option<u64>,
+    /// CPU-time limit in seconds (`RLIMIT_CPU`, `ulimit -t`). A worker over it is ended by the OS.
+    pub cpu_seconds: Option<u64>,
+    /// Process-count limit (`RLIMIT_NPROC`, `ulimit -u`).
+    pub max_processes: Option<u64>,
+}
+
+impl ResourceLimits {
+    fn any(&self) -> bool {
+        self.memory_bytes.is_some() || self.cpu_seconds.is_some() || self.max_processes.is_some()
+    }
+}
+
+/// What happened to one requested limit.
+pub struct LimitStatus;
+
+impl LimitStatus {
+    /// The limit was set and read back equal inside the worker's shell.
+    pub const ENFORCED: &'static str = "enforced";
+    /// The platform's shell has no such limit.
+    pub const UNSUPPORTED: &'static str = "unsupported";
+    /// The platform refused to set it, or it did not read back.
+    pub const FAILED: &'static str = "failed";
+    /// Requested, but no worker reported (none finished starting).
+    pub const UNREPORTED: &'static str = "unreported";
+    /// Not requested.
+    pub const NOT_REQUESTED: &'static str = "not enforced";
+}
+
+/// Something that runs one scenario in isolation. [`ProcessRunner`] is the real one;
+/// [`ScheduledFaults`] wraps any worker with failures decided in advance.
+pub trait ScenarioWorker: Sync {
+    /// Run one scenario under `limits`, watching `cancelled`.
+    fn run_scenario(
+        &self,
+        scenario: &Scenario,
+        limits: &WorkerLimits,
+        cancelled: &AtomicBool,
+    ) -> Result<RunRecord, WorkerFailure>;
+
+    /// The resource limits this worker was asked to apply.
+    fn resource_limits(&self) -> ResourceLimits {
+        ResourceLimits::default()
+    }
+
+    /// Per limit (`memory`, `cpu`, `processes`), what the workers reported ([`LimitStatus`]).
+    fn limit_enforcement(&self) -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::new()
+    }
+}
+
+impl ScenarioWorker for ProcessRunner {
+    fn run_scenario(
+        &self,
+        scenario: &Scenario,
+        limits: &WorkerLimits,
+        cancelled: &AtomicBool,
+    ) -> Result<RunRecord, WorkerFailure> {
+        self.run(scenario, limits, cancelled)
+    }
+
+    fn resource_limits(&self) -> ResourceLimits {
+        self.resources
+    }
+
+    fn limit_enforcement(&self) -> std::collections::BTreeMap<String, String> {
+        self.enforcement
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
 }
 
 impl ProcessRunner {
@@ -165,7 +249,31 @@ impl ProcessRunner {
             args: Vec::new(),
             program_dir: None,
             extended_invariants: false,
+            resources: ResourceLimits::default(),
+            enforcement: Default::default(),
         }
+    }
+
+    /// Keep the limit reports the worker's shell wrote, and return stderr without them.
+    fn record_enforcement(&self, stderr: &[u8]) -> Vec<u8> {
+        let text = String::from_utf8_lossy(stderr);
+        let mut rest = String::new();
+        for line in text.lines() {
+            match line.strip_prefix("tokenscope-limit:") {
+                Some(report) => {
+                    if let (Some((name, status)), Ok(mut seen)) =
+                        (report.split_once('='), self.enforcement.lock())
+                    {
+                        seen.insert(name.to_string(), status.to_string());
+                    }
+                }
+                None => {
+                    rest.push_str(line);
+                    rest.push('\n');
+                }
+            }
+        }
+        rest.into_bytes()
     }
 
     /// Run one scenario in one child process, under `limits`, watching `cancelled`.
@@ -183,9 +291,38 @@ impl ProcessRunner {
         .map_err(|e| WorkerFailure::StartFailed {
             reason: e.to_string(),
         })?;
-        let mut command = Command::new(&self.program);
+        let mut command;
+        #[cfg(unix)]
+        {
+            if self.resources.any() {
+                // The shell applies the limits, reports each one on stderr, then execs the worker.
+                command = Command::new("sh");
+                command
+                    .arg("-c")
+                    .arg(LIMIT_SCRIPT)
+                    .arg("tokenscope-worker-limits")
+                    .arg(&self.program)
+                    .args(&self.args);
+                if let Some(bytes) = self.resources.memory_bytes {
+                    command.env("TS_MEM_KIB", bytes.div_ceil(1024).to_string());
+                }
+                if let Some(seconds) = self.resources.cpu_seconds {
+                    command.env("TS_CPU_SEC", seconds.to_string());
+                }
+                if let Some(n) = self.resources.max_processes {
+                    command.env("TS_NPROC", n.to_string());
+                }
+            } else {
+                command = Command::new(&self.program);
+                command.args(&self.args);
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            command = Command::new(&self.program);
+            command.args(&self.args);
+        }
         command
-            .args(&self.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -258,6 +395,7 @@ impl ProcessRunner {
         let _ = writer.join();
         let bytes = reader.join().unwrap_or_default();
         let stderr = stderr_reader.join().unwrap_or_default();
+        let stderr = self.record_enforcement(&stderr);
         let status = outcome?;
         if bytes.len() > cap {
             return Err(WorkerFailure::ResultTooLarge);
@@ -281,6 +419,20 @@ impl ProcessRunner {
         })
     }
 }
+
+#[cfg(unix)]
+const LIMIT_SCRIPT: &str = r#"
+report() { printf 'tokenscope-limit:%s=%s\n' "$1" "$2" >&2; }
+apply() {
+  [ -z "$3" ] && return 0
+  if ! ( ulimit "$2" ) >/dev/null 2>&1; then report "$1" unsupported; return 0; fi
+  if ulimit "$2" "$3" 2>/dev/null && [ "$(ulimit "$2")" = "$3" ]; then report "$1" enforced; else report "$1" failed; fi
+}
+apply memory -v "$TS_MEM_KIB"
+apply cpu -t "$TS_CPU_SEC"
+apply processes -u "$TS_NPROC"
+exec "$@"
+"#;
 
 /// Kill the child and, on Unix, its whole process group (best effort, through `kill(1)`, because
 /// this crate forbids unsafe code).
@@ -334,6 +486,10 @@ pub struct IsolatedRun {
     pub cancelled: bool,
     /// The limits the run used.
     pub limits: WorkerLimits,
+    /// The operating-system limits that were requested.
+    pub resources: ResourceLimits,
+    /// Per limit, what the workers reported (see [`LimitStatus`]). Empty when none was requested.
+    pub enforcement: std::collections::BTreeMap<String, String>,
 }
 
 impl IsolatedRun {
@@ -357,94 +513,20 @@ impl IsolatedRun {
             .collect()
     }
 
+    /// The saved-document form of this run.
+    pub fn to_document(&self) -> WorkerRun {
+        WorkerRun::from(self)
+    }
+
     /// JSON view (`tokenscope.worker-run`, version 1). Completed runs are listed by scenario and
     /// outcome, not embedded: the journal holds the full records.
     pub fn to_json(&self) -> String {
-        let slots: Vec<_> = self
-            .slots
-            .iter()
-            .map(|slot| match slot {
-                ProcessSlot::Completed {
-                    run,
-                    attempts,
-                    resumed,
-                } => json!({
-                    "scenario_id": run.scenario_id,
-                    "status": "completed",
-                    "outcome": run.outcome,
-                    "attempts": attempts,
-                    "resumed": resumed,
-                }),
-                ProcessSlot::Interrupted {
-                    scenario_id,
-                    attempts,
-                    failure,
-                } => json!({
-                    "scenario_id": scenario_id,
-                    "status": "interrupted",
-                    "attempts": attempts,
-                    "failure": failure,
-                }),
-                ProcessSlot::NotStarted { scenario_id } => json!({
-                    "scenario_id": scenario_id,
-                    "status": "not_started",
-                }),
-            })
-            .collect();
-        envelope(
-            WORKER_RUN_SCHEMA,
-            SURFACE_VERSION,
-            json!({
-                "scenarios": self.slots.len(),
-                "completed": self.completed().count(),
-                "incomplete": self.incomplete().len(),
-                "cancelled": self.cancelled,
-                "limits": {
-                    "max_workers": self.limits.max_workers,
-                    "scenario_timeout_ms": self.limits.scenario_timeout.as_millis() as u64,
-                    "max_result_bytes": self.limits.max_result_bytes,
-                    "max_attempts": self.limits.max_attempts,
-                    "memory_limit": "not enforced",
-                },
-                "slots": slots,
-            }),
-        )
+        self.to_document().to_json()
     }
 
     /// Text view.
     pub fn render(&self) -> String {
-        let mut out = format!(
-            "Isolated run: {} of {} scenarios completed{}\n",
-            self.completed().count(),
-            self.slots.len(),
-            if self.cancelled { ", cancelled" } else { "" }
-        );
-        for slot in &self.slots {
-            match slot {
-                ProcessSlot::Completed { run, resumed, .. } => {
-                    out.push_str(&format!(
-                        "  {} completed{}\n",
-                        printable(&run.scenario_id),
-                        if *resumed { " (resumed)" } else { "" }
-                    ));
-                }
-                ProcessSlot::Interrupted {
-                    scenario_id,
-                    failure,
-                    attempts,
-                } => {
-                    out.push_str(&format!(
-                        "  {} interrupted: {} after {attempts} attempt(s)\n",
-                        printable(scenario_id),
-                        failure.label()
-                    ));
-                }
-                ProcessSlot::NotStarted { scenario_id } => {
-                    out.push_str(&format!("  {} not started\n", printable(scenario_id)));
-                }
-            }
-        }
-        out
+        self.to_document().render()
     }
 }
 
@@ -473,6 +555,17 @@ fn write_journal(dir: &Path, run: &RunRecord) {
 /// finish and runs already there are reused (resume). Slots are in scenario order.
 pub fn run_isolated_processes(
     runner: &ProcessRunner,
+    scenarios: &[Scenario],
+    limits: WorkerLimits,
+    cancelled: &AtomicBool,
+    journal: Option<&Path>,
+) -> IsolatedRun {
+    run_isolated_with(runner, scenarios, limits, cancelled, journal)
+}
+
+/// [`run_isolated_processes`] over any [`ScenarioWorker`].
+pub fn run_isolated_with<W: ScenarioWorker>(
+    runner: &W,
     scenarios: &[Scenario],
     limits: WorkerLimits,
     cancelled: &AtomicBool,
@@ -509,7 +602,7 @@ pub fn run_isolated_processes(
                 let mut attempts = 0u8;
                 loop {
                     attempts += 1;
-                    match runner.run(scenario, &limits, cancelled) {
+                    match runner.run_scenario(scenario, &limits, cancelled) {
                         Ok(run) => {
                             if let Some(dir) = journal {
                                 write_journal(dir, &run);
@@ -557,5 +650,404 @@ pub fn run_isolated_processes(
             .collect(),
         cancelled: cancelled.load(Ordering::Relaxed),
         limits,
+        resources: runner.resource_limits(),
+        enforcement: runner.limit_enforcement(),
     }
+}
+
+// ---- the saved worker-run document ----------------------------------------------------------
+
+/// Limits recorded in a worker-run document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerRunLimits {
+    /// Concurrent worker processes.
+    pub max_workers: usize,
+    /// Per-scenario deadline in milliseconds.
+    pub scenario_timeout_ms: u64,
+    /// Largest accepted result in bytes.
+    pub max_result_bytes: usize,
+    /// Attempts per scenario.
+    pub max_attempts: u8,
+    /// What happened to the memory limit: `enforced`, `unsupported`, `failed`, `unreported`, or
+    /// `not enforced` when none was requested.
+    pub memory_limit: String,
+    /// Requested address-space limit in bytes, absent when not requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_limit_bytes: Option<u64>,
+    /// Requested CPU-time limit in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_limit_seconds: Option<u64>,
+    /// Requested process-count limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_processes: Option<u64>,
+    /// Per requested limit (`memory`, `cpu`, `processes`): `enforced`, `unsupported`, `failed` or
+    /// `unreported`. Empty when nothing was requested. Absent in older documents.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub enforcement: std::collections::BTreeMap<String, String>,
+}
+
+/// One scenario of a saved worker run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum WorkerRunSlot {
+    /// The worker returned a run.
+    Completed {
+        /// Scenario ID.
+        scenario_id: String,
+        /// Run classification.
+        outcome: tokenscope_model::OutcomeClass,
+        /// Attempts used (0 when resumed).
+        attempts: u8,
+        /// Read from the journal instead of executed.
+        resumed: bool,
+    },
+    /// The worker failed on every attempt or was killed.
+    Interrupted {
+        /// Scenario ID.
+        scenario_id: String,
+        /// Attempts used.
+        attempts: u8,
+        /// The cause the parent established.
+        failure: WorkerFailure,
+    },
+    /// Cancellation arrived before this scenario started.
+    NotStarted {
+        /// Scenario ID.
+        scenario_id: String,
+    },
+}
+
+/// A saved `tokenscope.worker-run` document (version 1): readable, checkable and renderable
+/// without the full run records, which live in the journal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerRun {
+    /// Always [`WORKER_RUN_SCHEMA`].
+    pub schema: String,
+    /// Always 1.
+    pub schema_version: u32,
+    /// Scenarios planned.
+    pub scenarios: u64,
+    /// Scenarios completed.
+    pub completed: u64,
+    /// Scenarios interrupted or not started.
+    pub incomplete: u64,
+    /// Whether cancellation was set at the end.
+    pub cancelled: bool,
+    /// The limits used.
+    pub limits: WorkerRunLimits,
+    /// One entry per scenario, in order.
+    pub slots: Vec<WorkerRunSlot>,
+}
+
+fn enforcement_of(run: &IsolatedRun, name: &str, requested: bool) -> String {
+    match (requested, run.enforcement.get(name)) {
+        (false, _) => LimitStatus::NOT_REQUESTED.into(),
+        (true, Some(status)) => status.clone(),
+        (true, None) => LimitStatus::UNREPORTED.into(),
+    }
+}
+
+impl From<&IsolatedRun> for WorkerRun {
+    fn from(run: &IsolatedRun) -> Self {
+        let slots: Vec<WorkerRunSlot> = run
+            .slots
+            .iter()
+            .map(|slot| match slot {
+                ProcessSlot::Completed {
+                    run,
+                    attempts,
+                    resumed,
+                } => WorkerRunSlot::Completed {
+                    scenario_id: run.scenario_id.clone(),
+                    outcome: run.outcome,
+                    attempts: *attempts,
+                    resumed: *resumed,
+                },
+                ProcessSlot::Interrupted {
+                    scenario_id,
+                    attempts,
+                    failure,
+                } => WorkerRunSlot::Interrupted {
+                    scenario_id: scenario_id.clone(),
+                    attempts: *attempts,
+                    failure: failure.clone(),
+                },
+                ProcessSlot::NotStarted { scenario_id } => WorkerRunSlot::NotStarted {
+                    scenario_id: scenario_id.clone(),
+                },
+            })
+            .collect();
+        let completed = slots
+            .iter()
+            .filter(|s| matches!(s, WorkerRunSlot::Completed { .. }))
+            .count() as u64;
+        Self {
+            schema: WORKER_RUN_SCHEMA.into(),
+            schema_version: SURFACE_VERSION,
+            scenarios: slots.len() as u64,
+            completed,
+            incomplete: slots.len() as u64 - completed,
+            cancelled: run.cancelled,
+            limits: WorkerRunLimits {
+                max_workers: run.limits.max_workers,
+                scenario_timeout_ms: run.limits.scenario_timeout.as_millis() as u64,
+                max_result_bytes: run.limits.max_result_bytes,
+                max_attempts: run.limits.max_attempts,
+                memory_limit: if run.resources.memory_bytes.is_some() {
+                    enforcement_of(run, "memory", run.resources.memory_bytes.is_some())
+                } else {
+                    LimitStatus::NOT_REQUESTED.into()
+                },
+                memory_limit_bytes: run.resources.memory_bytes,
+                cpu_limit_seconds: run.resources.cpu_seconds,
+                max_processes: run.resources.max_processes,
+                enforcement: [
+                    ("memory", run.resources.memory_bytes.is_some()),
+                    ("cpu", run.resources.cpu_seconds.is_some()),
+                    ("processes", run.resources.max_processes.is_some()),
+                ]
+                .into_iter()
+                .filter(|(_, requested)| *requested)
+                .map(|(name, requested)| (name.to_string(), enforcement_of(run, name, requested)))
+                .collect(),
+            },
+            slots,
+        }
+    }
+}
+
+impl WorkerRun {
+    /// Read a saved document. Rejects a wrong schema or version, counts that do not match the
+    /// slots, and an oversized input, with a reason.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if text.len() as u64 > crate::MAX_DOCUMENT_BYTES {
+            return Err("the document exceeds the size limit".into());
+        }
+        let run: Self = serde_json::from_str(text).map_err(|e| format!("not a worker run: {e}"))?;
+        if run.schema != WORKER_RUN_SCHEMA {
+            return Err(format!(
+                "schema `{}` is not `{WORKER_RUN_SCHEMA}`",
+                run.schema
+            ));
+        }
+        if run.schema_version != SURFACE_VERSION {
+            return Err(format!(
+                "unsupported worker-run version {}",
+                run.schema_version
+            ));
+        }
+        let done = run
+            .slots
+            .iter()
+            .filter(|s| matches!(s, WorkerRunSlot::Completed { .. }))
+            .count() as u64;
+        if run.scenarios != run.slots.len() as u64
+            || run.completed != done
+            || run.incomplete != run.scenarios - done
+        {
+            return Err("the counts do not match the slots".into());
+        }
+        Ok(run)
+    }
+
+    /// JSON view.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("a worker run serializes")
+    }
+
+    /// Text view.
+    pub fn render(&self) -> String {
+        let mut out = format!(
+            "Isolated run: {} of {} scenarios completed{}\n  limits: {} workers, {} ms per scenario, {} attempts, memory {}\n",
+            self.completed,
+            self.scenarios,
+            if self.cancelled { ", cancelled" } else { "" },
+            self.limits.max_workers,
+            self.limits.scenario_timeout_ms,
+            self.limits.max_attempts,
+            printable(&self.limits.memory_limit),
+        );
+        for (name, status) in &self.limits.enforcement {
+            out.push_str(&format!(
+                "  limit {}: {}\n",
+                printable(name),
+                printable(status)
+            ));
+        }
+        for slot in &self.slots {
+            match slot {
+                WorkerRunSlot::Completed {
+                    scenario_id,
+                    resumed,
+                    ..
+                } => {
+                    out.push_str(&format!(
+                        "  {} completed{}\n",
+                        printable(scenario_id),
+                        if *resumed { " (resumed)" } else { "" }
+                    ));
+                }
+                WorkerRunSlot::Interrupted {
+                    scenario_id,
+                    failure,
+                    attempts,
+                } => {
+                    out.push_str(&format!(
+                        "  {} interrupted: {} after {attempts} attempt(s)\n",
+                        printable(scenario_id),
+                        failure.label()
+                    ));
+                }
+                WorkerRunSlot::NotStarted { scenario_id } => {
+                    out.push_str(&format!("  {} not started\n", printable(scenario_id)));
+                }
+            }
+        }
+        out
+    }
+}
+
+// ---- scheduled faults (E19 preparation that needs no O22) -----------------------------------
+
+/// Failures decided before a run, by scenario ID. A scheduled scenario fails with exactly its
+/// scheduled failure on every attempt.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FaultSchedule {
+    faults: std::collections::BTreeMap<String, WorkerFailure>,
+}
+
+impl FaultSchedule {
+    /// An empty schedule.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Schedule `failure` for `scenario`.
+    pub fn fail(mut self, scenario: &Scenario, failure: WorkerFailure) -> Self {
+        self.faults.insert(scenario.id(), failure);
+        self
+    }
+
+    /// The scheduled scenario IDs, sorted.
+    pub fn scheduled(&self) -> Vec<&str> {
+        self.faults.keys().map(String::as_str).collect()
+    }
+}
+
+/// A worker that fails the scheduled scenarios and delegates every other to `inner`.
+pub struct ScheduledFaults<'a, W: ScenarioWorker> {
+    /// The worker that runs unscheduled scenarios.
+    pub inner: &'a W,
+    /// The schedule.
+    pub schedule: FaultSchedule,
+}
+
+impl<W: ScenarioWorker> ScenarioWorker for ScheduledFaults<'_, W> {
+    fn run_scenario(
+        &self,
+        scenario: &Scenario,
+        limits: &WorkerLimits,
+        cancelled: &AtomicBool,
+    ) -> Result<RunRecord, WorkerFailure> {
+        match self.schedule.faults.get(&scenario.id()) {
+            Some(failure) => Err(failure.clone()),
+            None => self.inner.run_scenario(scenario, limits, cancelled),
+        }
+    }
+}
+
+/// How a run compares with its schedule and with an undisturbed run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleCheck {
+    /// Scheduled but not interrupted, sorted.
+    pub missing_interruptions: Vec<String>,
+    /// Interrupted or not started although not scheduled, sorted.
+    pub unexpected_incomplete: Vec<String>,
+    /// Scheduled scenarios interrupted with a different failure than scheduled, sorted.
+    pub wrong_failure: Vec<String>,
+    /// Completed runs that differ from the undisturbed run, sorted.
+    pub differs_from_undisturbed: Vec<String>,
+}
+
+impl ScheduleCheck {
+    /// The interrupted set equals the schedule and every other run equals its undisturbed run.
+    pub fn holds(&self) -> bool {
+        self.missing_interruptions.is_empty()
+            && self.unexpected_incomplete.is_empty()
+            && self.wrong_failure.is_empty()
+            && self.differs_from_undisturbed.is_empty()
+    }
+}
+
+/// Compare `run` with `schedule`. `undisturbed` returns the run an undisturbed execution produces
+/// for a scenario (for example `|s| engine.run_scenario(s)`), compared as serialized bytes.
+pub fn check_schedule(
+    run: &IsolatedRun,
+    scenarios: &[Scenario],
+    schedule: &FaultSchedule,
+    undisturbed: impl Fn(&Scenario) -> RunRecord,
+) -> ScheduleCheck {
+    let mut check = ScheduleCheck {
+        missing_interruptions: Vec::new(),
+        unexpected_incomplete: Vec::new(),
+        wrong_failure: Vec::new(),
+        differs_from_undisturbed: Vec::new(),
+    };
+    for (scenario, slot) in scenarios.iter().zip(&run.slots) {
+        let id = scenario.id();
+        let scheduled = schedule.faults.get(&id);
+        match (slot, scheduled) {
+            (ProcessSlot::Completed { .. }, Some(_)) => check.missing_interruptions.push(id),
+            (ProcessSlot::Completed { run, .. }, None) => {
+                if serde_json::to_string(run.as_ref()).ok()
+                    != serde_json::to_string(&undisturbed(scenario)).ok()
+                {
+                    check.differs_from_undisturbed.push(id);
+                }
+            }
+            (ProcessSlot::Interrupted { failure, .. }, Some(expected)) => {
+                if failure != expected {
+                    check.wrong_failure.push(id);
+                }
+            }
+            (_, None) => check.unexpected_incomplete.push(id),
+            (ProcessSlot::NotStarted { .. }, Some(_)) => check.missing_interruptions.push(id),
+        }
+    }
+    for list in [
+        &mut check.missing_interruptions,
+        &mut check.unexpected_incomplete,
+        &mut check.wrong_failure,
+        &mut check.differs_from_undisturbed,
+    ] {
+        list.sort();
+    }
+    check
+}
+
+// ---- a declared (checked) run over worker processes -----------------------------------------
+
+/// Verify the declared identity of `engine`'s requirements against the bytes that would execute,
+/// then run `scenarios` in worker processes. A mismatch refuses the run before any worker starts.
+/// Cancellation before the check returns `Ok(None)`.
+///
+/// Limit: property-requirement evidence is computed by the engine that runs a scenario, and
+/// requirements are not serializable, so runs produced by worker processes do not carry it. The
+/// identity gate applies; the per-run requirement evidence does not.
+pub fn run_isolated_processes_checked(
+    engine: &Engine,
+    runner: &ProcessRunner,
+    target: &str,
+    scenarios: &[Scenario],
+    limits: WorkerLimits,
+    cancelled: &AtomicBool,
+    journal: Option<&Path>,
+) -> Result<Option<IsolatedRun>, crate::CheckedCampaignError> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    engine.verify_declared_identity(target, scenarios)?;
+    Ok(Some(run_isolated_processes(
+        runner, scenarios, limits, cancelled, journal,
+    )))
 }

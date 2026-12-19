@@ -254,8 +254,16 @@ pub enum LocationComparison {
 /// One scenario paired across the two campaigns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DifferentialEntry {
-    /// The pairing key (scenario name, then occurrence).
+    /// Label: the scenario name (the left name when both sides have one).
     pub case: String,
+    /// Content identity (`cx_` + 16 hex): a digest of seed, mint, balance, extensions and actions,
+    /// excluding the name and the target. Runs are paired on it.
+    pub content_id: String,
+    /// The right name when it differs from the left one (the same content under two names).
+    pub right_name: Option<String>,
+    /// Another run on the same side has this content identity. Such runs pair in order, the
+    /// n-th with the n-th, and an unequal count leaves the surplus `only_left` or `only_right`.
+    pub duplicate_content: bool,
     /// `same`, `outcome_differs`, `findings_differ`, `only_left` or `only_right`.
     pub difference: &'static str,
     /// Left outcome, absent when the case is only on the right.
@@ -272,7 +280,7 @@ pub struct DifferentialEntry {
     pub locations: LocationComparison,
 }
 
-/// A deterministic comparison of two campaigns, paired by scenario name.
+/// A deterministic comparison of two campaigns, paired by scenario content identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DifferentialComparison {
     /// Content-derived ID (`dc_` + 16 hex) over the two campaign IDs and the entries.
@@ -287,6 +295,21 @@ pub struct DifferentialComparison {
     pub right_target: String,
     /// Paired cases, in the left campaign's order, then right-only cases.
     pub entries: Vec<DifferentialEntry>,
+}
+
+/// The identity of what a scenario does, independent of its name and target: `cx_` + 16 hex of
+/// the digest of seed, mint, initial balance, extensions and actions. Two scenarios with equal
+/// content run the same inputs on whichever targets they are given to.
+pub fn content_identity(scenario: &crate::Scenario) -> String {
+    let body = serde_json::to_vec(&json!([
+        scenario.seed,
+        scenario.mint,
+        scenario.initial_balance,
+        scenario.extensions,
+        scenario.actions
+    ]))
+    .unwrap_or_default();
+    format!("cx_{}", hex8(&body))
 }
 
 fn invariants(run: &RunRecord) -> Vec<String> {
@@ -366,35 +389,42 @@ fn compare_locations(left: &RunRecord, right: &RunRecord) -> LocationComparison 
 }
 
 impl DifferentialComparison {
-    /// Compare two campaigns, pairing runs by scenario name (the n-th run of a repeated name pairs
-    /// with the n-th on the other side). The comparison does not execute anything.
+    /// Compare two campaigns, pairing runs by [`content_identity`] and keeping the scenario name
+    /// as a label. When several runs on one side share a content identity they pair in order. A
+    /// run with no counterpart is `only_left` or `only_right`: nothing is guessed from names. The
+    /// comparison does not execute anything.
     pub fn compare(left: &Campaign, right: &Campaign) -> Self {
         let key = |runs: &[RunRecord]| -> Vec<(String, usize)> {
-            let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+            let mut seen: BTreeMap<String, usize> = BTreeMap::new();
             runs.iter()
                 .map(|r| {
-                    let n = seen.entry(r.scenario.name.as_str()).or_insert(0);
+                    let id = content_identity(&r.scenario);
+                    let n = seen.entry(id.clone()).or_insert(0);
                     *n += 1;
-                    (r.scenario.name.clone(), *n)
+                    (id, *n)
                 })
                 .collect()
         };
         let (lk, rk) = (key(&left.runs), key(&right.runs));
+        let repeated = |keys: &[(String, usize)]| -> BTreeSet<String> {
+            keys.iter()
+                .filter(|k| k.1 > 1)
+                .map(|k| k.0.clone())
+                .collect()
+        };
+        let (left_dup, right_dup) = (repeated(&lk), repeated(&rk));
         let right_by_key: BTreeMap<&(String, usize), &RunRecord> =
             rk.iter().zip(&right.runs).collect();
-        let label = |k: &(String, usize)| {
-            if k.1 > 1 {
-                format!("{}#{}", k.0, k.1)
-            } else {
-                k.0.clone()
-            }
-        };
         let mut entries = Vec::new();
         let left_keys: BTreeSet<&(String, usize)> = lk.iter().collect();
         for (k, l) in lk.iter().zip(&left.runs) {
+            let duplicate_content = left_dup.contains(&k.0) || right_dup.contains(&k.0);
             match right_by_key.get(k) {
                 None => entries.push(DifferentialEntry {
-                    case: label(k),
+                    case: l.scenario.name.clone(),
+                    content_id: k.0.clone(),
+                    right_name: None,
+                    duplicate_content,
                     difference: "only_left",
                     left_outcome: Some(outcome_name(l.outcome)),
                     right_outcome: None,
@@ -417,7 +447,11 @@ impl DifferentialComparison {
                         _ => None,
                     };
                     entries.push(DifferentialEntry {
-                        case: label(k),
+                        case: l.scenario.name.clone(),
+                        content_id: k.0.clone(),
+                        right_name: (r.scenario.name != l.scenario.name)
+                            .then(|| r.scenario.name.clone()),
+                        duplicate_content,
                         difference,
                         left_outcome: Some(outcome_name(l.outcome)),
                         right_outcome: Some(outcome_name(r.outcome)),
@@ -432,7 +466,10 @@ impl DifferentialComparison {
         for (k, r) in rk.iter().zip(&right.runs) {
             if !left_keys.contains(k) {
                 entries.push(DifferentialEntry {
-                    case: label(k),
+                    case: r.scenario.name.clone(),
+                    content_id: k.0.clone(),
+                    right_name: None,
+                    duplicate_content: left_dup.contains(&k.0) || right_dup.contains(&k.0),
                     difference: "only_right",
                     left_outcome: None,
                     right_outcome: Some(outcome_name(r.outcome)),
@@ -721,10 +758,49 @@ mod tests {
             }
         );
         assert_eq!(diff.entries[1].difference, "only_left");
+        // Both scenarios have the same content, so they are duplicates and say so.
+        assert!(diff.entries.iter().all(|e| e.duplicate_content));
         assert_eq!(
             diff.to_json(),
             DifferentialComparison::compare(&left, &right).to_json()
         );
+    }
+
+    #[test]
+    fn runs_pair_on_content_and_keep_names_as_labels() {
+        let mut other = run("renamed", "r", Some((&[1], false)));
+        other.scenario.initial_balance = 99; // different content: must not pair with "x"
+        let left = Campaign::new("l".into(), 0, vec![run("x", "l", None)]);
+        let right = Campaign::new("r".into(), 0, vec![run("renamed", "r", None), other]);
+        let diff = DifferentialComparison::compare(&left, &right);
+        assert_eq!(diff.entries[0].case, "x");
+        assert_eq!(diff.entries[0].right_name.as_deref(), Some("renamed"));
+        assert_eq!(diff.entries[0].difference, "same");
+        assert_eq!(diff.entries[1].difference, "only_right");
+        assert!(!diff.entries[1].duplicate_content);
+    }
+
+    #[test]
+    fn a_session_chain_says_whether_state_was_carried() {
+        let link = |i, before: &str, after: &str, carried| SessionLink {
+            index: i,
+            label: format!("l{i}"),
+            status: "ok".into(),
+            state_before_sha256: before.into(),
+            state_after_sha256: after.into(),
+            state_carried: carried,
+        };
+        let chain = SessionChain::new(
+            vec![link(0, "a", "b", None), link(1, "b", "c", Some(true))],
+            None,
+        );
+        assert!(chain.fully_carried());
+        let broken = SessionChain::new(
+            vec![link(0, "a", "b", None), link(1, "x", "c", Some(false))],
+            None,
+        );
+        assert!(!broken.fully_carried());
+        assert!(broken.render().contains("NOT fully carried"));
     }
 
     #[test]
@@ -737,5 +813,110 @@ mod tests {
         assert_eq!(json["schema"], STATEFUL_CHAIN_SCHEMA);
         assert_eq!(json["complete"], false);
         assert!(chain.id.starts_with("ch_"));
+    }
+}
+
+// ---- account-state chain over one persistent session ------------------------------------------
+
+/// Schema identifier of [`SessionChain::to_json`].
+pub const SESSION_CHAIN_SCHEMA: &str = "tokenscope.session-chain";
+
+/// One link of a [`SessionChain`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLink {
+    /// Position in the chain.
+    pub index: usize,
+    /// Caller's label.
+    pub label: String,
+    /// `ok` or the revert reason.
+    pub status: String,
+    /// Digest (`sha256` hex) of every tracked account's raw state when the link started.
+    pub state_before_sha256: String,
+    /// The same when it ended.
+    pub state_after_sha256: String,
+    /// The starting state equals the previous link's ending state, byte for byte. The first link
+    /// has none (`None`).
+    pub state_carried: Option<bool>,
+}
+
+/// Links executed in one persistent harness, so every tracked account's full state, not just a
+/// balance, is the next link's starting state. The digests prove the carry. Programs of several
+/// targets can be loaded in the same session (`extra_programs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionChain {
+    /// Content-derived ID (`sx_` + 16 hex).
+    pub id: String,
+    /// Executed links.
+    pub links: Vec<SessionLink>,
+    /// Why the chain stopped before its last planned link.
+    pub stopped: Option<String>,
+}
+
+impl SessionChain {
+    /// Build a record, deriving its ID.
+    pub fn new(links: Vec<SessionLink>, stopped: Option<String>) -> Self {
+        let body = serde_json::to_vec(&json!([links, stopped])).unwrap_or_default();
+        Self {
+            id: format!("sx_{}", hex8(&body)),
+            links,
+            stopped,
+        }
+    }
+
+    /// Every link after the first started from exactly the previous link's final state.
+    pub fn fully_carried(&self) -> bool {
+        self.links
+            .iter()
+            .skip(1)
+            .all(|l| l.state_carried == Some(true))
+    }
+
+    /// JSON view.
+    pub fn to_json(&self) -> String {
+        envelope(
+            SESSION_CHAIN_SCHEMA,
+            SURFACE_VERSION,
+            json!({
+                "chain_id": self.id,
+                "links": self.links,
+                "complete": self.stopped.is_none(),
+                "stopped": self.stopped,
+                "fully_carried": self.fully_carried(),
+                "carried": "all tracked account state, in one persistent harness",
+            }),
+        )
+    }
+
+    /// Text view.
+    pub fn render(&self) -> String {
+        let mut out = format!(
+            "Session chain {}: {} links, state {}{}\n",
+            self.id,
+            self.links.len(),
+            if self.fully_carried() {
+                "carried"
+            } else {
+                "NOT fully carried"
+            },
+            self.stopped
+                .as_deref()
+                .map(|s| format!(", stopped: {}", printable(s)))
+                .unwrap_or_default()
+        );
+        for l in &self.links {
+            let _ = writeln!(
+                out,
+                "  {} {} [{}] {}",
+                l.index,
+                printable(&l.label),
+                printable(&l.status),
+                match l.state_carried {
+                    None => "initial",
+                    Some(true) => "state carried",
+                    Some(false) => "state NOT carried",
+                }
+            );
+        }
+        out
     }
 }

@@ -127,6 +127,9 @@ pub struct PreparedEscrow {
     primary_elf_sha256: String,
     hook_elf: Option<Box<[u8]>>,
     lock_sha256: Option<&'static str>,
+    /// Program stem and location limit, when observed coverage is collected.
+    #[cfg(feature = "sbf-coverage")]
+    coverage: Option<(PathBuf, std::num::NonZeroUsize)>,
 }
 
 impl PreparedEscrow {
@@ -168,7 +171,13 @@ impl PreparedEscrow {
                 })
             },
             || self.lock_sha256.unwrap_or("unavailable").to_owned(),
-            None,
+            {
+                #[cfg(feature = "sbf-coverage")]
+                let coverage = self.coverage.clone();
+                #[cfg(not(feature = "sbf-coverage"))]
+                let coverage = None;
+                coverage
+            },
         )
     }
 }
@@ -228,6 +237,13 @@ impl EscrowAdapter {
             primary_elf: primary_elf.into_boxed_slice(),
             hook_elf,
             lock_sha256: registered_runtime_dependency_lock_sha256(),
+            #[cfg(feature = "sbf-coverage")]
+            coverage: self.coverage_limit.map(|limit| {
+                let stem = self
+                    .program_dir
+                    .join(self.flavor.elf_name().trim_end_matches(".so"));
+                (std::path::absolute(&stem).unwrap_or(stem), limit)
+            }),
         })
     }
 
