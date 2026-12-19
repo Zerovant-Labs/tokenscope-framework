@@ -140,6 +140,9 @@ jobs:
       - name: Test opt-in SBF instruction locations
         if: steps.affected.outputs.scope != 'none' && (steps.affected.outputs.scope != 'crates' || contains(format(' {0} ', steps.affected.outputs.crates), ' tokenscope-executor '))
         run: cargo test --locked -p tokenscope-executor --features sbf-coverage --test ext_memo_transfer
+      - name: Test observed campaign coverage, chains and differential comparison
+        if: steps.affected.outputs.scope != 'none' && (steps.affected.outputs.scope != 'crates' || contains(format(' {0} ', steps.affected.outputs.crates), ' tokenscope-core ') || contains(format(' {0} ', steps.affected.outputs.crates), ' tokenscope-adapter ') || contains(format(' {0} ', steps.affected.outputs.crates), ' tokenscope-model '))
+        run: cargo test --locked -p tokenscope-core --features sbf-coverage --test campaign_analysis && cargo test --locked -p tokenscope-adapter --features sbf-coverage --test observed_coverage
       - name: Fuzz smoke test (critical path only; routine fuzzing is scheduled)
         if: steps.affected.outputs.fuzz == 'true'
         run: ./scripts/fuzz.sh parse_scenario 30
