@@ -8,7 +8,6 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
-use tokenscope_adapter::{EscrowAdapter, EscrowFlavor};
 use tokenscope_core::Engine;
 use tokenscope_core::chain::{ChainStep, run_chain};
 use tokenscope_model::campaign_analysis::{
@@ -30,20 +29,13 @@ fn programs() -> std::path::PathBuf {
         })
 }
 
-/// One engine per flavor: an `EscrowAdapter` registers under both escrow target IDs, so a single
-/// engine cannot hold a vulnerable and a corrected observing adapter at once.
 fn observing_engine(target: &str) -> Engine {
-    let flavor = if target == VULNERABLE {
-        EscrowFlavor::Vulnerable
-    } else {
-        EscrowFlavor::Corrected
-    };
-    let mut engine = Engine::new();
-    engine.register_target(
-        EscrowAdapter::with_program_dir(flavor, programs())
-            .with_observed_coverage(NonZeroUsize::new(LIMIT).unwrap()),
-    );
-    engine
+    tokenscope_core::observed::observing_engine(
+        target,
+        Some(&programs()),
+        NonZeroUsize::new(LIMIT).unwrap(),
+    )
+    .unwrap()
 }
 
 fn campaign(target: &str, scenarios: &[Scenario]) -> Campaign {

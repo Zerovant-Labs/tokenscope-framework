@@ -17,13 +17,14 @@ tokenscope-adapter = { path = "../tokenscope-adapter" }
 tokenscope-invariants = { path = "../tokenscope-invariants" }
 tokenscope-model = { path = "../tokenscope-model" }
 tokenscope-shrinker = { path = "../tokenscope-shrinker" }
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 tokenscope-executor = { path = "../tokenscope-executor" }
 tokenscope-report = { path = "../tokenscope-report" }
 tempfile = "3"
-serde_json.workspace = true
 tokenscope-scenarios = { path = "../tokenscope-scenarios" }
 
 [lints]

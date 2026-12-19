@@ -1,0 +1,273 @@
+//! SM-F05: isolated local worker processes against a fault schedule fixed in advance, on the
+//! owned vulnerable escrow. Needs the built SBF fixtures (`scripts/build-programs.sh`) and a Unix
+//! shell for the fault-injecting wrapper.
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use tokenscope_core::Engine;
+use tokenscope_core::isolated::{
+    ProcessRunner, ProcessSlot, WorkerFailure, WorkerLimits, run_isolated_processes,
+};
+use tokenscope_model::Scenario;
+use tokenscope_scenarios::builtin_suite;
+
+const TARGET: &str = "demo-escrow-vulnerable";
+const WORKER: &str = env!("CARGO_BIN_EXE_tokenscope-worker");
+
+fn programs() -> PathBuf {
+    std::env::var_os("TOKENSCOPE_PROGRAM_DIR")
+        .map(Into::into)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/sbf-programs"))
+}
+
+fn real() -> ProcessRunner {
+    ProcessRunner {
+        program: WORKER.into(),
+        args: vec![],
+        program_dir: Some(programs()),
+        extended_invariants: false,
+    }
+}
+
+/// A wrapper that fails the scheduled scenarios by name and otherwise runs the real worker.
+fn faulty(dir: &Path) -> ProcessRunner {
+    let script = dir.join("wrapper.sh");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+in=$(cat)
+case "$in" in
+  *'"name":"fee-2pct-deposit"'*) kill -ABRT $$ ;;
+  *'"name":"fee-capped-by-maximum"'*) sleep 30 ;;
+  *'"name":"zero-amount-deposit"'*) echo broken >&2; exit 7 ;;
+  *'"name":"two-deposits-accumulate"'*) head -c 3000000 /dev/zero | tr '\0' x; exit 0 ;;
+esac
+printf '%s' "$in" | exec "{WORKER}"
+"#
+        ),
+    )
+    .unwrap();
+    ProcessRunner {
+        program: "sh".into(),
+        args: vec![script.to_string_lossy().into_owned()],
+        ..real()
+    }
+}
+
+fn scenarios() -> Vec<Scenario> {
+    builtin_suite(TARGET).into_iter().take(8).collect()
+}
+
+fn limits(workers: usize) -> WorkerLimits {
+    WorkerLimits {
+        max_workers: workers,
+        scenario_timeout: Duration::from_secs(2),
+        max_result_bytes: 1024 * 1024,
+        max_attempts: 2,
+    }
+}
+
+fn name_of(scenarios: &[Scenario], id: &str) -> String {
+    scenarios
+        .iter()
+        .find(|s| s.id() == id)
+        .unwrap()
+        .name
+        .clone()
+}
+
+fn interrupted(
+    run: &tokenscope_core::isolated::IsolatedRun,
+    s: &[Scenario],
+) -> Vec<(String, WorkerFailure)> {
+    let mut out: Vec<_> = run
+        .slots
+        .iter()
+        .filter_map(|slot| match slot {
+            ProcessSlot::Interrupted {
+                scenario_id,
+                failure,
+                ..
+            } => Some((name_of(s, scenario_id), failure.clone())),
+            _ => None,
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+#[test]
+fn scheduled_faults_are_exactly_the_interrupted_set_and_everything_else_is_undisturbed() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = scenarios();
+    let never = AtomicBool::new(false);
+    let reference = Engine::with_program_dir(programs());
+    let mut seen: Option<Vec<(String, WorkerFailure)>> = None;
+    for workers in [1, 2, 4] {
+        let run = run_isolated_processes(&faulty(dir.path()), &s, limits(workers), &never, None);
+        let got = interrupted(&run, &s);
+        assert_eq!(
+            got.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            [
+                "fee-2pct-deposit",
+                "fee-capped-by-maximum",
+                "two-deposits-accumulate",
+                "zero-amount-deposit"
+            ]
+        );
+        let failure = |name: &str| got.iter().find(|(n, _)| n == name).unwrap().1.clone();
+        assert_eq!(
+            failure("fee-2pct-deposit"),
+            WorkerFailure::Signaled { signal: 6 }
+        );
+        assert_eq!(failure("fee-capped-by-maximum"), WorkerFailure::TimedOut);
+        assert_eq!(
+            failure("two-deposits-accumulate"),
+            WorkerFailure::ResultTooLarge
+        );
+        assert!(matches!(
+            failure("zero-amount-deposit"),
+            WorkerFailure::Exited { code: 7, .. }
+        ));
+        // Completed runs equal the undisturbed in-process run, byte for byte.
+        for (scenario, slot) in s.iter().zip(&run.slots) {
+            if let ProcessSlot::Completed { run, .. } = slot {
+                let expected = reference.run_scenario(scenario);
+                assert_eq!(
+                    serde_json::to_string(run.as_ref()).unwrap(),
+                    serde_json::to_string(&expected).unwrap()
+                );
+            }
+        }
+        // The same for every worker count.
+        match &seen {
+            None => seen = Some(got),
+            Some(first) => assert_eq!(first, &got, "{workers} workers"),
+        }
+        println!("{}", run.render());
+    }
+}
+
+#[test]
+fn cancellation_kills_the_run_in_flight_and_leaves_the_rest_not_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = scenarios();
+    let cancel = AtomicBool::new(false);
+    let started = Instant::now();
+    let run = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(1500));
+            cancel.store(true, Ordering::Relaxed);
+        });
+        let mut slow = limits(1);
+        slow.scenario_timeout = Duration::from_secs(60);
+        run_isolated_processes(&faulty(dir.path()), &s, slow, &cancel, None)
+    });
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "cancellation was not prompt"
+    );
+    assert!(run.cancelled);
+    assert!(run.slots.iter().any(|slot| matches!(
+        slot,
+        ProcessSlot::Interrupted {
+            failure: WorkerFailure::Cancelled,
+            ..
+        }
+    )));
+    assert!(
+        run.slots
+            .iter()
+            .any(|slot| matches!(slot, ProcessSlot::NotStarted { .. }))
+    );
+    // What finished before the cancel is kept.
+    assert!(run.completed().count() >= 1);
+}
+
+#[test]
+fn a_journal_keeps_completed_evidence_and_a_later_run_resumes_from_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("journal");
+    let s = scenarios();
+    let never = AtomicBool::new(false);
+    let first = run_isolated_processes(&faulty(dir.path()), &s, limits(2), &never, Some(&journal));
+    let kept = first.completed().count();
+    assert_eq!(kept, 4);
+    // The faults are gone (a healthy worker): only the four interrupted scenarios execute.
+    let second = run_isolated_processes(&real(), &s, limits(2), &never, Some(&journal));
+    assert!(second.incomplete().is_empty());
+    let resumed = second
+        .slots
+        .iter()
+        .filter(|slot| matches!(slot, ProcessSlot::Completed { resumed: true, .. }))
+        .count();
+    assert_eq!(resumed, kept);
+    let reference = Engine::with_program_dir(programs());
+    for (scenario, slot) in s.iter().zip(&second.slots) {
+        let ProcessSlot::Completed { run, .. } = slot else {
+            panic!("{slot:?}")
+        };
+        assert_eq!(
+            serde_json::to_string(run.as_ref()).unwrap(),
+            serde_json::to_string(&reference.run_scenario(scenario)).unwrap()
+        );
+    }
+}
+
+#[test]
+fn an_unstartable_worker_is_reported_never_a_pass() {
+    let s = scenarios();
+    let runner = ProcessRunner::new("/nonexistent/tokenscope-worker");
+    let run = run_isolated_processes(&runner, &s[..2], limits(1), &AtomicBool::new(false), None);
+    assert_eq!(run.completed().count(), 0);
+    assert!(matches!(
+        run.slots[0],
+        ProcessSlot::Interrupted {
+            attempts: 2,
+            failure: WorkerFailure::StartFailed { .. },
+            ..
+        }
+    ));
+    let json: serde_json::Value = serde_json::from_str(&run.to_json()).unwrap();
+    assert_eq!(json["schema"], "tokenscope.worker-run");
+    assert_eq!(json["limits"]["memory_limit"], "not enforced");
+}
+
+/// Wall time of the same 24 real scenarios on 1, 2 and 4 worker processes.
+/// `cargo test -p tokenscope-core --test isolated scaling -- --ignored --nocapture`
+#[test]
+#[ignore = "measurement"]
+fn scaling() {
+    let mut s = builtin_suite(TARGET);
+    s.extend(tokenscope_scenarios::generate(
+        7,
+        24 - s.len().min(24),
+        TARGET,
+    ));
+    let never = AtomicBool::new(false);
+    let mut results = Vec::new();
+    for workers in [1usize, 2, 4] {
+        let mut best = Duration::MAX;
+        for _ in 0..3 {
+            let start = Instant::now();
+            let run = run_isolated_processes(&real(), &s, limits(workers), &never, None);
+            assert!(run.incomplete().is_empty());
+            best = best.min(start.elapsed());
+        }
+        println!(
+            "workers={workers} scenarios={} best_of_3_wall_ms={}",
+            s.len(),
+            best.as_millis()
+        );
+        results.push(best);
+    }
+    println!(
+        "speedup 2 workers: {:.2}x, 4 workers: {:.2}x",
+        results[0].as_secs_f64() / results[1].as_secs_f64(),
+        results[0].as_secs_f64() / results[2].as_secs_f64()
+    );
+}
