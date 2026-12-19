@@ -32,6 +32,7 @@ use tokenscope_model::{
 };
 use tokenscope_shrinker::{ShrinkConfig, ShrinkError, ShrinkReport, shrink};
 
+pub mod cgroup;
 pub mod chain;
 pub mod corpus;
 pub mod isolated;
@@ -256,6 +257,9 @@ pub struct Engine {
     property_requirements: Option<Arc<PropertyRequirements>>,
     observe_resources: bool,
     adapters: BTreeMap<String, Arc<dyn TargetAdapter>>,
+    /// Collect executed instruction locations in built-in escrow runs.
+    #[cfg(feature = "sbf-coverage")]
+    observed_coverage: Option<std::num::NonZeroUsize>,
 }
 
 /// A checked campaign was refused before any scenario started.
@@ -287,6 +291,8 @@ impl Default for Engine {
             property_requirements: None,
             observe_resources: false,
             adapters: BTreeMap::new(),
+            #[cfg(feature = "sbf-coverage")]
+            observed_coverage: None,
         }
     }
 }
@@ -318,6 +324,8 @@ impl Engine {
             property_requirements: None,
             observe_resources: false,
             adapters: BTreeMap::new(),
+            #[cfg(feature = "sbf-coverage")]
+            observed_coverage: None,
         }
     }
 
@@ -329,6 +337,8 @@ impl Engine {
             property_requirements: None,
             observe_resources: false,
             adapters: BTreeMap::new(),
+            #[cfg(feature = "sbf-coverage")]
+            observed_coverage: None,
         }
     }
 
@@ -340,6 +350,8 @@ impl Engine {
             property_requirements: None,
             observe_resources: false,
             adapters: BTreeMap::new(),
+            #[cfg(feature = "sbf-coverage")]
+            observed_coverage: None,
         }
     }
 
@@ -354,6 +366,8 @@ impl Engine {
             property_requirements: None,
             observe_resources: false,
             adapters: BTreeMap::new(),
+            #[cfg(feature = "sbf-coverage")]
+            observed_coverage: None,
         }
     }
 
@@ -361,6 +375,11 @@ impl Engine {
     pub fn with_resource_observations(mut self) -> Self {
         self.observe_resources = true;
         self
+    }
+
+    /// The attached required-property declaration, if any.
+    pub fn property_requirements(&self) -> Option<&PropertyRequirements> {
+        self.property_requirements.as_deref()
     }
 
     /// Record evidence for a versioned required-property declaration on matching runs.
@@ -431,10 +450,80 @@ impl Engine {
     }
 
     fn adapter(&self, flavor: EscrowFlavor) -> EscrowAdapter {
-        match &self.program_dir {
+        let adapter = match &self.program_dir {
             Some(d) => EscrowAdapter::with_program_dir(flavor, d.clone()),
             None => EscrowAdapter::new(flavor),
+        };
+        #[cfg(feature = "sbf-coverage")]
+        let adapter = match self.observed_coverage {
+            Some(limit) => adapter.with_observed_coverage(limit),
+            None => adapter,
+        };
+        adapter
+    }
+
+    /// Collect the executed instruction locations of every built-in escrow run, including through
+    /// [`run_campaign_checked`](Self::run_campaign_checked), retaining at most `limit` per run.
+    #[cfg(feature = "sbf-coverage")]
+    pub fn with_observed_coverage(mut self, limit: std::num::NonZeroUsize) -> Self {
+        self.observed_coverage = Some(limit);
+        self
+    }
+
+    /// Check the declared identity of the attached requirements, if any, against a prepared escrow.
+    fn check_declared_identity(
+        &self,
+        target: &str,
+        prepared: &tokenscope_adapter::PreparedEscrow,
+    ) -> Result<(), CheckedCampaignError> {
+        if let Some((declared, lock_sha256)) = self
+            .property_requirements
+            .as_deref()
+            .and_then(PropertyRequirements::declared_identity)
+        {
+            let program_id = prepared.primary_program_id();
+            for (field, expected, actual) in [
+                ("target_id", declared.target_id.as_str(), Some(target)),
+                (
+                    "program_id",
+                    declared.program_id.as_str(),
+                    Some(program_id.as_str()),
+                ),
+                (
+                    "elf_sha256",
+                    declared.elf_sha256.as_str(),
+                    Some(prepared.primary_elf_sha256()),
+                ),
+                (
+                    "dependency_lock_sha256",
+                    lock_sha256,
+                    prepared.runtime_dependency_lock_sha256(),
+                ),
+            ] {
+                if let Some(actual) = actual.filter(|&actual| actual != expected) {
+                    return Err(CheckedCampaignError::IdentityMismatch {
+                        field,
+                        expected: expected.to_owned(),
+                        actual: actual.to_owned(),
+                    });
+                }
+            }
         }
+        Ok(())
+    }
+
+    /// Run only the identity check of a checked campaign: validate and prepare `scenarios` for
+    /// `target`, then compare the attached declaration with the bytes that would execute. Nothing
+    /// runs. Process-isolated runs call this before dispatching workers.
+    pub fn verify_declared_identity(
+        &self,
+        target: &str,
+        scenarios: &[Scenario],
+    ) -> Result<(), CheckedCampaignError> {
+        let flavor = EscrowFlavor::from_target_id(target)
+            .ok_or_else(|| CheckedCampaignError::UnsupportedTarget(target.to_owned()))?;
+        let prepared = self.adapter(flavor).prepare_campaign(scenarios)?;
+        self.check_declared_identity(target, &prepared)
     }
 
     /// Run one scenario using a custom target adapter.
@@ -627,39 +716,7 @@ impl Engine {
             return Ok(None);
         }
         let prepared = prepared?;
-        if let Some((declared, lock_sha256)) = self
-            .property_requirements
-            .as_deref()
-            .and_then(PropertyRequirements::declared_identity)
-        {
-            let program_id = prepared.primary_program_id();
-            for (field, expected, actual) in [
-                ("target_id", declared.target_id.as_str(), Some(target)),
-                (
-                    "program_id",
-                    declared.program_id.as_str(),
-                    Some(program_id.as_str()),
-                ),
-                (
-                    "elf_sha256",
-                    declared.elf_sha256.as_str(),
-                    Some(prepared.primary_elf_sha256()),
-                ),
-                (
-                    "dependency_lock_sha256",
-                    lock_sha256,
-                    prepared.runtime_dependency_lock_sha256(),
-                ),
-            ] {
-                if let Some(actual) = actual.filter(|&actual| actual != expected) {
-                    return Err(CheckedCampaignError::IdentityMismatch {
-                        field,
-                        expected: expected.to_owned(),
-                        actual: actual.to_owned(),
-                    });
-                }
-            }
-        }
+        self.check_declared_identity(target, &prepared)?;
         Ok(Self::run_campaign_ordered(
             target,
             seed,

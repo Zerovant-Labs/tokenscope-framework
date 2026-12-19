@@ -10,7 +10,7 @@ pub mod generic_checks;
 pub mod generic_sbf;
 pub mod strict_config;
 
-pub use escrow::{EscrowAdapter, EscrowFlavor, PreparedEscrow, default_program_dir};
+pub use escrow::{EscrowAdapter, EscrowFlavor, EscrowSession, PreparedEscrow, default_program_dir};
 pub use generic_checks::{
     CheckFinding, CheckLocation, CheckSpec, QuantitySpec, evaluate_checks, findings_to_sarif,
 };

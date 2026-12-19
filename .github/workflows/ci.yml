@@ -260,7 +260,7 @@ jobs:
           dalek = ("RUSTSEC-2026-0620", "curve25519-dalek", "4.1.3")
           reviewed = {
               "fuzz/Cargo.lock": (
-                  "8e7cb647e693343859ebfa79f4d39f2ea6f9d56c113a44d752a667a0c29a38c0",
+                  "bb2a8d49cc76de6e54d45df862ce9cbcfa703bb16104dafcb7bce58ad3d9f0bf",
                   {dalek},
               ),
               "demo/escrow-anchor/Cargo.lock": (

@@ -208,3 +208,23 @@ fn observed_selection_reaches_more_locations_than_dimension_selection() {
     }
     println!("budgets improved: {improved} of 3");
 }
+
+#[test]
+fn a_checked_campaign_collects_coverage_when_the_engine_asks_for_it() {
+    let engine = tokenscope_core::Engine::with_program_dir(programs())
+        .with_observed_coverage(NonZeroUsize::new(LIMIT).unwrap());
+    let scenarios: Vec<Scenario> = builtin_suite(VULNERABLE).into_iter().take(3).collect();
+    let campaign = engine
+        .run_campaign_checked(
+            VULNERABLE,
+            0,
+            &scenarios,
+            NonZeroUsize::new(2).unwrap(),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
+    let coverage = CampaignCoverage::from_campaign(&campaign);
+    assert_eq!(coverage.status, CoverageStatus::Observed);
+    assert_eq!(coverage.runs_observed, 3);
+}

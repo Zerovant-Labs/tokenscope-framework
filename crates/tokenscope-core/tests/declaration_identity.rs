@@ -906,3 +906,47 @@ fn recorded_reasons_do_not_bind_a_mismatched_declaration() {
     assert!(!ledger.is_complete());
     assert_eq!(ledger.is_satisfied(), None);
 }
+
+#[test]
+fn the_worker_path_refuses_an_identity_mismatch_before_any_worker_starts() {
+    use tokenscope_core::isolated::{ProcessRunner, WorkerLimits, run_isolated_processes_checked};
+    set_runtime_dependency_lock_sha256(TEST_LOCK).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(CORRECTED_ELF), NO_DISPATCH_ELF).unwrap();
+    let scenarios = [real_scenario()];
+    let text = real_declaration(&scenarios, &fixture_elf(CORRECTED_ELF));
+    let engine = declared_engine(dir.path(), &text);
+    // The runner points at nothing: if a worker were started the slot would be `start_failed`.
+    let runner = ProcessRunner::new("/nonexistent/tokenscope-worker");
+    let error = run_isolated_processes_checked(
+        &engine,
+        &runner,
+        &scenarios[0].target,
+        &scenarios,
+        WorkerLimits::default(),
+        &AtomicBool::new(false),
+        None,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        CheckedCampaignError::IdentityMismatch {
+            field: "elf_sha256",
+            ..
+        }
+    ));
+    // Cancellation before the check returns nothing.
+    assert!(
+        run_isolated_processes_checked(
+            &engine,
+            &runner,
+            &scenarios[0].target,
+            &scenarios,
+            WorkerLimits::default(),
+            &AtomicBool::new(true),
+            None,
+        )
+        .unwrap()
+        .is_none()
+    );
+}
