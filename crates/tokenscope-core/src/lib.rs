@@ -376,6 +376,11 @@ impl Engine {
         self
     }
 
+    /// The attached required-property declaration, if any.
+    pub fn property_requirements(&self) -> Option<&PropertyRequirements> {
+        self.property_requirements.as_deref()
+    }
+
     /// Record evidence for a versioned required-property declaration on matching runs.
     pub fn with_property_requirements(mut self, requirements: PropertyRequirements) -> Self {
         self.property_requirements = Some(Arc::new(requirements));

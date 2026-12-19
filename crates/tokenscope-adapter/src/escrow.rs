@@ -6,8 +6,8 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 use spl_token_2022_interface::{extension::pausable, instruction as token_ix};
 use tokenscope_executor::{
-    ExecError, Harness, MintExt, MintPlan, demo_hook_program_id, derive_address, sha256_hex,
-    token_2022_elf_sha256,
+    ExecError, Harness, HookFixture, MintExt, MintPlan, demo_hook_program_id, derive_address,
+    sha256_hex, token_2022_elf_sha256,
 };
 use tokenscope_model::{
     AccountRef, Action, ExecutionProvenance, ExecutionTrace, MintExtension, Mismatch, Scenario,
@@ -182,6 +182,342 @@ impl PreparedEscrow {
     }
 }
 
+/// Addresses and fixed instructions of one escrow setup. Everything needed to run further actions
+/// against the same harness.
+struct EscrowCtx {
+    program_id: Pubkey,
+    mint: Pubkey,
+    state: Pubkey,
+    authority: Pubkey,
+    depositor: Pubkey,
+    source: Pubkey,
+    destination: Pubkey,
+    attacker: Pubkey,
+    attacker_dst: Pubkey,
+    vault: Pubkey,
+    issuer: Pubkey,
+    issuer_dst: Option<Pubkey>,
+    delegate: Pubkey,
+    delegate_dst: Option<Pubkey>,
+    other_mint: Option<Pubkey>,
+    token_program: Pubkey,
+    decimals: u8,
+    init: Instruction,
+    hook: Option<HookFixture>,
+}
+
+impl EscrowCtx {
+    /// The scenario-level observation of the escrow's accounts.
+    fn snapshot(&self, h: &Harness) -> Result<Snapshot, ExecError> {
+        let EscrowCtx {
+            vault,
+            state,
+            source,
+            destination,
+            attacker_dst,
+            mint,
+            delegate,
+            issuer_dst,
+            ..
+        } = *self;
+        let hook = &self.hook;
+        let v = h.token_account(&vault)?;
+        let raw = h.raw_account(&state)?;
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&raw.data[OFF_RECORDED..OFF_RECORDED + 8]);
+        let src = h.token_account(&source)?;
+        Ok(Snapshot {
+            vault_amount: v.amount,
+            vault_withheld: v.withheld,
+            escrow_recorded: u64::from_le_bytes(b),
+            depositor_balance: src.amount,
+            destination_balance: h.token_account(&destination)?.amount,
+            depositor_frozen: src.frozen,
+            attacker_balance: h.token_account(&attacker_dst)?.amount,
+            vault_frozen: v.frozen,
+            mint_paused: h.mint_paused(&mint)?,
+            source_cpi_guard: h.token_cpi_guard(&source)?.unwrap_or(false),
+            delegate_allowance: if src.delegate == Some(delegate) {
+                src.delegated_amount
+            } else {
+                0
+            },
+            hook_invocations: match &hook {
+                Some(f) => Some(h.hook_counter(f)?.invocations),
+                None => None,
+            },
+            issuer_balance: match issuer_dst {
+                Some(a) => h.token_account(&a)?.amount,
+                None => 0,
+            },
+        })
+    }
+
+    /// The instructions one action runs as (one transaction when there are several).
+    fn instructions(&self, h: &Harness, action: &Action) -> Result<Vec<Instruction>, ExecError> {
+        let EscrowCtx {
+            program_id,
+            mint,
+            state,
+            authority,
+            depositor,
+            source,
+            destination,
+            attacker,
+            attacker_dst,
+            vault,
+            issuer,
+            issuer_dst,
+            delegate,
+            delegate_dst,
+            other_mint,
+            token_program,
+            decimals,
+            ..
+        } = *self;
+        let init = &self.init;
+        let deposit_ix = |amount: u64, mint_key: Pubkey, vault_key: Pubkey, token_key: Pubkey| {
+            let mut data = vec![1];
+            data.extend_from_slice(&amount.to_le_bytes());
+            Instruction {
+                program_id,
+                accounts: vec![
+                    AccountMeta::new(state, false),
+                    AccountMeta::new_readonly(depositor, true),
+                    AccountMeta::new(source, false),
+                    AccountMeta::new(vault_key, false),
+                    AccountMeta::new_readonly(mint_key, false),
+                    AccountMeta::new_readonly(token_key, false),
+                ],
+                data,
+            }
+        };
+        let base_w = WithdrawAccounts {
+            signer: depositor,
+            vault,
+            dest: destination,
+            mint,
+            token: token_program,
+            auth: authority,
+        };
+        let withdraw_ix = |w: WithdrawAccounts| Instruction {
+            program_id,
+            accounts: vec![
+                AccountMeta::new(state, false),
+                AccountMeta::new_readonly(w.signer, true),
+                AccountMeta::new(w.vault, false),
+                AccountMeta::new(w.dest, false),
+                AccountMeta::new_readonly(w.mint, false),
+                AccountMeta::new_readonly(w.token, false),
+                AccountMeta::new_readonly(w.auth, false),
+            ],
+            data: vec![2],
+        };
+
+        let ixs: Vec<Instruction> = match *action {
+            Action::Deposit { amount } => vec![deposit_ix(amount, mint, vault, token_program)],
+            Action::Withdraw => vec![withdraw_ix(base_w)],
+            Action::FreezeDepositor => vec![h.freeze_ix(&source, &mint, true)?],
+            Action::ThawDepositor => vec![h.freeze_ix(&source, &mint, false)?],
+            Action::ThawVault => vec![h.freeze_ix(&vault, &mint, false)?],
+            // The attacker signs in the depositor's position.
+            Action::UnauthorizedWithdraw => {
+                vec![withdraw_ix(WithdrawAccounts {
+                    signer: attacker,
+                    dest: attacker_dst,
+                    ..base_w
+                })]
+            }
+            Action::Pause => vec![
+                pausable::instruction::pause(&token_program, &mint, &h.payer(), &[])
+                    .map_err(|e| EscrowAdapter::setup_err("pause-ix", e))?,
+            ],
+            Action::Resume => vec![
+                pausable::instruction::resume(&token_program, &mint, &h.payer(), &[])
+                    .map_err(|e| EscrowAdapter::setup_err("resume-ix", e))?,
+            ],
+            Action::EnableCpiGuard => h.cpi_guard_instructions(&source, &depositor, true)?,
+            Action::DisableCpiGuard => h.cpi_guard_instructions(&source, &depositor, false)?,
+            Action::ApproveDelegate { amount } => vec![
+                token_ix::approve(&token_program, &source, &delegate, &depositor, &[], amount)
+                    .map_err(|e| EscrowAdapter::setup_err("approve-ix", e))?,
+            ],
+            Action::RevokeDelegate => vec![
+                token_ix::revoke(&token_program, &source, &depositor, &[])
+                    .map_err(|e| EscrowAdapter::setup_err("revoke-ix", e))?,
+            ],
+            Action::DelegateTransfer { amount } => {
+                let to = delegate_dst.ok_or_else(|| {
+                    EscrowAdapter::setup_err("delegate-transfer", "no delegate account")
+                })?;
+                vec![h.transfer_checked_ix(&source, &mint, &to, &delegate, amount, decimals)?]
+            }
+            Action::PermanentDelegateDrain { amount } => {
+                let to = issuer_dst
+                    .ok_or_else(|| EscrowAdapter::setup_err("drain", "no issuer account"))?;
+                vec![h.transfer_checked_ix(&vault, &mint, &to, &issuer, amount, decimals)?]
+            }
+            Action::MismatchedDeposit { mismatch, amount } => vec![match mismatch {
+                Mismatch::WrongMint => {
+                    deposit_ix(amount, other_mint.unwrap_or(mint), vault, token_program)
+                }
+                Mismatch::WrongVault => deposit_ix(amount, mint, attacker_dst, token_program),
+                Mismatch::WrongTokenProgram => {
+                    deposit_ix(amount, mint, vault, solana_system_interface::program::ID)
+                }
+                // Deposits have no separate authority account; substitute the vault instead.
+                Mismatch::WrongAuthority => deposit_ix(amount, mint, attacker_dst, token_program),
+            }],
+            Action::MismatchedWithdraw { mismatch } => vec![match mismatch {
+                Mismatch::WrongMint => withdraw_ix(WithdrawAccounts {
+                    mint: other_mint.unwrap_or(mint),
+                    ..base_w
+                }),
+                Mismatch::WrongVault => withdraw_ix(WithdrawAccounts {
+                    vault: attacker_dst,
+                    ..base_w
+                }),
+                Mismatch::WrongTokenProgram => withdraw_ix(WithdrawAccounts {
+                    token: solana_system_interface::program::ID,
+                    ..base_w
+                }),
+                Mismatch::WrongAuthority => withdraw_ix(WithdrawAccounts {
+                    auth: attacker,
+                    ..base_w
+                }),
+            }],
+            Action::ReinitEscrow => vec![init.clone()],
+            Action::Generic { .. } => {
+                return Err(ExecError::Setup {
+                    step: "escrow-action".into(),
+                    detail: "generic action is not valid on EscrowAdapter".into(),
+                });
+            }
+        };
+        Ok(ixs)
+    }
+
+    /// Run one action and record it.
+    fn step(&self, h: &Harness, index: usize, action: &Action) -> Result<StepRecord, ExecError> {
+        let ixs = self.instructions(h, action)?;
+        let before = self.snapshot(h)?;
+        let rep = if ixs.len() == 1 {
+            h.execute_logged(&ixs[0])
+        } else {
+            h.execute_transaction_logged(&ixs)
+        };
+        let after = self.snapshot(h)?;
+        Ok(StepRecord {
+            index,
+            action: *action,
+            before,
+            after,
+            status: match rep.error {
+                None => StepStatus::Ok,
+                Some(error) => StepStatus::Failed { error },
+            },
+            logs: rep.logs,
+            compute_units: rep.compute_units,
+            raw_before: None,
+            raw_after: None,
+            observation: None,
+        })
+    }
+}
+
+/// A persistent escrow harness: the setup of one scenario (mint, extensions, accounts, initialized
+/// escrow) is built once, and any number of action batches then run against the same accounts.
+/// Every account's state, not only a balance, is therefore the next batch's starting state, and
+/// [`state_digest`](Self::state_digest) shows it.
+pub struct EscrowSession {
+    harness: Harness,
+    ctx: EscrowCtx,
+    trace: ExecutionTrace,
+    #[cfg(feature = "sbf-coverage")]
+    observing: bool,
+}
+
+impl EscrowSession {
+    /// Run `actions` in order against the persistent state. Returns the new step records, whose
+    /// indices continue those of earlier batches. A rejected instruction is a failed step, as in a
+    /// normal run, and the session stays usable.
+    pub fn run_actions(&mut self, actions: &[Action]) -> Result<Vec<StepRecord>, ExecError> {
+        let start = self.trace.steps.len();
+        for (offset, action) in actions.iter().enumerate() {
+            let step = self.ctx.step(&self.harness, start + offset, action)?;
+            self.trace.steps.push(step);
+        }
+        Ok(self.trace.steps[start..].to_vec())
+    }
+
+    /// SHA-256 over the complete relevant account state: for every account the escrow involves
+    /// (mint, escrow state, vault, depositor and destination token accounts, attacker, issuer and
+    /// delegate accounts, other mint, payer and hook accounts), its label, address, lamports,
+    /// owner, executable flag and data, or `absent`. Equal digests mean equal state.
+    pub fn state_digest(&self) -> String {
+        let c = &self.ctx;
+        let mut labeled: Vec<(&str, Pubkey)> = vec![
+            ("mint", c.mint),
+            ("escrow_state", c.state),
+            ("depositor_source", c.source),
+            ("withdraw_destination", c.destination),
+            ("attacker_destination", c.attacker_dst),
+            ("vault", c.vault),
+            ("payer", self.harness.payer()),
+        ];
+        for (label, account) in [
+            ("permanent_delegate_destination", c.issuer_dst),
+            ("delegate_destination", c.delegate_dst),
+            ("other_mint", c.other_mint),
+        ] {
+            if let Some(account) = account {
+                labeled.push((label, account));
+            }
+        }
+        if let Some(hook) = &c.hook {
+            labeled.push(("hook_validation", hook.validation));
+            labeled.push(("hook_counter", hook.counter));
+        }
+        labeled.sort_by_key(|(label, _)| *label);
+        let mut text = String::new();
+        for (label, address) in labeled {
+            match self.harness.raw_account(&address) {
+                Ok(account) => text.push_str(&format!(
+                    "{label}|{address}|{}|{}|{}|{}\n",
+                    account.lamports,
+                    account.owner,
+                    account.executable,
+                    sha256_hex(&account.data)
+                )),
+                Err(_) => text.push_str(&format!("{label}|{address}|absent\n")),
+            }
+        }
+        sha256_hex(text.as_bytes())
+    }
+
+    /// The scenario-level observation of the escrow right now.
+    pub fn snapshot(&self) -> Result<Snapshot, ExecError> {
+        self.ctx.snapshot(&self.harness)
+    }
+
+    /// The trace so far: setup observations and every step run in the session.
+    pub fn trace(&self) -> &ExecutionTrace {
+        &self.trace
+    }
+
+    /// The trace, with executed instruction locations attached when the adapter collects them.
+    #[cfg_attr(not(feature = "sbf-coverage"), allow(unused_mut))]
+    pub fn into_trace(mut self) -> ExecutionTrace {
+        #[cfg(feature = "sbf-coverage")]
+        if self.observing {
+            self.trace.instruction_coverage = self.harness.sbf_coverage().map(|collected| {
+                collected.to_observation(tokenscope_model::evidence_view::Evidence::Unavailable)
+            });
+        }
+        self.trace
+    }
+}
+
 impl EscrowAdapter {
     /// Adapter using [`default_program_dir`].
     pub fn new(flavor: EscrowFlavor) -> Self {
@@ -281,6 +617,41 @@ impl EscrowAdapter {
         )
     }
 
+    /// Open a persistent session from `scenario`'s mint, extensions and initial balance. The
+    /// scenario's own actions are not run: drive the session with
+    /// [`EscrowSession::run_actions`].
+    pub fn open_session(&self, scenario: &Scenario) -> Result<EscrowSession, ExecError> {
+        self.flavor.validate_scenario(scenario)?;
+        let elf = self.read_elf(self.flavor.elf_name())?;
+        #[cfg(feature = "sbf-coverage")]
+        let coverage = self.coverage_limit.map(|limit| {
+            let stem = self
+                .program_dir
+                .join(self.flavor.elf_name().trim_end_matches(".so"));
+            (std::path::absolute(&stem).unwrap_or(stem), limit)
+        });
+        #[cfg(not(feature = "sbf-coverage"))]
+        let coverage = None;
+        #[cfg(feature = "sbf-coverage")]
+        let observing = coverage.is_some();
+        let (harness, ctx, trace) = Self::setup_loaded(
+            scenario,
+            self.flavor.program_id(),
+            &elf,
+            &sha256_hex(&elf),
+            || self.read_elf(HOOK_ELF).map(Cow::Owned),
+            runtime_dependency_lock_sha256,
+            coverage,
+        )?;
+        Ok(EscrowSession {
+            harness,
+            ctx,
+            trace,
+            #[cfg(feature = "sbf-coverage")]
+            observing,
+        })
+    }
+
     fn read_elf(&self, name: &str) -> Result<Vec<u8>, ExecError> {
         let path = self.program_dir.join(name);
         std::fs::read(&path).map_err(|e| {
@@ -303,6 +674,38 @@ impl EscrowAdapter {
         lock_sha256: impl FnOnce() -> String,
         coverage: Option<(PathBuf, std::num::NonZeroUsize)>,
     ) -> Result<ExecutionTrace, ExecError> {
+        #[cfg(feature = "sbf-coverage")]
+        let observe = coverage.is_some();
+        let (h, ctx, mut trace) = Self::setup_loaded(
+            scenario,
+            program_id,
+            elf,
+            elf_sha256,
+            hook_elf,
+            lock_sha256,
+            coverage,
+        )?;
+        for (index, action) in scenario.actions.iter().enumerate() {
+            trace.steps.push(ctx.step(&h, index, action)?);
+        }
+        #[cfg(feature = "sbf-coverage")]
+        if observe {
+            trace.instruction_coverage = h.sbf_coverage().map(|collected| {
+                collected.to_observation(tokenscope_model::evidence_view::Evidence::Unavailable)
+            });
+        }
+        Ok(trace)
+    }
+
+    fn setup_loaded<'elf>(
+        scenario: &Scenario,
+        program_id: Pubkey,
+        elf: &[u8],
+        elf_sha256: &str,
+        hook_elf: impl FnOnce() -> Result<Cow<'elf, [u8]>, ExecError>,
+        lock_sha256: impl FnOnce() -> String,
+        coverage: Option<(PathBuf, std::num::NonZeroUsize)>,
+    ) -> Result<(Harness, EscrowCtx, ExecutionTrace), ExecError> {
         #[cfg(feature = "sbf-coverage")]
         let mut h = match &coverage {
             Some((stem, limit)) => {
@@ -441,38 +844,28 @@ impl EscrowAdapter {
             ));
         }
 
-        let snapshot = |h: &Harness| -> Result<Snapshot, ExecError> {
-            let v = h.token_account(&vault)?;
-            let raw = h.raw_account(&state)?;
-            let mut b = [0u8; 8];
-            b.copy_from_slice(&raw.data[OFF_RECORDED..OFF_RECORDED + 8]);
-            let src = h.token_account(&source)?;
-            Ok(Snapshot {
-                vault_amount: v.amount,
-                vault_withheld: v.withheld,
-                escrow_recorded: u64::from_le_bytes(b),
-                depositor_balance: src.amount,
-                destination_balance: h.token_account(&destination)?.amount,
-                depositor_frozen: src.frozen,
-                attacker_balance: h.token_account(&attacker_dst)?.amount,
-                vault_frozen: v.frozen,
-                mint_paused: h.mint_paused(&mint)?,
-                source_cpi_guard: h.token_cpi_guard(&source)?.unwrap_or(false),
-                delegate_allowance: if src.delegate == Some(delegate) {
-                    src.delegated_amount
-                } else {
-                    0
-                },
-                hook_invocations: match &hook {
-                    Some(f) => Some(h.hook_counter(f)?.invocations),
-                    None => None,
-                },
-                issuer_balance: match issuer_dst {
-                    Some(a) => h.token_account(&a)?.amount,
-                    None => 0,
-                },
-            })
+        let ctx = EscrowCtx {
+            program_id,
+            mint,
+            state,
+            authority,
+            depositor,
+            source,
+            destination,
+            attacker,
+            attacker_dst,
+            vault,
+            issuer,
+            issuer_dst,
+            delegate,
+            delegate_dst,
+            other_mint,
+            token_program,
+            decimals,
+            init,
+            hook,
         };
+        let snapshot = |h: &Harness| ctx.snapshot(h);
 
         let mut labeled = vec![
             ("program", program_id),
@@ -520,156 +913,6 @@ impl EscrowAdapter {
             runtime_dependency_lock_sha256: lock_sha256(),
         });
 
-        let deposit_ix = |amount: u64, mint_key: Pubkey, vault_key: Pubkey, token_key: Pubkey| {
-            let mut data = vec![1];
-            data.extend_from_slice(&amount.to_le_bytes());
-            Instruction {
-                program_id,
-                accounts: vec![
-                    AccountMeta::new(state, false),
-                    AccountMeta::new_readonly(depositor, true),
-                    AccountMeta::new(source, false),
-                    AccountMeta::new(vault_key, false),
-                    AccountMeta::new_readonly(mint_key, false),
-                    AccountMeta::new_readonly(token_key, false),
-                ],
-                data,
-            }
-        };
-        let base_w = WithdrawAccounts {
-            signer: depositor,
-            vault,
-            dest: destination,
-            mint,
-            token: token_program,
-            auth: authority,
-        };
-        let withdraw_ix = |w: WithdrawAccounts| Instruction {
-            program_id,
-            accounts: vec![
-                AccountMeta::new(state, false),
-                AccountMeta::new_readonly(w.signer, true),
-                AccountMeta::new(w.vault, false),
-                AccountMeta::new(w.dest, false),
-                AccountMeta::new_readonly(w.mint, false),
-                AccountMeta::new_readonly(w.token, false),
-                AccountMeta::new_readonly(w.auth, false),
-            ],
-            data: vec![2],
-        };
-
-        for (index, action) in scenario.actions.iter().enumerate() {
-            let ixs: Vec<Instruction> = match *action {
-                Action::Deposit { amount } => vec![deposit_ix(amount, mint, vault, token_program)],
-                Action::Withdraw => vec![withdraw_ix(base_w)],
-                Action::FreezeDepositor => vec![h.freeze_ix(&source, &mint, true)?],
-                Action::ThawDepositor => vec![h.freeze_ix(&source, &mint, false)?],
-                Action::ThawVault => vec![h.freeze_ix(&vault, &mint, false)?],
-                // The attacker signs in the depositor's position.
-                Action::UnauthorizedWithdraw => {
-                    vec![withdraw_ix(WithdrawAccounts {
-                        signer: attacker,
-                        dest: attacker_dst,
-                        ..base_w
-                    })]
-                }
-                Action::Pause => vec![
-                    pausable::instruction::pause(&token_program, &mint, &h.payer(), &[])
-                        .map_err(|e| Self::setup_err("pause-ix", e))?,
-                ],
-                Action::Resume => vec![
-                    pausable::instruction::resume(&token_program, &mint, &h.payer(), &[])
-                        .map_err(|e| Self::setup_err("resume-ix", e))?,
-                ],
-                Action::EnableCpiGuard => h.cpi_guard_instructions(&source, &depositor, true)?,
-                Action::DisableCpiGuard => h.cpi_guard_instructions(&source, &depositor, false)?,
-                Action::ApproveDelegate { amount } => vec![
-                    token_ix::approve(&token_program, &source, &delegate, &depositor, &[], amount)
-                        .map_err(|e| Self::setup_err("approve-ix", e))?,
-                ],
-                Action::RevokeDelegate => vec![
-                    token_ix::revoke(&token_program, &source, &depositor, &[])
-                        .map_err(|e| Self::setup_err("revoke-ix", e))?,
-                ],
-                Action::DelegateTransfer { amount } => {
-                    let to = delegate_dst.ok_or_else(|| {
-                        Self::setup_err("delegate-transfer", "no delegate account")
-                    })?;
-                    vec![h.transfer_checked_ix(&source, &mint, &to, &delegate, amount, decimals)?]
-                }
-                Action::PermanentDelegateDrain { amount } => {
-                    let to =
-                        issuer_dst.ok_or_else(|| Self::setup_err("drain", "no issuer account"))?;
-                    vec![h.transfer_checked_ix(&vault, &mint, &to, &issuer, amount, decimals)?]
-                }
-                Action::MismatchedDeposit { mismatch, amount } => vec![match mismatch {
-                    Mismatch::WrongMint => {
-                        deposit_ix(amount, other_mint.unwrap_or(mint), vault, token_program)
-                    }
-                    Mismatch::WrongVault => deposit_ix(amount, mint, attacker_dst, token_program),
-                    Mismatch::WrongTokenProgram => {
-                        deposit_ix(amount, mint, vault, solana_system_interface::program::ID)
-                    }
-                    // Deposits have no separate authority account; substitute the vault instead.
-                    Mismatch::WrongAuthority => {
-                        deposit_ix(amount, mint, attacker_dst, token_program)
-                    }
-                }],
-                Action::MismatchedWithdraw { mismatch } => vec![match mismatch {
-                    Mismatch::WrongMint => withdraw_ix(WithdrawAccounts {
-                        mint: other_mint.unwrap_or(mint),
-                        ..base_w
-                    }),
-                    Mismatch::WrongVault => withdraw_ix(WithdrawAccounts {
-                        vault: attacker_dst,
-                        ..base_w
-                    }),
-                    Mismatch::WrongTokenProgram => withdraw_ix(WithdrawAccounts {
-                        token: solana_system_interface::program::ID,
-                        ..base_w
-                    }),
-                    Mismatch::WrongAuthority => withdraw_ix(WithdrawAccounts {
-                        auth: attacker,
-                        ..base_w
-                    }),
-                }],
-                Action::ReinitEscrow => vec![init.clone()],
-                Action::Generic { .. } => {
-                    return Err(ExecError::Setup {
-                        step: "escrow-action".into(),
-                        detail: "generic action is not valid on EscrowAdapter".into(),
-                    });
-                }
-            };
-            let before = snapshot(&h)?;
-            let rep = if ixs.len() == 1 {
-                h.execute_logged(&ixs[0])
-            } else {
-                h.execute_transaction_logged(&ixs)
-            };
-            let after = snapshot(&h)?;
-            trace.steps.push(StepRecord {
-                index,
-                action: *action,
-                before,
-                after,
-                status: match rep.error {
-                    None => StepStatus::Ok,
-                    Some(error) => StepStatus::Failed { error },
-                },
-                logs: rep.logs,
-                compute_units: rep.compute_units,
-                raw_before: None,
-                raw_after: None,
-                observation: None,
-            });
-        }
-        #[cfg(feature = "sbf-coverage")]
-        if coverage.is_some() {
-            trace.instruction_coverage = h.sbf_coverage().map(|collected| {
-                collected.to_observation(tokenscope_model::evidence_view::Evidence::Unavailable)
-            });
-        }
-        Ok(trace)
+        Ok((h, ctx, trace))
     }
 }

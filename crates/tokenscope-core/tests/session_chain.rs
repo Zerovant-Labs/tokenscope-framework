@@ -63,3 +63,65 @@ fn every_link_starts_from_the_previous_links_full_account_state() {
         .unwrap();
     }
 }
+
+#[test]
+fn an_escrow_session_keeps_every_account_across_links() {
+    use tokenscope_adapter::{EscrowAdapter, EscrowFlavor};
+    use tokenscope_core::chain::{EscrowSessionStep, run_escrow_session_chain};
+    use tokenscope_model::Action;
+    let scenario = tokenscope_scenarios::builtin_suite("demo-escrow-vulnerable")
+        .into_iter()
+        .find(|s| s.initial_balance >= 1_000)
+        .unwrap();
+    let adapter = EscrowAdapter::with_program_dir(EscrowFlavor::Vulnerable, programs());
+    let steps = vec![
+        EscrowSessionStep {
+            label: "deposit".into(),
+            actions: vec![Action::Deposit { amount: 300 }],
+        },
+        EscrowSessionStep {
+            label: "deposit-again".into(),
+            actions: vec![Action::Deposit { amount: 200 }],
+        },
+        EscrowSessionStep {
+            label: "withdraw".into(),
+            actions: vec![Action::Withdraw],
+        },
+    ];
+    let mut session = adapter.open_session(&scenario).unwrap();
+    let initial = session.state_digest();
+    let chain = run_escrow_session_chain(&mut session, &steps);
+    assert_eq!(chain.links.len(), 3, "{:?}", chain.stopped);
+    assert!(chain.fully_carried());
+    assert_eq!(chain.links[0].state_before_sha256, initial);
+    assert!(
+        chain
+            .links
+            .iter()
+            .all(|l| l.state_before_sha256 != l.state_after_sha256)
+    );
+    // The second deposit saw the first one's vault, not a fresh escrow: the vault holds both.
+    let trace = session.trace();
+    assert_eq!(trace.steps.len(), 3);
+    assert!(
+        trace.steps[1].before.vault_amount > 0,
+        "the vault kept the first deposit"
+    );
+    assert_eq!(
+        trace.steps[1].before.vault_amount,
+        trace.steps[0].after.vault_amount
+    );
+    // A fresh session starts over, and the whole chain reproduces.
+    let mut again = adapter.open_session(&scenario).unwrap();
+    assert_eq!(run_escrow_session_chain(&mut again, &steps), chain);
+    if let Some(dir) = std::env::var_os("TOKENSCOPE_WRITE_EXAMPLES") {
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("escrow-session-chain.json"),
+            format!("{}\n", chain.to_json()),
+        )
+        .unwrap();
+    }
+    println!("{}", chain.render());
+}

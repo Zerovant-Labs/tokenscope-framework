@@ -27,9 +27,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tokenscope_model::RunRecord;
+use tokenscope_invariants::PropertyRequirements;
 use tokenscope_model::Scenario;
 use tokenscope_model::surface::{SURFACE_VERSION, printable};
+use tokenscope_model::{RequiredPropertyEvidence, RunRecord};
 
 use crate::{Engine, MAX_CAMPAIGN_JOBS};
 
@@ -47,11 +48,23 @@ pub struct WorkerRequest {
     /// Use the extended invariant set.
     #[serde(default)]
     pub extended_invariants: bool,
+    /// Required-property declaration the worker's engine evaluates, so its run carries the
+    /// evidence.
+    #[serde(default)]
+    pub property_requirements: Option<PropertyRequirements>,
 }
 
 impl WorkerRequest {
     /// The engine this request describes.
     pub fn engine(&self) -> Engine {
+        let engine = self.base_engine();
+        match &self.property_requirements {
+            Some(requirements) => engine.with_property_requirements(requirements.clone()),
+            None => engine,
+        }
+    }
+
+    fn base_engine(&self) -> Engine {
         match (&self.program_dir, self.extended_invariants) {
             (None, false) => Engine::new(),
             (None, true) => Engine::with_extended_invariants(),
@@ -156,6 +169,8 @@ pub struct ProcessRunner {
     pub extended_invariants: bool,
     /// Operating-system limits for every worker.
     pub resources: ResourceLimits,
+    /// Required-property declaration sent to every worker with its scenario.
+    pub property_requirements: Option<PropertyRequirements>,
     enforcement: std::sync::Arc<Mutex<std::collections::BTreeMap<String, String>>>,
 }
 
@@ -213,6 +228,11 @@ pub trait ScenarioWorker: Sync {
         ResourceLimits::default()
     }
 
+    /// The required-property declaration the workers evaluate, if any.
+    fn property_requirements(&self) -> Option<PropertyRequirements> {
+        None
+    }
+
     /// Per limit (`memory`, `cpu`, `processes`), what the workers reported ([`LimitStatus`]).
     fn limit_enforcement(&self) -> std::collections::BTreeMap<String, String> {
         std::collections::BTreeMap::new()
@@ -233,6 +253,10 @@ impl ScenarioWorker for ProcessRunner {
         self.resources
     }
 
+    fn property_requirements(&self) -> Option<PropertyRequirements> {
+        self.property_requirements.clone()
+    }
+
     fn limit_enforcement(&self) -> std::collections::BTreeMap<String, String> {
         self.enforcement
             .lock()
@@ -250,6 +274,7 @@ impl ProcessRunner {
             program_dir: None,
             extended_invariants: false,
             resources: ResourceLimits::default(),
+            property_requirements: None,
             enforcement: Default::default(),
         }
     }
@@ -287,6 +312,7 @@ impl ProcessRunner {
             scenario: scenario.clone(),
             program_dir: self.program_dir.clone(),
             extended_invariants: self.extended_invariants,
+            property_requirements: self.property_requirements.clone(),
         })
         .map_err(|e| WorkerFailure::StartFailed {
             reason: e.to_string(),
@@ -478,7 +504,7 @@ pub enum ProcessSlot {
 }
 
 /// The result of an isolated run, slots in scenario order.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct IsolatedRun {
     /// One slot per scenario.
     pub slots: Vec<ProcessSlot>,
@@ -488,6 +514,8 @@ pub struct IsolatedRun {
     pub limits: WorkerLimits,
     /// The operating-system limits that were requested.
     pub resources: ResourceLimits,
+    /// The required-property declaration the workers evaluated, if any.
+    pub requirements: Option<PropertyRequirements>,
     /// Per limit, what the workers reported (see [`LimitStatus`]). Empty when none was requested.
     pub enforcement: std::collections::BTreeMap<String, String>,
 }
@@ -651,6 +679,7 @@ pub fn run_isolated_with<W: ScenarioWorker>(
         cancelled: cancelled.load(Ordering::Relaxed),
         limits,
         resources: runner.resource_limits(),
+        requirements: runner.property_requirements(),
         enforcement: runner.limit_enforcement(),
     }
 }
@@ -700,6 +729,15 @@ pub enum WorkerRunSlot {
         attempts: u8,
         /// Read from the journal instead of executed.
         resumed: bool,
+        /// The worker's required-property evidence: applicability, observed verdicts per
+        /// required position, exclusions and the declaration binding. Absent when no declaration
+        /// was sent or the run produced none (see `property_evidence`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_property_evidence: Option<RequiredPropertyEvidence>,
+        /// `evaluated`, `not_in_scope` (the declaration does not name this scenario),
+        /// `unavailable` (the run produced no trace) or absent when no declaration was sent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        property_evidence: Option<String>,
     },
     /// The worker failed on every attempt or was killed.
     Interrupted {
@@ -709,12 +747,32 @@ pub enum WorkerRunSlot {
         attempts: u8,
         /// The cause the parent established.
         failure: WorkerFailure,
+        /// `not_evaluated_interrupted` when a declaration was sent, otherwise absent. The
+        /// required properties for this scenario have no evidence: it is incomplete, not held.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        property_evidence: Option<String>,
     },
     /// Cancellation arrived before this scenario started.
     NotStarted {
         /// Scenario ID.
         scenario_id: String,
+        /// `not_evaluated_not_started` when a declaration was sent, otherwise absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        property_evidence: Option<String>,
     },
+}
+
+/// The declaration a saved worker run evaluated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerRunRequirements {
+    /// Declaration profile ID.
+    pub profile_id: String,
+    /// Declaration profile version.
+    pub profile_version: String,
+    /// Target the declaration applies to.
+    pub target: String,
+    /// Required properties as `property_id@definition_version`, with positions, sorted.
+    pub properties: Vec<String>,
 }
 
 /// A saved `tokenscope.worker-run` document (version 1): readable, checkable and renderable
@@ -735,6 +793,9 @@ pub struct WorkerRun {
     pub cancelled: bool,
     /// The limits used.
     pub limits: WorkerRunLimits,
+    /// The required-property declaration the workers evaluated. Absent when none was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property_requirements: Option<WorkerRunRequirements>,
     /// One entry per scenario, in order.
     pub slots: Vec<WorkerRunSlot>,
 }
@@ -749,20 +810,39 @@ fn enforcement_of(run: &IsolatedRun, name: &str, requested: bool) -> String {
 
 impl From<&IsolatedRun> for WorkerRun {
     fn from(run: &IsolatedRun) -> Self {
+        let declared = run.requirements.as_ref();
         let slots: Vec<WorkerRunSlot> = run
             .slots
             .iter()
             .map(|slot| match slot {
                 ProcessSlot::Completed {
-                    run,
+                    run: record,
                     attempts,
                     resumed,
-                } => WorkerRunSlot::Completed {
-                    scenario_id: run.scenario_id.clone(),
-                    outcome: run.outcome,
-                    attempts: *attempts,
-                    resumed: *resumed,
-                },
+                } => {
+                    let evidence = record
+                        .trace
+                        .as_ref()
+                        .and_then(|t| t.required_property_evidence.clone());
+                    let state = declared.map(|d| {
+                        if evidence.is_some() {
+                            "evaluated"
+                        } else if !d.covers_scenario(&record.scenario_id) {
+                            "not_in_scope"
+                        } else {
+                            "unavailable"
+                        }
+                        .to_string()
+                    });
+                    WorkerRunSlot::Completed {
+                        scenario_id: record.scenario_id.clone(),
+                        outcome: record.outcome,
+                        attempts: *attempts,
+                        resumed: *resumed,
+                        required_property_evidence: evidence,
+                        property_evidence: state,
+                    }
+                }
                 ProcessSlot::Interrupted {
                     scenario_id,
                     attempts,
@@ -771,9 +851,11 @@ impl From<&IsolatedRun> for WorkerRun {
                     scenario_id: scenario_id.clone(),
                     attempts: *attempts,
                     failure: failure.clone(),
+                    property_evidence: declared.map(|_| "not_evaluated_interrupted".to_string()),
                 },
                 ProcessSlot::NotStarted { scenario_id } => WorkerRunSlot::NotStarted {
                     scenario_id: scenario_id.clone(),
+                    property_evidence: declared.map(|_| "not_evaluated_not_started".to_string()),
                 },
             })
             .collect();
@@ -811,6 +893,33 @@ impl From<&IsolatedRun> for WorkerRun {
                 .map(|(name, requested)| (name.to_string(), enforcement_of(run, name, requested)))
                 .collect(),
             },
+            property_requirements: declared.map(|d| {
+                let (profile_id, profile_version) = d.profile();
+                let mut properties: Vec<String> = d
+                    .properties()
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{}@{} positions {:?}{}",
+                            p.property_id,
+                            p.definition_version,
+                            p.step_positions,
+                            if p.allow_inapplicable {
+                                " (inapplicable allowed)"
+                            } else {
+                                ""
+                            }
+                        )
+                    })
+                    .collect();
+                properties.sort();
+                WorkerRunRequirements {
+                    profile_id: profile_id.to_string(),
+                    profile_version: profile_version.to_string(),
+                    target: d.target().to_string(),
+                    properties,
+                }
+            }),
             slots,
         }
     }
@@ -879,26 +988,36 @@ impl WorkerRun {
                 WorkerRunSlot::Completed {
                     scenario_id,
                     resumed,
+                    property_evidence,
                     ..
                 } => {
                     out.push_str(&format!(
-                        "  {} completed{}\n",
+                        "  {} completed{}{}\n",
                         printable(scenario_id),
-                        if *resumed { " (resumed)" } else { "" }
+                        if *resumed { " (resumed)" } else { "" },
+                        property_evidence
+                            .as_ref()
+                            .map(|e| format!(", property evidence {e}"))
+                            .unwrap_or_default()
                     ));
                 }
                 WorkerRunSlot::Interrupted {
                     scenario_id,
                     failure,
                     attempts,
+                    property_evidence,
                 } => {
                     out.push_str(&format!(
-                        "  {} interrupted: {} after {attempts} attempt(s)\n",
+                        "  {} interrupted: {} after {attempts} attempt(s){}\n",
                         printable(scenario_id),
-                        failure.label()
+                        failure.label(),
+                        property_evidence
+                            .as_ref()
+                            .map(|e| format!(", property evidence {e}"))
+                            .unwrap_or_default()
                     ));
                 }
-                WorkerRunSlot::NotStarted { scenario_id } => {
+                WorkerRunSlot::NotStarted { scenario_id, .. } => {
                     out.push_str(&format!("  {} not started\n", printable(scenario_id)));
                 }
             }

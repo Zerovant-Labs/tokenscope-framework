@@ -1933,7 +1933,7 @@ impl Invariant for BuiltinInvariant {
 }
 
 /// One campaign registry requirement at explicit zero-based trace positions.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RequiredProperty {
     /// Exact invariant ID in the campaign registry namespace.
     pub property_id: String,
@@ -1946,7 +1946,7 @@ pub struct RequiredProperty {
 }
 
 /// An explicit versioned declaration for runs matching a target and observation model.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PropertyRequirements {
     profile_id: String,
     profile_version: String,
@@ -1958,7 +1958,7 @@ pub struct PropertyRequirements {
 }
 
 /// What a declaration read from bytes says about identity.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct DeclaredIdentity {
     sha256: String,
     target: ProfileTarget,
@@ -1978,6 +1978,25 @@ impl PropertyRequirements {
         let profile_id = profile_id.into();
         let profile_version = profile_version.into();
         let target = target.into();
+        Self::check_fields(&profile_id, &profile_version, &target, &properties)?;
+        Ok(Self {
+            profile_id,
+            profile_version,
+            target,
+            model,
+            scenario_ids: None,
+            properties,
+            declaration: None,
+        })
+    }
+
+    fn check_fields(
+        profile_id: &str,
+        profile_version: &str,
+        target: &str,
+        properties: &[RequiredProperty],
+    ) -> Result<(), ModelError> {
+        let (profile_id, profile_version, target) = (profile_id, profile_version, target);
         if [&profile_id, &profile_version, &target]
             .iter()
             .any(|field| field.trim().is_empty())
@@ -1988,7 +2007,7 @@ impl PropertyRequirements {
             ));
         }
         let mut identities = BTreeSet::new();
-        for property in &properties {
+        for property in properties {
             if property.property_id.trim().is_empty()
                 || property.definition_version.trim().is_empty()
                 || property.step_positions.is_empty()
@@ -2010,15 +2029,50 @@ impl PropertyRequirements {
                 ));
             }
         }
-        Ok(Self {
-            profile_id,
-            profile_version,
-            target,
-            model,
-            scenario_ids: None,
-            properties,
-            declaration: None,
-        })
+        Ok(())
+    }
+
+    /// The requirements as a JSON document, for a worker process to read with
+    /// [`from_json`](Self::from_json). The declared identity digests travel with it.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("requirements serialize")
+    }
+
+    /// Read requirements written by [`to_json`](Self::to_json). The same checks as
+    /// [`new`](Self::new) apply, so a document that could not have been constructed is refused.
+    pub fn from_json(text: &str) -> Result<Self, ModelError> {
+        let requirements: Self = serde_json::from_str(text)
+            .map_err(|e| ModelError::Malformed(format!("property requirements: {e}")))?;
+        Self::check_fields(
+            &requirements.profile_id,
+            &requirements.profile_version,
+            &requirements.target,
+            &requirements.properties,
+        )?;
+        Ok(requirements)
+    }
+
+    /// The declaration's profile ID and version.
+    pub fn profile(&self) -> (&str, &str) {
+        (&self.profile_id, &self.profile_version)
+    }
+
+    /// The target the requirements apply to.
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
+    /// Whether the declaration applies to `scenario_id` (a declaration without a scenario list
+    /// applies to every scenario of its target and model).
+    pub fn covers_scenario(&self, scenario_id: &str) -> bool {
+        self.scenario_ids
+            .as_ref()
+            .is_none_or(|ids| ids.contains(scenario_id))
+    }
+
+    /// The required properties.
+    pub fn properties(&self) -> &[RequiredProperty] {
+        &self.properties
     }
 
     /// Record a PROFILE-1 campaign declaration only for its named scenarios.
