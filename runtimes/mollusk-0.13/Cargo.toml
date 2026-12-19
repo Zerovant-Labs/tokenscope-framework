@@ -1,0 +1,16 @@
+# An isolated workspace with its own lock file: an older, real runtime to compare against. Nothing in
+# the product workspace depends on it, and it changes neither the root Cargo.lock nor what is linked.
+[workspace]
+
+[package]
+name = "tokenscope-runtime-mollusk-013"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+mollusk-svm = "=0.13.4"
+solana-account = "3"
+solana-instruction = "3"
+solana-pubkey = "4"
+solana-system-interface = { version = "3", features = ["bincode"] }

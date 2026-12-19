@@ -1,0 +1,276 @@
+{
+  "fixtures": [
+    {
+      "cases": [
+        {
+          "case": "mint-mode0-amount5",
+          "comparison": {
+            "differences": [
+              "version",
+              "lock"
+            ],
+            "result": "incomparable"
+          },
+          "mollusk_0_13_4": {
+            "compute_units": 134,
+            "observed": "success|issued=5|reported=5"
+          },
+          "observed_equal": true,
+          "pinned_0_16_2": {
+            "compute_units": 134,
+            "observed": "success|issued=5|reported=5"
+          }
+        },
+        {
+          "case": "mint-mode1-amount5",
+          "comparison": {
+            "differences": [
+              "version",
+              "lock"
+            ],
+            "result": "incomparable"
+          },
+          "mollusk_0_13_4": {
+            "compute_units": 134,
+            "observed": "success|issued=5|reported=5"
+          },
+          "observed_equal": true,
+          "pinned_0_16_2": {
+            "compute_units": 134,
+            "observed": "success|issued=5|reported=5"
+          }
+        },
+        {
+          "case": "mint-mode1-amount16",
+          "comparison": {
+            "differences": [
+              "version",
+              "lock"
+            ],
+            "result": "incomparable"
+          },
+          "mollusk_0_13_4": {
+            "compute_units": 134,
+            "observed": "success|issued=16|reported=16"
+          },
+          "observed_equal": true,
+          "pinned_0_16_2": {
+            "compute_units": 134,
+            "observed": "success|issued=16|reported=16"
+          }
+        },
+        {
+          "case": "amount-zero-rejected",
+          "comparison": {
+            "differences": [
+              "version",
+              "lock"
+            ],
+            "result": "incomparable"
+          },
+          "mollusk_0_13_4": {
+            "compute_units": 52,
+            "observed": "Failure(InvalidInstructionData)|issued=0|reported=0"
+          },
+          "observed_equal": true,
+          "pinned_0_16_2": {
+            "compute_units": 52,
+            "observed": "Failure(InvalidInstructionData)|issued=0|reported=0"
+          }
+        },
+        {
+          "case": "amount-over-limit-rejected",
+          "comparison": {
+            "differences": [
+              "version",
+              "lock"
+            ],
+            "result": "incomparable"
+          },
+          "mollusk_0_13_4": {
+            "compute_units": 52,
+            "observed": "Failure(InvalidInstructionData)|issued=0|reported=0"
+          },
+          "observed_equal": true,
+          "pinned_0_16_2": {
+            "compute_units": 52,
+            "observed": "Failure(InvalidInstructionData)|issued=0|reported=0"
+          }
+        }
+      ],
+      "fixture": "demo_share_ledger_corrected.so",
+      "fixture_sha256": "13d01bbaf625c734e2a3b3e04d2934c3d4918b3ce15c5a063fe13cf752d8f75a"
+    },
+    {
+      "cases": [
+        {
+          "case": "mint-mode0-amount5",
+          "comparison": {
+            "differences": [
+              "version",
+              "lock"
+            ],
+            "result": "incomparable"
+          },
+          "mollusk_0_13_4": {
+            "compute_units": 139,
+            "observed": "success|issued=5|reported=5"
+          },
+          "observed_equal": true,
+          "pinned_0_16_2": {
+            "compute_units": 139,
+            "observed": "success|issued=5|reported=5"
+          }
+        },
+        {
+          "case": "mint-mode1-amount5",
+          "comparison": {
+            "differences": [
+              "version",
+              "lock"
+            ],
+            "result": "incomparable"
+          },
+          "mollusk_0_13_4": {
+            "compute_units": 138,
+            "observed": "success|issued=5|reported=6"
+          },
+          "observed_equal": true,
+          "pinned_0_16_2": {
+            "compute_units": 138,
+            "observed": "success|issued=5|reported=6"
+          }
+        },
+        {
+          "case": "mint-mode1-amount16",
+          "comparison": {
+            "differences": [
+              "version",
+              "lock"
+            ],
+            "result": "incomparable"
+          },
+          "mollusk_0_13_4": {
+            "compute_units": 138,
+            "observed": "success|issued=16|reported=17"
+          },
+          "observed_equal": true,
+          "pinned_0_16_2": {
+            "compute_units": 138,
+            "observed": "success|issued=16|reported=17"
+          }
+        },
+        {
+          "case": "amount-zero-rejected",
+          "comparison": {
+            "differences": [
+              "version",
+              "lock"
+            ],
+            "result": "incomparable"
+          },
+          "mollusk_0_13_4": {
+            "compute_units": 52,
+            "observed": "Failure(InvalidInstructionData)|issued=0|reported=0"
+          },
+          "observed_equal": true,
+          "pinned_0_16_2": {
+            "compute_units": 52,
+            "observed": "Failure(InvalidInstructionData)|issued=0|reported=0"
+          }
+        },
+        {
+          "case": "amount-over-limit-rejected",
+          "comparison": {
+            "differences": [
+              "version",
+              "lock"
+            ],
+            "result": "incomparable"
+          },
+          "mollusk_0_13_4": {
+            "compute_units": 52,
+            "observed": "Failure(InvalidInstructionData)|issued=0|reported=0"
+          },
+          "observed_equal": true,
+          "pinned_0_16_2": {
+            "compute_units": 52,
+            "observed": "Failure(InvalidInstructionData)|issued=0|reported=0"
+          }
+        }
+      ],
+      "fixture": "demo_share_ledger_faulty.so",
+      "fixture_sha256": "94cb4d1d0367f8501b695f350792af05c09a14b87919a7eb34f5e97a3480f77c"
+    }
+  ],
+  "note": "Every comparison is incomparable (version and lock differ). Observed equality is an observation on these cases, not parity.",
+  "runtimes": {
+    "pinned": {
+      "features": [
+        "abort_on_invalid_curve=true",
+        "account_data_direct_mapping=true",
+        "alt_bn128_little_endian=true",
+        "blake3_syscall_enabled=true",
+        "block_revenue_sharing=true",
+        "bls_pubkey_management_in_vote_account=true",
+        "commission_rate_in_basis_points=true",
+        "create_account_allow_prefund=true",
+        "curve25519_syscall_enabled=true",
+        "custom_commission_collector=true",
+        "define_ltds_fee_only_semantics=true",
+        "delay_commission_updates=true",
+        "deplete_cu_meter_on_vm_failure=true",
+        "deprecate_legacy_vote_ixs=true",
+        "direct_account_pointers_in_program_input=true",
+        "disable_fees_sysvar=true",
+        "disable_sbpf_v0_execution=true",
+        "disable_sbpf_v0_v1_v2_deployment=true",
+        "disable_zk_elgamal_proof_program=true",
+        "enable_alt_bn128_compression_syscall=true",
+        "enable_alt_bn128_g2_syscalls=true",
+        "enable_alt_bn128_syscall=true",
+        "enable_big_mod_exp_syscall=true",
+        "enable_bls12_381_syscall=true",
+        "enable_bpf_loader_set_authority_checked_ix=true",
+        "enable_get_epoch_stake_syscall=true",
+        "enable_poseidon_syscall=true",
+        "enable_sha512_syscall=true",
+        "fix_alt_bn128_multiplication_input_length=true",
+        "fix_alt_bn128_pairing_length_check=true",
+        "formalize_loaded_transaction_data_size=true",
+        "get_sysvar_syscall_enabled=true",
+        "increase_cpi_account_info_limit=true",
+        "increase_tx_account_lock_limit=true",
+        "last_restart_slot_sysvar=true",
+        "loader_v3_minimum_extend_program_size=true",
+        "move_precompile_verification_to_svm=true",
+        "move_stake_and_move_lamports_ixs=true",
+        "poseidon_enforce_padding=true",
+        "raise_cpi_nesting_limit_to_8=true",
+        "reenable_sbpf_v0_execution=true",
+        "reenable_zk_elgamal_proof_program=true",
+        "relax_fee_payer_constraint=true",
+        "relax_post_exec_min_balance_check=true",
+        "remaining_compute_units_syscall_enabled=true",
+        "remove_bpf_loader_incorrect_program_id=true",
+        "simplify_alt_bn128_syscall_error_codes=true",
+        "solana-program-runtime@4.3.2",
+        "solana-sbpf@0.23.0",
+        "syscall_parameter_address_restrictions=true",
+        "virtual_address_space_adjustments=true",
+        "vote_account_initialize_v2=true"
+      ],
+      "lock_sha256": "f0799dee8a7d95c9aebd04fb30bafc88d4f3087dea16e70d901d124afe38415d",
+      "name": "mollusk-svm",
+      "schema_version": 1,
+      "version": "0.16.2"
+    },
+    "second": {
+      "lock_sha256": "b05aa905b21ac2a098cf2322a86ad777df63cc88e9b31bd67a1fcb7ed94551be",
+      "name": "mollusk-svm",
+      "runner_binary_sha256": "a35b99dd158ce83bddda2e01e50d8c75acd000f931226b94d942085c8a47f4ff",
+      "version": "0.13.4"
+    }
+  },
+  "schema_version": 1
+}

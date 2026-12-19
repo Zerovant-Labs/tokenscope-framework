@@ -29,8 +29,13 @@ A different runtime version with equal outcomes is `incomparable`.
 
 ## Not proven, and an external dependency
 
-* **Historical runtimes are not compared.** Only one runtime graph is built and measured. A real historical comparison
-  needs older Mollusk or program-runtime builds, which is a dependency and lock change recorded here as an external
-  dependency and not made. The comparison accepts any identity pair, so recorded evidence from such a build can be
-  compared when it exists.
+* **One historical runtime is compared, on one fixture.** `runtimes/mollusk-0.13` is an isolated workspace (its own
+  `Cargo.lock`, not a member of the product workspace, nothing in the product lock changed) that builds Mollusk 0.13.4
+  and runs the owned share-ledger fixture. `crates/tokenscope-adapter/tests/runtime_comparison_real.rs` (ignored by
+  default, it builds that workspace) runs five cases on both runtimes and relates them. Every case is `incomparable`
+  (version and lock differ). The outcomes and compute units observed on the two runtimes were equal on all ten
+  fixture/case pairs, and that is recorded as an observation on these cases only, never as parity. The evidence, with
+  versions, lock digests, fixture digests and the runner binary digest, is
+  `fixtures/runtime-comparison/share-ledger-mollusk-0.16.2-vs-0.13.4.json`. Other workloads, other runtimes and
+  Token-2022 on 0.13.4 are not compared.
 * The E12 matrix still lists other Mollusk, compiler and feature-set revisions as unmeasured.
