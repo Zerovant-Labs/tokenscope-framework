@@ -247,11 +247,6 @@ fn a_saved_worker_run_reads_back_and_renders() {
         None,
     );
     let document = run.to_json();
-    if let Some(dir) = std::env::var_os("TOKENSCOPE_WRITE_EXAMPLES") {
-        let dir = PathBuf::from(dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("worker-run.json"), format!("{document}\n")).unwrap();
-    }
     let read = WorkerRun::parse(&document).unwrap();
     assert_eq!(read, run.to_document());
     assert_eq!((read.scenarios, read.completed, read.incomplete), (8, 4, 4));
@@ -394,4 +389,104 @@ fn scaling() {
         results[0].as_secs_f64() / results[1].as_secs_f64(),
         results[0].as_secs_f64() / results[2].as_secs_f64()
     );
+}
+
+fn requirements() -> tokenscope_invariants::PropertyRequirements {
+    use tokenscope_invariants::{ACCT_001, PropertyRequirements, RequiredProperty};
+    use tokenscope_model::ObservationModel;
+    PropertyRequirements::new(
+        "worker-evidence",
+        "1",
+        TARGET,
+        ObservationModel::Escrow,
+        vec![RequiredProperty {
+            property_id: ACCT_001.id.into(),
+            definition_version: "tokenscope-framework/escrow/v1".into(),
+            // Position 7 does not exist in the short scenarios: the record must say so.
+            step_positions: vec![0, 7],
+            allow_inapplicable: true,
+        }],
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_worker_run_carries_property_evidence_for_every_state() {
+    use tokenscope_core::isolated::{WorkerRun, WorkerRunSlot};
+    let dir = tempfile::tempdir().unwrap();
+    let s = scenarios();
+    let mut runner = faulty(dir.path());
+    runner.property_requirements = Some(requirements());
+    let run = run_isolated_processes(&runner, &s, limits(2), &AtomicBool::new(false), None);
+    let doc = run.to_document();
+    let declared = doc
+        .property_requirements
+        .as_ref()
+        .expect("declaration recorded");
+    assert_eq!(
+        (declared.profile_id.as_str(), declared.target.as_str()),
+        ("worker-evidence", TARGET)
+    );
+    let mut evaluated = 0;
+    let mut incomplete_positions = 0;
+    for slot in &doc.slots {
+        match slot {
+            WorkerRunSlot::Completed {
+                required_property_evidence,
+                property_evidence,
+                ..
+            } => {
+                assert_eq!(property_evidence.as_deref(), Some("evaluated"));
+                let evidence = required_property_evidence.as_ref().expect("evidence");
+                assert_eq!(evidence.profile_id, "worker-evidence");
+                assert_eq!(evidence.properties.len(), 1);
+                // Each required position has an explicit outcome, never silence.
+                assert_eq!(evidence.properties[0].positions.len(), 2);
+                if !evidence.properties[0].is_complete() {
+                    incomplete_positions += 1;
+                }
+                evaluated += 1;
+            }
+            WorkerRunSlot::Interrupted {
+                property_evidence, ..
+            } => {
+                assert_eq!(
+                    property_evidence.as_deref(),
+                    Some("not_evaluated_interrupted")
+                );
+            }
+            WorkerRunSlot::NotStarted { .. } => unreachable!("not cancelled"),
+        }
+    }
+    assert_eq!(evaluated, 4);
+    assert!(
+        incomplete_positions > 0,
+        "the missing position is reported as incomplete"
+    );
+    // Round trip, and the evidence is the same one an in-process engine produces.
+    let read = WorkerRun::parse(&doc.to_json()).unwrap();
+    assert_eq!(read, doc);
+    let reference = Engine::with_program_dir(programs()).with_property_requirements(requirements());
+    for (scenario, slot) in s.iter().zip(&run.slots) {
+        if let ProcessSlot::Completed { run, .. } = slot {
+            assert_eq!(
+                serde_json::to_string(run.as_ref()).unwrap(),
+                serde_json::to_string(&reference.run_scenario(scenario)).unwrap()
+            );
+        }
+    }
+    // Cancelled before start: every slot says its properties were not evaluated.
+    let cancelled = run_isolated_processes(&runner, &s, limits(1), &AtomicBool::new(true), None);
+    for slot in &cancelled.to_document().slots {
+        assert!(
+            matches!(slot, WorkerRunSlot::NotStarted { property_evidence, .. }
+            if property_evidence.as_deref() == Some("not_evaluated_not_started"))
+        );
+    }
+    if let Some(dir) = std::env::var_os("TOKENSCOPE_WRITE_EXAMPLES") {
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("worker-run.json"), format!("{}\n", doc.to_json())).unwrap();
+    }
+    println!("{}", read.render());
 }
