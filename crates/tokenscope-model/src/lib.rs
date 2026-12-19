@@ -15,6 +15,7 @@ mod reference;
 pub mod runtime_comparison;
 pub mod runtime_identity;
 mod scenario;
+pub mod surface;
 pub mod trace;
 
 pub use campaign::{Campaign, RunRecord, Totals};
