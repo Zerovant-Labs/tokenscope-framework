@@ -227,3 +227,21 @@ fn the_share_ledger_fixture_is_compared_across_two_real_runtimes() {
         std::fs::write(path, text).unwrap();
     }
 }
+
+/// The saved surface inputs (`tokenscope capabilities runtimes FILE`) parse and are incomparable.
+#[test]
+fn the_saved_surface_inputs_are_incomparable() {
+    for flavor in ["corrected", "faulty"] {
+        let path = root().join(format!("fixtures/runtime-comparison/surface-{flavor}.json"));
+        let doc: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let side = |s: &str| {
+            let id: RuntimeIdentity = serde_json::from_value(doc[s]["runtime"].clone()).unwrap();
+            (id, doc[s]["outcome"].as_str().unwrap().to_string())
+        };
+        let (left, right) = (side("left"), side("right"));
+        assert!(matches!(
+            compare_outcomes((&left.0, &left.1), (&right.0, &right.1)),
+            CrossRuntimeComparison::Incomparable { .. }
+        ));
+    }
+}
