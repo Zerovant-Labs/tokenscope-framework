@@ -4,6 +4,7 @@
 //! defines serializable, validated data.
 
 mod campaign;
+pub mod campaign_analysis;
 pub mod compatibility_profile;
 mod corpus;
 mod error;

@@ -114,6 +114,9 @@ pub fn default_program_dir() -> PathBuf {
 pub struct EscrowAdapter {
     flavor: EscrowFlavor,
     program_dir: PathBuf,
+    /// Maximum unique instruction locations to retain per run, when coverage is collected.
+    #[cfg(feature = "sbf-coverage")]
+    coverage_limit: Option<std::num::NonZeroUsize>,
 }
 
 /// A built-in escrow and any required hook, snapshotted for campaign execution.
@@ -165,6 +168,7 @@ impl PreparedEscrow {
                 })
             },
             || self.lock_sha256.unwrap_or("unavailable").to_owned(),
+            None,
         )
     }
 }
@@ -175,6 +179,8 @@ impl EscrowAdapter {
         Self {
             flavor,
             program_dir: default_program_dir(),
+            #[cfg(feature = "sbf-coverage")]
+            coverage_limit: None,
         }
     }
 
@@ -183,7 +189,19 @@ impl EscrowAdapter {
         Self {
             flavor,
             program_dir: dir.into(),
+            #[cfg(feature = "sbf-coverage")]
+            coverage_limit: None,
         }
+    }
+
+    /// Collect the executed instruction locations of the escrow program on every run and attach
+    /// them to the trace as [`tokenscope_model::InstructionCoverageObservation`]. Locations beyond
+    /// `limit` are dropped and the record says so (`truncated`). Collection traces every
+    /// instruction, so it is slower than an uninstrumented run.
+    #[cfg(feature = "sbf-coverage")]
+    pub fn with_observed_coverage(mut self, limit: std::num::NonZeroUsize) -> Self {
+        self.coverage_limit = Some(limit);
+        self
     }
 
     /// The flavor this adapter runs.
@@ -226,6 +244,16 @@ impl EscrowAdapter {
     pub fn run(&self, scenario: &Scenario) -> Result<ExecutionTrace, ExecError> {
         self.flavor.validate_scenario(scenario)?;
         let elf = self.read_elf(self.flavor.elf_name())?;
+        #[cfg(feature = "sbf-coverage")]
+        let coverage = self.coverage_limit.map(|limit| {
+            (
+                self.program_dir
+                    .join(self.flavor.elf_name().trim_end_matches(".so")),
+                limit,
+            )
+        });
+        #[cfg(not(feature = "sbf-coverage"))]
+        let coverage = None;
         Self::run_loaded(
             scenario,
             self.flavor.program_id(),
@@ -233,6 +261,7 @@ impl EscrowAdapter {
             &sha256_hex(&elf),
             || self.read_elf(HOOK_ELF).map(Cow::Owned),
             runtime_dependency_lock_sha256,
+            coverage,
         )
     }
 
@@ -256,9 +285,26 @@ impl EscrowAdapter {
         elf_sha256: &str,
         hook_elf: impl FnOnce() -> Result<Cow<'elf, [u8]>, ExecError>,
         lock_sha256: impl FnOnce() -> String,
+        coverage: Option<(PathBuf, std::num::NonZeroUsize)>,
     ) -> Result<ExecutionTrace, ExecError> {
-        let mut h = Harness::new();
-        h.load_program(&program_id, elf);
+        #[cfg(feature = "sbf-coverage")]
+        let mut h = match &coverage {
+            Some((stem, limit)) => {
+                Harness::new_with_sbf_coverage(&program_id, &stem.to_string_lossy(), *limit)
+            }
+            None => {
+                let mut h = Harness::new();
+                h.load_program(&program_id, elf);
+                h
+            }
+        };
+        #[cfg(not(feature = "sbf-coverage"))]
+        let mut h = {
+            let _ = &coverage;
+            let mut h = Harness::new();
+            h.load_program(&program_id, elf);
+            h
+        };
 
         // Mint with the requested extensions, initialized by real instructions.
         let token_program = spl_token_2022_interface::id();
@@ -600,6 +646,12 @@ impl EscrowAdapter {
                 raw_before: None,
                 raw_after: None,
                 observation: None,
+            });
+        }
+        #[cfg(feature = "sbf-coverage")]
+        if coverage.is_some() {
+            trace.instruction_coverage = h.sbf_coverage().map(|collected| {
+                collected.to_observation(tokenscope_model::evidence_view::Evidence::Unavailable)
             });
         }
         Ok(trace)

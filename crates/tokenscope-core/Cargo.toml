@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Collect executed SBF instruction locations through the escrow adapter (`observed_engine`).
+sbf-coverage = ["tokenscope-adapter/sbf-coverage"]
+
 [dependencies]
 tokenscope-adapter = { path = "../tokenscope-adapter" }
 tokenscope-invariants = { path = "../tokenscope-invariants" }

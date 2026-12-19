@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Collect executed SBF instruction locations (see `EscrowAdapter::with_observed_coverage`).
+sbf-coverage = ["tokenscope-executor/sbf-coverage"]
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
