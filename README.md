@@ -49,6 +49,12 @@ verdicts. [Guide](docs/r3/f08.md). No command uses it yet.
 separate worker process. It checks signatures and blockhashes, and charges fees.
 [Guide](docs/r3/f04.md). No command uses it yet.
 
+## R3 / Campaigns
+
+`tokenscope_core::r3::feedback` runs campaign rounds, lets observed instruction
+locations choose later cases and keeps a bounded corpus. It never reports a
+coverage percentage. [Guide](docs/r3/f15.md). No command uses it yet.
+
 ## References
 
 - [Architecture and workspace crates](docs/architecture.md)

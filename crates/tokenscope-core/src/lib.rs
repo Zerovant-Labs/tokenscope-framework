@@ -38,6 +38,7 @@ pub mod corpus;
 pub mod isolated;
 #[cfg(feature = "sbf-coverage")]
 pub mod observed;
+pub mod r3;
 pub mod research;
 pub mod workers;
 
