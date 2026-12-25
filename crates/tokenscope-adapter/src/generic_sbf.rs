@@ -16,7 +16,7 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::{MAX_SEED_LEN, MAX_SEEDS, Pubkey};
 use tokenscope_executor::{
     AccountInspection, ExecError, Harness, MintExt, MintPlan, SvmSnapshot, derive_address,
-    sha256_hex, token_2022_elf_sha256,
+    r3::mollusk::program_invocations, sha256_hex, token_2022_elf_sha256,
 };
 use tokenscope_model::{
     Action, ExecutionProvenance, MintExtension, RawSnapshot, Scenario, StepObservation, StepStatus,
@@ -1079,47 +1079,7 @@ impl GenericSbfSession {
 
     /// Parse top-level and CPI program invocations from Agave/Mollusk runtime log lines.
     pub fn parse_program_invocations(&self, logs: &[String]) -> Vec<ObservedProgramInvocation> {
-        let mut invocations = Vec::new();
-        let mut stack: Vec<(String, usize)> = Vec::new();
-        for line in logs {
-            let Some(rest) = line.strip_prefix("Program ") else {
-                continue;
-            };
-            if let Some((pid, tail)) = rest.split_once(" invoke [")
-                && !pid.contains(' ')
-                && let Some(depth_str) = tail.strip_suffix(']')
-                && let Ok(depth) = depth_str.parse::<u32>()
-            {
-                let idx = invocations.len();
-                invocations.push(ObservedProgramInvocation {
-                    program_id: pid.to_string(),
-                    program_label: self.resolve_program_label(pid),
-                    depth,
-                    succeeded: false,
-                });
-                stack.push((pid.to_string(), idx));
-                continue;
-            }
-            if let Some(pid) = rest.strip_suffix(" success")
-                && !pid.contains(' ')
-            {
-                if let Some(pos) = stack.iter().rposition(|(p, _)| p == pid) {
-                    let (_, idx) = stack.remove(pos);
-                    invocations[idx].succeeded = true;
-                }
-                continue;
-            }
-            if let Some((pid, _)) = rest
-                .split_once(" failed:")
-                .or_else(|| rest.split_once(" failed "))
-                && !pid.contains(' ')
-                && let Some(pos) = stack.iter().rposition(|(p, _)| p == pid)
-            {
-                let (_, idx) = stack.remove(pos);
-                invocations[idx].succeeded = false;
-            }
-        }
-        invocations
+        program_invocations(logs, |pid| self.resolve_program_label(pid))
     }
 
     /// Execute one SBF instruction in the live SVM and capture objective before/after deltas.
