@@ -43,6 +43,10 @@ Assessment v2 projects saved campaign evidence into JSON, text, JUnit and SARIF
 data, with typed evidence needs, severity, confidence and explicit undecided
 verdicts. [Guide](docs/r3/f08.md). No command uses it yet.
 
+`tokenscope_adapter::r3::native` compares a serialized transaction with a declared signing intent for
+native programs, memo and associated token accounts, with no signing or network access.
+[Guide](docs/r3/f12.md). No command uses it yet.
+
 ## R3 / Transactions and reference
 
 `tokenscope_executor::r3::litesvm` runs signed legacy and v0 transactions on LiteSVM 0.15.2 in a
