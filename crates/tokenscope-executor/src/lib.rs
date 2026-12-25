@@ -9,6 +9,7 @@ mod extensions;
 mod forwarder;
 mod harness;
 mod hook;
+pub mod r3;
 
 pub use error::ExecError;
 pub use extensions::{
