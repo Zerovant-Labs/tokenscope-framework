@@ -14,6 +14,9 @@
 //! (every action amount, initial balance, fee basis points, maximum fee, decimals), drop mint
 //! extensions the failure does not need, and drop the transfer-fee extension.
 
+#[cfg(feature = "semantic-replay")]
+pub mod r3;
+
 use thiserror::Error;
 use tokenscope_model::{ModelError, Scenario, TransferFeeParams};
 

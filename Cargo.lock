@@ -3735,8 +3735,13 @@ name = "tokenscope-shrinker"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
+ "tokenscope-adapter",
  "tokenscope-model",
+ "tokenscope-scenarios",
+ "tokenscope-shrinker",
 ]
 
 [[package]]

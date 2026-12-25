@@ -113,6 +113,9 @@ and reports every property. A preset cannot supply code. [Guide](r3/f08.md)
 assignment and checkpoint. A case depends only on the plan, its position and its parent.
 [Guide](r3/f14.md)
 
+`tokenscope_shrinker::r3::semantic_replay` shrinks a scenario only while the same property violation
+replays and a control holds it. [Guide](r3/f17.md)
+
 The LiteSVM backend starts one worker process per session and exchanges length-prefixed EXEC-1
 envelopes with it. Worker output is untrusted. A crash, timeout or protocol error ends the session
 without an observation. The product workspace does not link LiteSVM. [Guide](r3/f04.md)

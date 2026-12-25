@@ -68,6 +68,10 @@ pack so far. [Guide](docs/r3/f24.md). No command uses it yet.
 locations choose later cases and keeps a bounded corpus. It never reports a
 coverage percentage. [Guide](docs/r3/f15.md). No command uses it yet.
 
+`tokenscope_shrinker::r3::semantic_replay` (feature `semantic-replay`) reduces a violating scenario
+only while its finding and a clean control stay the same. [Guide](docs/r3/f17.md). No command uses it
+yet.
+
 ## References
 
 - [Architecture and workspace crates](docs/architecture.md)
