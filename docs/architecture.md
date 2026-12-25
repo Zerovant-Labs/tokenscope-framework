@@ -109,6 +109,9 @@ the executor call boundary and cannot change a result. [Report guide](r3/f03.md)
 `tokenscope_adapter::r3::properties` reads property presets, evaluates them on decoded observations
 and reports every property. A preset cannot supply code. [Guide](r3/f08.md)
 
+`tokenscope_adapter::r3::native` decodes a serialized transaction and compares it with a declared
+signing intent. It executes nothing. [Guide](r3/f12.md)
+
 `tokenscope_scenarios::r3::campaign_v1` holds the CAMPAIGN-1 records: plan, round, results, corpus,
 assignment and checkpoint. A case depends only on the plan, its position and its parent.
 [Guide](r3/f14.md)

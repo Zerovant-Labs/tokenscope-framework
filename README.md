@@ -49,6 +49,10 @@ authority contracts with it. [Guide](docs/r3/f09.md).
 `tokenscope_adapter::r3::onboarding` assesses those properties on a TARGET-1 target with source, as a
 binary or without an IDL, and lists what a missing declaration leaves out ([guide](docs/r3/f13.md)).
 
+`tokenscope_adapter::r3::native` compares a serialized transaction with a declared signing intent for
+native programs, memo and associated token accounts, with no signing or network access.
+[Guide](docs/r3/f12.md). No command uses it yet.
+
 ## R3 / Transactions and reference
 
 `tokenscope_executor::r3::litesvm` runs signed legacy and v0 transactions on LiteSVM 0.15.2 in a
