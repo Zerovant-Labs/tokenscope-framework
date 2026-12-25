@@ -23,5 +23,8 @@ Notes for consumers of the Framework crates. Earlier changes are in the Git hist
 - Add the TOKEN-1 contract and `tokenscope_executor::r3::token_inventory`: pinned extension
   inventory, legacy lifecycle evidence and compatibility disposition. PROFILE-1 is unchanged.
   [Guide](docs/r3/f19.md)
+- Add `tokenscope_invariants::r3::accounts`, behind the new `r3` feature: declared account and
+  authority contracts with PROPERTY-1 verdicts. v1 invariants are unchanged.
+  [Guide](docs/r3/f09.md)
 - Add the PACK-1 contract and `tokenscope_adapter::r3::pack_registry` with the owned escrow pack.
   Existing commands and formats are unchanged. [Guide](docs/r3/f24.md)

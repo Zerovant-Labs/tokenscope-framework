@@ -8,10 +8,23 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# `r3::accounts`. It uses PROPERTY-1, so it pulls in the adapter and the Agave crates.
+r3 = ["dep:solana-pubkey", "dep:tokenscope-adapter"]
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+solana-pubkey = { version = "4.1", features = ["curve25519"], optional = true }
+tokenscope-adapter = { path = "../tokenscope-adapter", optional = true }
 tokenscope-model = { path = "../tokenscope-model" }
+
+[dev-dependencies]
+solana-instruction = "3.2"
+spl-token-2022-interface = "=3.1.2"
+tokenscope-executor = { path = "../tokenscope-executor" }
+# Self dev-dependency: the tests always have the `r3` modules.
+tokenscope-invariants = { path = ".", features = ["r3"] }
 
 [lints]
 workspace = true
