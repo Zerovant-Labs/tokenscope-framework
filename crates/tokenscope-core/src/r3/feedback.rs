@@ -22,9 +22,10 @@ use tokenscope_model::trace::{ObservedBinaryLocations, RequiredPropertyOutcome, 
 use tokenscope_model::{CorpusCase, Expectation, OutcomeClass, RunRecord, Scenario};
 use tokenscope_scenarios::Coverage;
 use tokenscope_scenarios::r3::campaign_v1::{
-    CampaignEnvelope, CampaignPlan, CampaignRecord, CaseResult, CorpusDisposition, CorpusEntry,
-    CorpusManifest, CorpusOrigin, InterestReason, LocationObservation, ProgramCoverage,
-    PropertyResult, PropertyStatus, RoundPlan, RoundResults, SelectionBasis, input_digest,
+    CampaignEnvelope, CampaignPlan, CampaignRecord, CaseRef, CaseResult, CorpusDisposition,
+    CorpusEntry, CorpusManifest, CorpusOrigin, InterestReason, LocationObservation,
+    ProgramCoverage, PropertyResult, PropertyStatus, RoundPlan, RoundResults, SelectionBasis,
+    input_digest,
 };
 
 use crate::{Engine, read_document};
@@ -48,7 +49,7 @@ pub enum FeedbackError {
     Refused(String),
 }
 
-fn refused(reason: impl Into<String>) -> FeedbackError {
+pub(crate) fn refused(reason: impl Into<String>) -> FeedbackError {
     FeedbackError::Refused(reason.into())
 }
 
@@ -70,8 +71,8 @@ pub struct Imported {
 
 /// A corpus directory for one target, executable and runtime: `manifest.json` (a CAMPAIGN-1
 /// envelope) and `cases/<file digest>.json`. Copying the directory exports it.
-// shortcut: one writer per directory and the whole manifest is rewritten per change; add a lock and
-// a journal when workers write to it concurrently (F16).
+// shortcut: one writer per directory and the whole manifest is rewritten per change. F16 workers never
+// write it; add a lock and a journal if several processes must share one corpus.
 #[derive(Debug)]
 pub struct CampaignCorpus {
     dir: PathBuf,
@@ -274,7 +275,7 @@ impl CampaignCorpus {
     }
 }
 
-fn io_error(path: &Path, source: io::Error) -> FeedbackError {
+pub(crate) fn io_error(path: &Path, source: io::Error) -> FeedbackError {
     FeedbackError::Io {
         path: path.to_path_buf(),
         source,
@@ -321,7 +322,7 @@ fn load_case(dir: &Path, entry: &CorpusEntry) -> Result<CorpusCase, FeedbackErro
 }
 
 /// Replace `path` so that a crash leaves the old or the new content.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FeedbackError> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FeedbackError> {
     let temporary = path.with_extension("tmp");
     let write = || {
         let mut file = fs::File::create(&temporary)?;
@@ -410,19 +411,45 @@ impl Feedback {
         jobs: NonZeroUsize,
         cancelled: &AtomicBool,
     ) -> Result<Option<Round>, FeedbackError> {
+        let extended = engine.registry().len() > tokenscope_invariants::catalog().len();
+        let (target, seed) = (
+            self.plan.identity.target.clone(),
+            self.plan.identity.root_seed.0,
+        );
+        self.run_round_with(Some(corpus), extended, |_, scenarios| {
+            Ok(engine
+                .run_campaign_parallel(target.as_str(), seed, scenarios, jobs, cancelled)
+                .map(|campaign| campaign.runs.into_iter().map(Some).collect()))
+        })
+    }
+
+    /// [`run_round`](Self::run_round) over any executor. `execute` returns one entry per dispatched
+    /// case, `None` for a case that was lost, or `None` overall to discard the round. Without a
+    /// `corpus` the round was folded before and only the campaign state is rebuilt.
+    pub(crate) fn run_round_with(
+        &mut self,
+        mut corpus: Option<&mut CampaignCorpus>,
+        extended: bool,
+        execute: impl FnOnce(
+            &RoundPlan,
+            &[Scenario],
+        ) -> Result<Option<Vec<Option<RunRecord>>>, FeedbackError>,
+    ) -> Result<Option<Round>, FeedbackError> {
         if self.done() {
             return Ok(None);
         }
         let identity = &self.plan.identity;
-        if (
-            &corpus.manifest.target,
-            &corpus.manifest.target_sha256,
-            &corpus.manifest.runtime_sha256,
-        ) != (
-            &identity.target,
-            &identity.target_sha256,
-            &identity.runtime_sha256,
-        ) {
+        if let Some(corpus) = corpus.as_deref()
+            && (
+                &corpus.manifest.target,
+                &corpus.manifest.target_sha256,
+                &corpus.manifest.runtime_sha256,
+            ) != (
+                &identity.target,
+                &identity.target_sha256,
+                &identity.runtime_sha256,
+            )
+        {
             return Err(refused("the corpus belongs to another campaign"));
         }
         let generated = (0..self.plan.round_size(self.round))
@@ -453,20 +480,17 @@ impl Feedback {
             .filter(|c| c.planned.rejection.is_none())
             .collect();
         let scenarios: Vec<_> = dispatched.iter().map(|c| c.scenario.clone()).collect();
-        let Some(campaign) = engine.run_campaign_parallel(
-            identity.target.as_str(),
-            identity.root_seed.0,
-            &scenarios,
-            jobs,
-            cancelled,
-        ) else {
+        let Some(runs) = execute(&round, &scenarios)? else {
             return Ok(None);
         };
+        if runs.len() != dispatched.len() {
+            return Err(refused("the executor did not settle every dispatched case"));
+        }
 
         // Refuse another executable before anything is saved. A truncated set cannot show this.
-        let complete_binaries: Vec<_> = campaign
-            .runs
+        let complete_binaries: Vec<_> = runs
             .iter()
+            .flatten()
             .filter_map(|r| r.trace.as_ref()?.instruction_coverage.as_ref())
             .filter(|c| !c.truncated)
             .flat_map(|c| &c.binaries)
@@ -487,10 +511,19 @@ impl Feedback {
         let mut results = Vec::new();
         let mut candidates = Vec::new();
         let mut without_observed = 0;
-        let extended = engine.registry().len() > tokenscope_invariants::catalog().len();
-        for (case, run) in dispatched.iter().zip(&campaign.runs) {
-            let (locations, binaries) = observe_locations(run);
-            let complete = matches!(locations, LocationObservation::Observed { .. });
+        for (case, run) in dispatched.iter().zip(&runs) {
+            let Some(run) = run else {
+                next.gaps = true;
+                results.push(unrun_case(
+                    &case.planned.case,
+                    OutcomeKind::Interrupted,
+                    "lost: every attempt was interrupted",
+                ));
+                continue;
+            };
+            let result = case_result(&case.planned.case, run, &identity.registry_sha256)?;
+            let (_, binaries) = observe_locations(run);
+            let complete = matches!(result.locations, LocationObservation::Observed { .. });
             next.gaps |= !complete;
             let mut new_locations = 0;
             for binary in binaries {
@@ -509,27 +542,6 @@ impl Feedback {
                     }
                 }
             }
-            let transitions = observe_transitions(run)?;
-            let properties = observe_properties(run, &identity.registry_sha256)?;
-            let violated = properties
-                .iter()
-                .any(|p| p.status == PropertyStatus::Violated);
-            let failed = run.trace.iter().any(|t| {
-                t.steps
-                    .iter()
-                    .any(|s| matches!(s.status, StepStatus::Failed { .. }))
-            });
-            let execution = match run.outcome {
-                OutcomeClass::SetupError => OutcomeKind::SetupError,
-                _ if failed => OutcomeKind::ExecutionFailed,
-                _ => OutcomeKind::Executed,
-            };
-            let run_sha256 = match &run.trace {
-                Some(_) => Some(Digest::of_bytes(
-                    &serde_json::to_vec(run).map_err(|e| refused(e.to_string()))?,
-                )),
-                None => None,
-            };
 
             // A case whose setup failed tested nothing.
             if run.trace.is_some() {
@@ -537,14 +549,16 @@ impl Feedback {
                 if new_locations > 0 {
                     reasons.push(InterestReason::NewLocation);
                 }
-                let new_transitions = transitions
+                let new_transitions = result
+                    .transitions
                     .iter()
                     .filter(|t| next.transitions.insert((*t).clone()))
                     .count();
                 if new_transitions > 0 {
                     reasons.push(InterestReason::NewTransition);
                 }
-                let new_properties = properties
+                let new_properties = result
+                    .properties
                     .iter()
                     .filter(|p| {
                         next.properties
@@ -556,13 +570,22 @@ impl Feedback {
                 }
                 let cells = next.dimensions.add(&case.scenario);
                 let input = case.planned.input_sha256.clone();
-                if !reasons.is_empty() {
+                if !reasons.is_empty()
+                    && let Some(corpus) = corpus.as_deref_mut()
+                {
                     let saved = CorpusCase::new(
                         format!("campaign {}", case.scenario.name),
                         case.scenario.clone(),
                         Expectation::from_run(run),
                     )
-                    .with_extended(extended);
+                    .with_extended(
+                        extended
+                            || run.findings.iter().any(|f| {
+                                tokenscope_invariants::catalog()
+                                    .iter()
+                                    .all(|d| d.id != f.invariant_id)
+                            }),
+                    );
                     let bytes = case_bytes(&saved);
                     let violations = &saved.expect.violated;
                     corpus.insert(
@@ -599,21 +622,7 @@ impl Feedback {
                     });
                 }
             }
-            results.push(CaseResult {
-                case: case.planned.case.clone(),
-                outcome: if violated {
-                    Outcome {
-                        kind: OutcomeKind::InvariantViolated,
-                        execution: Some(execution),
-                    }
-                } else {
-                    Outcome::of(execution)
-                },
-                run_sha256,
-                locations,
-                transitions,
-                properties,
-            });
+            results.push(result);
         }
         let results = RoundResults {
             campaign_sha256: identity.digest(),
@@ -656,6 +665,63 @@ impl Feedback {
             plan: round,
             results,
         }))
+    }
+}
+
+/// The stable result of one case that ran.
+pub(crate) fn case_result(
+    case: &CaseRef,
+    run: &RunRecord,
+    registry: &Digest,
+) -> Result<CaseResult, FeedbackError> {
+    let properties = observe_properties(run, registry)?;
+    let violated = properties
+        .iter()
+        .any(|p| p.status == PropertyStatus::Violated);
+    let failed = run.trace.iter().any(|t| {
+        t.steps
+            .iter()
+            .any(|s| matches!(s.status, StepStatus::Failed { .. }))
+    });
+    let execution = match run.outcome {
+        OutcomeClass::SetupError => OutcomeKind::SetupError,
+        _ if failed => OutcomeKind::ExecutionFailed,
+        _ => OutcomeKind::Executed,
+    };
+    let run_sha256 = match &run.trace {
+        Some(_) => Some(Digest::of_bytes(
+            &serde_json::to_vec(run).map_err(|e| refused(e.to_string()))?,
+        )),
+        None => None,
+    };
+    Ok(CaseResult {
+        case: case.clone(),
+        outcome: if violated {
+            Outcome {
+                kind: OutcomeKind::InvariantViolated,
+                execution: Some(execution),
+            }
+        } else {
+            Outcome::of(execution)
+        },
+        run_sha256,
+        locations: observe_locations(run).0,
+        transitions: observe_transitions(run)?,
+        properties,
+    })
+}
+
+/// The result of a case that has no run.
+pub(crate) fn unrun_case(case: &CaseRef, kind: OutcomeKind, reason: &str) -> CaseResult {
+    CaseResult {
+        case: case.clone(),
+        outcome: Outcome::of(kind),
+        run_sha256: None,
+        locations: LocationObservation::Unavailable {
+            reason: SafeText::sanitize(reason),
+        },
+        transitions: Vec::new(),
+        properties: Vec::new(),
     }
 }
 
