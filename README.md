@@ -57,6 +57,8 @@ Accounting checks compare observed amounts with an independent integer ledger:
 bounds, units, rounding, fees, conservation, solvency and shares.
 [Guide](docs/r3/f10.md). No command uses them yet.
 
+Composition and lifecycle checks compare a declared plan with observed steps. [Guide](docs/r3/f11.md).
+
 ## R3 / Transactions and reference
 
 `tokenscope_executor::r3::litesvm` runs signed legacy and v0 transactions on LiteSVM 0.15.2 in a

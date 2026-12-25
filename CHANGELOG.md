@@ -6,6 +6,8 @@ Notes for consumers of the Framework crates. Earlier changes are in the Git hist
 
 - Add `tokenscope_adapter::r3::native`: decode a serialized legacy or v0 transaction and compare it
   with a declared signing intent. [Guide](docs/r3/f12.md)
+- Add `tokenscope_invariants::r3::composition`: CPI, reload, settlement and lifecycle checks of observed
+  steps against a declared plan. [Guide](docs/r3/f11.md)
 - Add pack reports (`tokenscope_report::r3::pack_report`): PACK-1 results by pack version, fixture,
   model and limits, in JSON and Markdown, behind the `packs` feature of `tokenscope-report`.
   [Guide](docs/r3/f25.md)
