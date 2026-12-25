@@ -9,11 +9,21 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde = { workspace = true, optional = true }
 thiserror.workspace = true
+tokenscope-adapter = { path = "../tokenscope-adapter", optional = true }
 tokenscope-model = { path = "../tokenscope-model" }
+tokenscope-scenarios = { path = "../tokenscope-scenarios", optional = true }
+
+[features]
+# `r3::semantic_replay`. Optional, because it pulls in the adapter and the Agave crates.
+semantic-replay = ["dep:serde", "dep:tokenscope-adapter", "dep:tokenscope-scenarios"]
 
 [lints]
 workspace = true
 
 [dev-dependencies]
 proptest = "1"
+serde_json.workspace = true
+# Self dev-dependency: the tests always build `r3::semantic_replay`.
+tokenscope-shrinker = { path = ".", features = ["semantic-replay"] }

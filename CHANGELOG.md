@@ -23,3 +23,5 @@ Notes for consumers of the Framework crates. Earlier changes are in the Git hist
 - Add the TOKEN-1 contract and `tokenscope_executor::r3::token_inventory`: pinned extension
   inventory, legacy lifecycle evidence and compatibility disposition. PROFILE-1 is unchanged.
   [Guide](docs/r3/f19.md)
+- Add `tokenscope_shrinker::r3::semantic_replay` (feature `semantic-replay`): finding fingerprints and
+  minimized regressions with a control. `shrink` is unchanged. [Guide](docs/r3/f17.md)

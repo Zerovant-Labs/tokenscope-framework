@@ -56,6 +56,12 @@ balance changes of one such transaction ([guide](docs/r3/f06.md)). No command us
 lifecycle of owned SPL Token and Token-2022 accounts and a compatibility disposition for one token
 profile. Missing evidence gives `indeterminate`. [Guide](docs/r3/f19.md). No command uses it yet.
 
+## R3 / Campaigns
+
+`tokenscope_shrinker::r3::semantic_replay` (feature `semantic-replay`) reduces a violating scenario
+only while its finding and a clean control stay the same. [Guide](docs/r3/f17.md). No command uses it
+yet.
+
 ## References
 
 - [Architecture and workspace crates](docs/architecture.md)
