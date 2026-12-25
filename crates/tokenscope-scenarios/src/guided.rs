@@ -89,7 +89,7 @@ fn scenario_seed(seed: u64, index: u64) -> u64 {
     SplitMix64::new(seed ^ index.wrapping_mul(0xA24B_AED4_963E_E407)).next_u64()
 }
 
-fn extended_one(seed: u64, index: u64, target: &str) -> Scenario {
+pub(crate) fn extended_one(seed: u64, index: u64, target: &str) -> Scenario {
     let mut rng = SplitMix64::new(seed);
     let mut s = base(format!("extended-{index}"), target, seed);
     s.initial_balance = 1 + rng.below(2_000_000);

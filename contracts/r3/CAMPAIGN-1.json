@@ -1,0 +1,1505 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "CAMPAIGN-1",
+ "description": "Campaign plan, round, results, corpus, worker assignment and checkpoint. The schema states shape. x-rules states the checks that a reader also makes.",
+ "x-max-bytes": 67108864,
+ "x-compatibility": [
+  "Any change to a field, enumeration, bound, digest rule or generated case needs a new version and a migration fixture. A change to generated cases also needs a new generator version.",
+  "A reader rejects another schema string, another version and any unknown or missing field. Every field is present. A value that is not known is null or an evidence state.",
+  "Duplicate keys and floats are rejected. Canonical JSON has sorted keys, ordered arrays and no insignificant whitespace.",
+  "Producer, EvidenceRef, Outcome and Limits are EXEC-1 types. Properties are named by ID and digest only.",
+  "v1 scenario, corpus and journal files keep their meaning. None is read as a CAMPAIGN-1 record."
+ ],
+ "x-digests": {
+  "record": "SHA-256 over framed parts, as in EXEC-1: the domain tokenscope.campaign.v1/<name>, then the canonical JSON of the record. The names are campaign (the identity), profile, plan, round, results and corpus.",
+  "input_sha256": "The same rule with the name input over [mint, initial_balance, extensions, actions] of the scenario. An absent extensions counts as []. Name, seed and target are left out.",
+  "case_sha256": "Framed parts: tokenscope.campaign.v1/case, target, root seed as 8 big-endian bytes, generator name, generator version, profile digest as text, round and index as 4 big-endian bytes each.",
+  "seed": "The first 8 bytes of case_sha256, big-endian."
+ },
+ "x-rules": [
+  "schema is tokenscope.checkpoint.v1 for a checkpoint and tokenscope.campaign.v1 for every other record.",
+  "A round lists one case per index, in order. A case whose preconditions do not hold has a rejection and is never dispatched.",
+  "Round 0 is unguided and follows nothing. Every later round names the results of the round before.",
+  "Results cover exactly the dispatched cases of their round, in index order. An executed case has a saved run.",
+  "The outcome is invariant_violated exactly when a property is violated.",
+  "Coverage is complete only when every case has a complete observation. A percentage also needs the number of executable locations.",
+  "A corpus has one entry per input digest. An entry of another executable or runtime is quarantined. An accepted regression has the reason regression.",
+  "A checkpoint lists every allocated case once, in allocation order, and next_case is their number. Another plan, limits included, cannot use it.",
+  "In a state model, variables, transitions, effects and boundaries are sorted and unique, every named variable exists, and a slot is used once."
+ ],
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "schema",
+  "schema_version",
+  "producer",
+  "evidence",
+  "limitations",
+  "body"
+ ],
+ "properties": {
+  "schema": {
+   "enum": [
+    "tokenscope.campaign.v1",
+    "tokenscope.checkpoint.v1"
+   ]
+  },
+  "schema_version": {
+   "const": 1
+  },
+  "producer": {
+   "$ref": "#/$defs/Producer"
+  },
+  "evidence": {
+   "type": "array",
+   "maxItems": 16,
+   "items": {
+    "$ref": "#/$defs/EvidenceRef"
+   }
+  },
+  "limitations": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/SafeText"
+   }
+  },
+  "body": {
+   "oneOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "record"
+     ],
+     "properties": {
+      "kind": {
+       "const": "plan"
+      },
+      "record": {
+       "$ref": "#/$defs/Plan"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "record"
+     ],
+     "properties": {
+      "kind": {
+       "const": "round"
+      },
+      "record": {
+       "$ref": "#/$defs/Round"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "record"
+     ],
+     "properties": {
+      "kind": {
+       "const": "results"
+      },
+      "record": {
+       "$ref": "#/$defs/Results"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "record"
+     ],
+     "properties": {
+      "kind": {
+       "const": "corpus"
+      },
+      "record": {
+       "$ref": "#/$defs/Corpus"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "record"
+     ],
+     "properties": {
+      "kind": {
+       "const": "assignment"
+      },
+      "record": {
+       "$ref": "#/$defs/Assignment"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "record"
+     ],
+     "properties": {
+      "kind": {
+       "const": "checkpoint"
+      },
+      "record": {
+       "$ref": "#/$defs/Checkpoint"
+      }
+     }
+    }
+   ]
+  }
+ },
+ "$defs": {
+  "Id": {
+   "type": "string",
+   "pattern": "^[!-~]{1,128}$",
+   "description": "Opaque ID."
+  },
+  "Digest": {
+   "type": "string",
+   "pattern": "^[0-9a-f]{64}$",
+   "description": "SHA-256."
+  },
+  "SafeText": {
+   "type": "string",
+   "pattern": "^[ -~]{1,512}$",
+   "description": "Sanitized printable ASCII."
+  },
+  "DecimalU64": {
+   "type": "string",
+   "pattern": "^(0|[1-9][0-9]{0,19})$",
+   "description": "u64 as a canonical decimal string."
+  },
+  "Producer": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "name",
+    "version",
+    "revision"
+   ],
+   "properties": {
+    "name": {
+     "$ref": "#/$defs/Id"
+    },
+    "version": {
+     "$ref": "#/$defs/Id"
+    },
+    "revision": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/Id"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "EvidenceRef": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "sha256"
+   ],
+   "properties": {
+    "id": {
+     "$ref": "#/$defs/Id"
+    },
+    "sha256": {
+     "$ref": "#/$defs/Digest"
+    }
+   }
+  },
+  "Outcome": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "execution"
+   ],
+   "properties": {
+    "kind": {
+     "$ref": "#/$defs/OutcomeKind"
+    },
+    "execution": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/OutcomeKind"
+      }
+     ]
+    }
+   }
+  },
+  "OutcomeKind": {
+   "enum": [
+    "unsupported",
+    "setup_error",
+    "validation_rejected",
+    "execution_failed",
+    "executed",
+    "invariant_violated",
+    "not_comparable",
+    "interrupted",
+    "cancelled"
+   ]
+  },
+  "Limits": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "startup_timeout_ms",
+    "case_timeout_ms",
+    "worker_memory_bytes",
+    "max_response_bytes",
+    "max_accounts",
+    "max_workers",
+    "compute_unit_ceiling"
+   ],
+   "properties": {
+    "startup_timeout_ms": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 120000
+      }
+     ]
+    },
+    "case_timeout_ms": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 60000
+    },
+    "worker_memory_bytes": {
+     "$ref": "#/$defs/DecimalU64"
+    },
+    "max_response_bytes": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 1048576
+    },
+    "max_accounts": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 256
+    },
+    "max_workers": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 4
+    },
+    "compute_unit_ceiling": {
+     "$ref": "#/$defs/DecimalU64"
+    }
+   }
+  },
+  "CaseMode": {
+   "enum": [
+    "stateless",
+    "sequence",
+    "stateful"
+   ]
+  },
+  "GenerationProfile": {
+   "oneOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "source",
+      "mode",
+      "max_steps"
+     ],
+     "properties": {
+      "source": {
+       "const": "escrow"
+      },
+      "mode": {
+       "$ref": "#/$defs/CaseMode"
+      },
+      "max_steps": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 64
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "source",
+      "mode",
+      "max_steps",
+      "model"
+     ],
+     "properties": {
+      "source": {
+       "const": "declared"
+      },
+      "mode": {
+       "$ref": "#/$defs/CaseMode"
+      },
+      "max_steps": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 64
+      },
+      "model": {
+       "$ref": "#/$defs/StateModel"
+      }
+     }
+    }
+   ]
+  },
+  "StateModel": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "initial_balance",
+    "variables",
+    "transitions"
+   ],
+   "properties": {
+    "initial_balance": {
+     "$ref": "#/$defs/DecimalU64"
+    },
+    "variables": {
+     "type": "array",
+     "maxItems": 64,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "name",
+       "initial"
+      ],
+      "properties": {
+       "name": {
+        "$ref": "#/$defs/Id"
+       },
+       "initial": {
+        "$ref": "#/$defs/DecimalU64"
+       }
+      }
+     }
+    },
+    "transitions": {
+     "type": "array",
+     "maxItems": 64,
+     "items": {
+      "$ref": "#/$defs/Transition"
+     },
+     "minItems": 1
+    }
+   }
+  },
+  "Transition": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "name",
+    "argument",
+    "bindings",
+    "preconditions",
+    "effects"
+   ],
+   "properties": {
+    "name": {
+     "$ref": "#/$defs/Id"
+    },
+    "argument": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "boundaries",
+        "up_to"
+       ],
+       "properties": {
+        "boundaries": {
+         "type": "array",
+         "maxItems": 64,
+         "items": {
+          "$ref": "#/$defs/DecimalU64"
+         }
+        },
+        "up_to": {
+         "oneOf": [
+          {
+           "type": "null"
+          },
+          {
+           "$ref": "#/$defs/Id"
+          }
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "bindings": {
+     "type": "array",
+     "maxItems": 64,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "slot",
+       "accounts",
+       "rejected"
+      ],
+      "properties": {
+       "slot": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 65535
+       },
+       "accounts": {
+        "type": "array",
+        "maxItems": 256,
+        "items": {
+         "$ref": "#/$defs/Id"
+        }
+       },
+       "rejected": {
+        "type": "boolean"
+       }
+      }
+     },
+     "minItems": 1
+    },
+    "preconditions": {
+     "type": "array",
+     "maxItems": 64,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "left",
+       "relation",
+       "right"
+      ],
+      "properties": {
+       "left": {
+        "$ref": "#/$defs/Operand"
+       },
+       "relation": {
+        "enum": [
+         "equal",
+         "not_equal",
+         "at_least",
+         "at_most"
+        ]
+       },
+       "right": {
+        "$ref": "#/$defs/Operand"
+       }
+      }
+     }
+    },
+    "effects": {
+     "type": "array",
+     "maxItems": 64,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "variable",
+       "kind",
+       "operand"
+      ],
+      "properties": {
+       "variable": {
+        "$ref": "#/$defs/Id"
+       },
+       "kind": {
+        "enum": [
+         "add",
+         "subtract",
+         "set"
+        ]
+       },
+       "operand": {
+        "$ref": "#/$defs/Operand"
+       }
+      }
+     }
+    }
+   }
+  },
+  "Operand": {
+   "oneOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind"
+     ],
+     "properties": {
+      "kind": {
+       "const": "argument"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "name"
+     ],
+     "properties": {
+      "kind": {
+       "const": "variable"
+      },
+      "name": {
+       "$ref": "#/$defs/Id"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "value"
+     ],
+     "properties": {
+      "kind": {
+       "const": "constant"
+      },
+      "value": {
+       "$ref": "#/$defs/DecimalU64"
+      }
+     }
+    }
+   ]
+  },
+  "Component": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "name",
+    "version"
+   ],
+   "properties": {
+    "name": {
+     "$ref": "#/$defs/Id"
+    },
+    "version": {
+     "$ref": "#/$defs/Id"
+    }
+   }
+  },
+  "CampaignIdentity": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "target",
+    "target_sha256",
+    "fixture_sha256",
+    "runtime_sha256",
+    "registry_sha256",
+    "generator",
+    "scheduler",
+    "root_seed",
+    "profile"
+   ],
+   "properties": {
+    "target": {
+     "$ref": "#/$defs/Id"
+    },
+    "target_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "fixture_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "runtime_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "registry_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "generator": {
+     "$ref": "#/$defs/Component"
+    },
+    "scheduler": {
+     "$ref": "#/$defs/Component"
+    },
+    "root_seed": {
+     "$ref": "#/$defs/DecimalU64"
+    },
+    "profile": {
+     "$ref": "#/$defs/GenerationProfile"
+    }
+   },
+   "description": "Its digest is the campaign ID."
+  },
+  "CampaignLimits": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "cases",
+    "round_cases",
+    "elapsed_ms",
+    "execution",
+    "corpus_entries",
+    "corpus_bytes",
+    "max_attempts",
+    "checkpoint_cases"
+   ],
+   "properties": {
+    "cases": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100000
+    },
+    "round_cases": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 10000
+    },
+    "elapsed_ms": {
+     "$ref": "#/$defs/DecimalU64"
+    },
+    "execution": {
+     "$ref": "#/$defs/Limits"
+    },
+    "corpus_entries": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 10000
+    },
+    "corpus_bytes": {
+     "$ref": "#/$defs/DecimalU64"
+    },
+    "max_attempts": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 3
+    },
+    "checkpoint_cases": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100000
+    }
+   }
+  },
+  "Plan": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "identity",
+    "limits"
+   ],
+   "properties": {
+    "identity": {
+     "$ref": "#/$defs/CampaignIdentity"
+    },
+    "limits": {
+     "$ref": "#/$defs/CampaignLimits"
+    }
+   }
+  },
+  "CaseRef": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "round",
+    "index",
+    "case_sha256"
+   ],
+   "properties": {
+    "round": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 4294967295
+    },
+    "index": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 4294967295
+    },
+    "case_sha256": {
+     "$ref": "#/$defs/Digest"
+    }
+   }
+  },
+  "PlannedCase": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "case",
+    "seed",
+    "parent",
+    "input_sha256",
+    "rejection"
+   ],
+   "properties": {
+    "case": {
+     "$ref": "#/$defs/CaseRef"
+    },
+    "seed": {
+     "$ref": "#/$defs/DecimalU64"
+    },
+    "parent": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/Digest"
+      }
+     ]
+    },
+    "input_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "rejection": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "step",
+        "code",
+        "reason"
+       ],
+       "properties": {
+        "step": {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 4294967295
+        },
+        "code": {
+         "$ref": "#/$defs/Id"
+        },
+        "reason": {
+         "$ref": "#/$defs/SafeText"
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "SelectionBasis": {
+   "oneOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind"
+     ],
+     "properties": {
+      "kind": {
+       "const": "unguided"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind"
+     ],
+     "properties": {
+      "kind": {
+       "const": "observed"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "without_observed"
+     ],
+     "properties": {
+      "kind": {
+       "const": "dimensions_only"
+      },
+      "without_observed": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 4294967295
+      }
+     }
+    }
+   ]
+  },
+  "Round": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "campaign_sha256",
+    "round",
+    "previous_results_sha256",
+    "basis",
+    "cases"
+   ],
+   "properties": {
+    "campaign_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "round": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 4294967295
+    },
+    "previous_results_sha256": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/Digest"
+      }
+     ]
+    },
+    "basis": {
+     "$ref": "#/$defs/SelectionBasis"
+    },
+    "cases": {
+     "type": "array",
+     "maxItems": 10000,
+     "items": {
+      "$ref": "#/$defs/PlannedCase"
+     }
+    }
+   }
+  },
+  "LocationObservation": {
+   "oneOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "state",
+      "count",
+      "sha256"
+     ],
+     "properties": {
+      "state": {
+       "const": "observed"
+      },
+      "count": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 4294967295
+      },
+      "sha256": {
+       "$ref": "#/$defs/Digest"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "state",
+      "count",
+      "sha256"
+     ],
+     "properties": {
+      "state": {
+       "const": "truncated"
+      },
+      "count": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 4294967295
+      },
+      "sha256": {
+       "$ref": "#/$defs/Digest"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "state",
+      "reason"
+     ],
+     "properties": {
+      "state": {
+       "const": "unavailable"
+      },
+      "reason": {
+       "$ref": "#/$defs/SafeText"
+      }
+     }
+    }
+   ]
+  },
+  "CaseResult": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "case",
+    "outcome",
+    "run_sha256",
+    "locations",
+    "transitions",
+    "properties"
+   ],
+   "properties": {
+    "case": {
+     "$ref": "#/$defs/CaseRef"
+    },
+    "outcome": {
+     "$ref": "#/$defs/Outcome"
+    },
+    "run_sha256": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/Digest"
+      }
+     ]
+    },
+    "locations": {
+     "$ref": "#/$defs/LocationObservation"
+    },
+    "transitions": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Id"
+     }
+    },
+    "properties": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "property_id",
+       "definition_sha256",
+       "status"
+      ],
+      "properties": {
+       "property_id": {
+        "$ref": "#/$defs/Id"
+       },
+       "definition_sha256": {
+        "$ref": "#/$defs/Digest"
+       },
+       "status": {
+        "enum": [
+         "held",
+         "violated",
+         "not_established"
+        ]
+       }
+      }
+     }
+    }
+   }
+  },
+  "Results": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "campaign_sha256",
+    "round_sha256",
+    "results",
+    "coverage"
+   ],
+   "properties": {
+    "campaign_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "round_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "results": {
+     "type": "array",
+     "maxItems": 10000,
+     "items": {
+      "$ref": "#/$defs/CaseResult"
+     }
+    },
+    "coverage": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "executable_sha256",
+       "observed",
+       "executable",
+       "complete"
+      ],
+      "properties": {
+       "executable_sha256": {
+        "$ref": "#/$defs/Digest"
+       },
+       "observed": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+       },
+       "executable": {
+        "oneOf": [
+         {
+          "type": "null"
+         },
+         {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+         }
+        ]
+       },
+       "complete": {
+        "type": "boolean"
+       }
+      }
+     }
+    }
+   }
+  },
+  "CorpusOrigin": {
+   "oneOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "campaign_sha256",
+      "profile_sha256",
+      "case"
+     ],
+     "properties": {
+      "kind": {
+       "const": "campaign"
+      },
+      "campaign_sha256": {
+       "$ref": "#/$defs/Digest"
+      },
+      "profile_sha256": {
+       "$ref": "#/$defs/Digest"
+      },
+      "case": {
+       "$ref": "#/$defs/CaseRef"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "source_sha256"
+     ],
+     "properties": {
+      "kind": {
+       "const": "imported"
+      },
+      "source_sha256": {
+       "$ref": "#/$defs/Digest"
+      }
+     }
+    }
+   ]
+  },
+  "CorpusEntry": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "input_sha256",
+    "case_file_sha256",
+    "size_bytes",
+    "seed",
+    "target_sha256",
+    "runtime_sha256",
+    "origin",
+    "reasons",
+    "finding_sha256",
+    "minimized_from",
+    "disposition"
+   ],
+   "properties": {
+    "input_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "case_file_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "size_bytes": {
+     "$ref": "#/$defs/DecimalU64"
+    },
+    "seed": {
+     "$ref": "#/$defs/DecimalU64"
+    },
+    "target_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "runtime_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "origin": {
+     "$ref": "#/$defs/CorpusOrigin"
+    },
+    "reasons": {
+     "type": "array",
+     "maxItems": 4,
+     "items": {
+      "enum": [
+       "new_location",
+       "new_transition",
+       "new_property_outcome",
+       "regression"
+      ]
+     },
+     "minItems": 1
+    },
+    "finding_sha256": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/Digest"
+      }
+     ]
+    },
+    "minimized_from": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/Digest"
+      }
+     ]
+    },
+    "disposition": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "kind"
+       ],
+       "properties": {
+        "kind": {
+         "const": "candidate"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "kind"
+       ],
+       "properties": {
+        "kind": {
+         "const": "accepted_regression"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "kind",
+        "reason"
+       ],
+       "properties": {
+        "kind": {
+         "const": "quarantined"
+        },
+        "reason": {
+         "$ref": "#/$defs/SafeText"
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "Corpus": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "target",
+    "target_sha256",
+    "runtime_sha256",
+    "entries"
+   ],
+   "properties": {
+    "target": {
+     "$ref": "#/$defs/Id"
+    },
+    "target_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "runtime_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "entries": {
+     "type": "array",
+     "maxItems": 10000,
+     "items": {
+      "$ref": "#/$defs/CorpusEntry"
+     }
+    }
+   }
+  },
+  "Assignment": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "campaign_sha256",
+    "case",
+    "input_sha256",
+    "attempt",
+    "lease"
+   ],
+   "properties": {
+    "campaign_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "case": {
+     "$ref": "#/$defs/CaseRef"
+    },
+    "input_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "attempt": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 3
+    },
+    "lease": {
+     "$ref": "#/$defs/Id"
+    }
+   }
+  },
+  "CaseStanding": {
+   "oneOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind"
+     ],
+     "properties": {
+      "kind": {
+       "const": "rejected"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "attempts"
+     ],
+     "properties": {
+      "kind": {
+       "const": "pending"
+      },
+      "attempts": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 2
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "attempt",
+      "lease"
+     ],
+     "properties": {
+      "kind": {
+       "const": "leased"
+      },
+      "attempt": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 3
+      },
+      "lease": {
+       "$ref": "#/$defs/Id"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "attempts",
+      "result_sha256"
+     ],
+     "properties": {
+      "kind": {
+       "const": "completed"
+      },
+      "attempts": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 3
+      },
+      "result_sha256": {
+       "$ref": "#/$defs/Digest"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "attempts"
+     ],
+     "properties": {
+      "kind": {
+       "const": "lost"
+      },
+      "attempts": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 3
+      }
+     }
+    }
+   ]
+  },
+  "Checkpoint": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "plan_sha256",
+    "round_sha256",
+    "next_case",
+    "cases",
+    "corpus_sha256",
+    "elapsed_ms",
+    "corpus_bytes"
+   ],
+   "properties": {
+    "plan_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "round_sha256": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/Digest"
+      }
+     ]
+    },
+    "next_case": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 100000
+    },
+    "cases": {
+     "type": "array",
+     "maxItems": 100000,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "case",
+       "standing"
+      ],
+      "properties": {
+       "case": {
+        "$ref": "#/$defs/CaseRef"
+       },
+       "standing": {
+        "$ref": "#/$defs/CaseStanding"
+       }
+      }
+     }
+    },
+    "corpus_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "elapsed_ms": {
+     "$ref": "#/$defs/DecimalU64"
+    },
+    "corpus_bytes": {
+     "$ref": "#/$defs/DecimalU64"
+    }
+   }
+  }
+ }
+}

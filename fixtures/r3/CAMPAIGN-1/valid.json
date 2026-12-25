@@ -1,0 +1,1115 @@
+{
+ "contract": "CAMPAIGN-1",
+ "note": "Synthetic records. plan_declared, round_first, results_first, round_observed, corpus, assignment and checkpoint belong to one campaign. scenarios are the cases of round_first. digests were computed by a separate script.",
+ "records": {
+  "assignment": {
+   "body": {
+    "kind": "assignment",
+    "record": {
+     "attempt": 2,
+     "campaign_sha256": "a35ea0a43c0822881e14c8bb471fedd119052fb99198aa58b61d8aacd97c13bf",
+     "case": {
+      "case_sha256": "8ed224c79d607b7ed670bde41d0d738806677c6fac0d128272e7c492753423a0",
+      "index": 0,
+      "round": 1
+     },
+     "input_sha256": "03f1db6d736444df7dd213082966b1e8d168126919fe470654a79b3710d9209c",
+     "lease": "lease-7"
+    }
+   },
+   "evidence": [],
+   "limitations": [],
+   "producer": {
+    "name": "tokenscope-scenarios",
+    "revision": {
+     "state": "unknown"
+    },
+    "version": "0.1.0"
+   },
+   "schema": "tokenscope.campaign.v1",
+   "schema_version": 1
+  },
+  "checkpoint": {
+   "body": {
+    "kind": "checkpoint",
+    "record": {
+     "cases": [
+      {
+       "case": {
+        "case_sha256": "12a80d42a245b9a7ae8b0234d12228ab2ff68fb45724156ee3f2042d6d117b7f",
+        "index": 0,
+        "round": 0
+       },
+       "standing": {
+        "kind": "rejected"
+       }
+      },
+      {
+       "case": {
+        "case_sha256": "1934b2b72139ac082556489c2ecc4a11802ad1d77540cafd8b992a49edecec2b",
+        "index": 1,
+        "round": 0
+       },
+       "standing": {
+        "kind": "rejected"
+       }
+      },
+      {
+       "case": {
+        "case_sha256": "322db23ffdda0aa96e02a9bdfb7371970069f94fcc19e397e32acdaf07a95707",
+        "index": 2,
+        "round": 0
+       },
+       "standing": {
+        "attempts": 1,
+        "kind": "completed",
+        "result_sha256": "16ecaf405e2c7c3d62f4744801e5552261c4aa71ead1567e92427f0e6b778449"
+       }
+      },
+      {
+       "case": {
+        "case_sha256": "601c3612cc2ff93819c9707b3646debb2930b5e32a91e9c49c51ed262b547b1d",
+        "index": 3,
+        "round": 0
+       },
+       "standing": {
+        "attempts": 1,
+        "kind": "completed",
+        "result_sha256": "3e02363894a4b8ea916cefe66a52ea118ef68e97701de4b920e90db7bc88a5b5"
+       }
+      },
+      {
+       "case": {
+        "case_sha256": "eed2737c4673c237dc06c269c315ec77cb41e20dcf0d761c4d655962feb7022a",
+        "index": 4,
+        "round": 0
+       },
+       "standing": {
+        "attempts": 1,
+        "kind": "completed",
+        "result_sha256": "03b95eadf1d5bf25cd17a117224baf313f8de7bb73cf225af78198f2929813ce"
+       }
+      },
+      {
+       "case": {
+        "case_sha256": "0bca15dec92abb74189ad26f7d00d074b4d0170ba7b97a98448353bab6db2dce",
+        "index": 5,
+        "round": 0
+       },
+       "standing": {
+        "attempts": 1,
+        "kind": "completed",
+        "result_sha256": "1fa9b68ebd95f11ba7b4f3182d6d552dfc75d77a49990e8b29e8db4066fdee3f"
+       }
+      },
+      {
+       "case": {
+        "case_sha256": "8ed224c79d607b7ed670bde41d0d738806677c6fac0d128272e7c492753423a0",
+        "index": 0,
+        "round": 1
+       },
+       "standing": {
+        "attempt": 2,
+        "kind": "leased",
+        "lease": "lease-7"
+       }
+      },
+      {
+       "case": {
+        "case_sha256": "3c2715cd3c6ea294311af251c6ec4430b1d72debdc24e655a14f79e3379275f2",
+        "index": 1,
+        "round": 1
+       },
+       "standing": {
+        "attempts": 0,
+        "kind": "pending"
+       }
+      },
+      {
+       "case": {
+        "case_sha256": "03e37823f8848da51ea738cfa66107149750416ada2858a2284b2a5ec25d8382",
+        "index": 2,
+        "round": 1
+       },
+       "standing": {
+        "attempts": 2,
+        "kind": "lost"
+       }
+      }
+     ],
+     "corpus_bytes": "1724",
+     "corpus_sha256": "8e52b76b3a9f121b6aa8cd7edff83b00b524fba9884958198e19c11199d220bf",
+     "elapsed_ms": "4200",
+     "next_case": 9,
+     "plan_sha256": "35686fbd5e6422c1b14c1ceba37e7f9213f0b62b9e4099fa07327de5a6416242",
+     "round_sha256": "5e033701c09a8d5c39240de67867aeebffd027cc143bea73a4ddb4902d1b7d36"
+    }
+   },
+   "evidence": [],
+   "limitations": [],
+   "producer": {
+    "name": "tokenscope-scenarios",
+    "revision": {
+     "state": "unknown"
+    },
+    "version": "0.1.0"
+   },
+   "schema": "tokenscope.checkpoint.v1",
+   "schema_version": 1
+  },
+  "corpus": {
+   "body": {
+    "kind": "corpus",
+    "record": {
+     "entries": [
+      {
+       "case_file_sha256": "e10d0895015af118582107a20a457a617e33d1867936c38d54356f1381706ded",
+       "disposition": {
+        "kind": "candidate"
+       },
+       "finding_sha256": null,
+       "input_sha256": "03f1db6d736444df7dd213082966b1e8d168126919fe470654a79b3710d9209c",
+       "minimized_from": null,
+       "origin": {
+        "campaign_sha256": "a35ea0a43c0822881e14c8bb471fedd119052fb99198aa58b61d8aacd97c13bf",
+        "case": {
+         "case_sha256": "322db23ffdda0aa96e02a9bdfb7371970069f94fcc19e397e32acdaf07a95707",
+         "index": 2,
+         "round": 0
+        },
+        "kind": "campaign",
+        "profile_sha256": "a9ba86cb4fc2dc6c697dde8306589662e67b4195e48bf987cbf092cca0457228"
+       },
+       "reasons": [
+        "new_location"
+       ],
+       "runtime_sha256": "d50fa1b5c9299e5f5b8ecd359ee4c479446017f0a82a02d7766d15ae225da36e",
+       "seed": "3615742063759985321",
+       "size_bytes": "512",
+       "target_sha256": "abf27196724dac3ac585fe26c9a59887554cc250c987a3245c82ad4ec496d107"
+      },
+      {
+       "case_file_sha256": "e10d0895015af118582107a20a457a617e33d1867936c38d54356f1381706ded",
+       "disposition": {
+        "kind": "accepted_regression"
+       },
+       "finding_sha256": "8bf18252cb6dadd5f42fca108271e688696209cdb6fae22e32318b204e6eb37d",
+       "input_sha256": "d3b1dbb170e3d4f2dde9ba8534f70c9c3b27fef7db612c1b842ddc9244524a1d",
+       "minimized_from": null,
+       "origin": {
+        "campaign_sha256": "a35ea0a43c0822881e14c8bb471fedd119052fb99198aa58b61d8aacd97c13bf",
+        "case": {
+         "case_sha256": "601c3612cc2ff93819c9707b3646debb2930b5e32a91e9c49c51ed262b547b1d",
+         "index": 3,
+         "round": 0
+        },
+        "kind": "campaign",
+        "profile_sha256": "a9ba86cb4fc2dc6c697dde8306589662e67b4195e48bf987cbf092cca0457228"
+       },
+       "reasons": [
+        "new_property_outcome",
+        "regression"
+       ],
+       "runtime_sha256": "d50fa1b5c9299e5f5b8ecd359ee4c479446017f0a82a02d7766d15ae225da36e",
+       "seed": "6925469781351987512",
+       "size_bytes": "512",
+       "target_sha256": "abf27196724dac3ac585fe26c9a59887554cc250c987a3245c82ad4ec496d107"
+      },
+      {
+       "case_file_sha256": "b943baf871069e039e67a76b00180c4aec9f18bdc204358b8e765a0e56e0e495",
+       "disposition": {
+        "kind": "quarantined",
+        "reason": "It was observed on another runtime."
+       },
+       "finding_sha256": null,
+       "input_sha256": "ddd52071baa7e71e3fcdf078f38c4340bbcf1b59821fb478e0b847c88d052b39",
+       "minimized_from": "f8fd1168a69398d64b6108eca26054bbf7e721235fadf996524a980fa947bbf1",
+       "origin": {
+        "kind": "imported",
+        "source_sha256": "8f9114f6e2d2504bbb9b09eefc98e4602c6edf15d8adb1516fdde54850b9cdaf"
+       },
+       "reasons": [
+        "regression"
+       ],
+       "runtime_sha256": "e4685169f0baf866593ac6bfe67b44690ed27354f048201078f740cd2a77fcbc",
+       "seed": "7",
+       "size_bytes": "700",
+       "target_sha256": "abf27196724dac3ac585fe26c9a59887554cc250c987a3245c82ad4ec496d107"
+      }
+     ],
+     "runtime_sha256": "d50fa1b5c9299e5f5b8ecd359ee4c479446017f0a82a02d7766d15ae225da36e",
+     "target": "synthetic-vault",
+     "target_sha256": "abf27196724dac3ac585fe26c9a59887554cc250c987a3245c82ad4ec496d107"
+    }
+   },
+   "evidence": [],
+   "limitations": [],
+   "producer": {
+    "name": "tokenscope-scenarios",
+    "revision": {
+     "state": "unknown"
+    },
+    "version": "0.1.0"
+   },
+   "schema": "tokenscope.campaign.v1",
+   "schema_version": 1
+  },
+  "plan_declared": {
+   "body": {
+    "kind": "plan",
+    "record": {
+     "identity": {
+      "fixture_sha256": "ab94ec319d9f7574e41c10b15b3fdfeb39cf322877ec00d5b269c15c853c7b7a",
+      "generator": {
+       "name": "tokenscope-scenarios",
+       "version": "1"
+      },
+      "profile": {
+       "max_steps": 4,
+       "mode": "sequence",
+       "model": {
+        "initial_balance": "1000",
+        "transitions": [
+         {
+          "argument": null,
+          "bindings": [
+           {
+            "accounts": [
+             "vault",
+             "owner"
+            ],
+            "rejected": false,
+            "slot": 3
+           }
+          ],
+          "effects": [],
+          "name": "close",
+          "preconditions": [
+           {
+            "left": {
+             "kind": "variable",
+             "name": "vault"
+            },
+            "relation": "equal",
+            "right": {
+             "kind": "constant",
+             "value": "0"
+            }
+           }
+          ]
+         },
+         {
+          "argument": {
+           "boundaries": [
+            "0",
+            "1",
+            "1001"
+           ],
+           "up_to": "source"
+          },
+          "bindings": [
+           {
+            "accounts": [
+             "source",
+             "vault",
+             "owner"
+            ],
+            "rejected": false,
+            "slot": 0
+           },
+           {
+            "accounts": [
+             "source",
+             "other_vault",
+             "owner"
+            ],
+            "rejected": true,
+            "slot": 1
+           }
+          ],
+          "effects": [
+           {
+            "kind": "subtract",
+            "operand": {
+             "kind": "argument"
+            },
+            "variable": "source"
+           },
+           {
+            "kind": "add",
+            "operand": {
+             "kind": "argument"
+            },
+            "variable": "vault"
+           }
+          ],
+          "name": "deposit",
+          "preconditions": [
+           {
+            "left": {
+             "kind": "argument"
+            },
+            "relation": "at_least",
+            "right": {
+             "kind": "constant",
+             "value": "1"
+            }
+           },
+           {
+            "left": {
+             "kind": "variable",
+             "name": "source"
+            },
+            "relation": "at_least",
+            "right": {
+             "kind": "argument"
+            }
+           }
+          ]
+         },
+         {
+          "argument": null,
+          "bindings": [
+           {
+            "accounts": [
+             "vault",
+             "source",
+             "owner"
+            ],
+            "rejected": false,
+            "slot": 2
+           }
+          ],
+          "effects": [
+           {
+            "kind": "add",
+            "operand": {
+             "kind": "variable",
+             "name": "vault"
+            },
+            "variable": "source"
+           },
+           {
+            "kind": "set",
+            "operand": {
+             "kind": "constant",
+             "value": "0"
+            },
+            "variable": "vault"
+           }
+          ],
+          "name": "withdraw_all",
+          "preconditions": [
+           {
+            "left": {
+             "kind": "variable",
+             "name": "vault"
+            },
+            "relation": "not_equal",
+            "right": {
+             "kind": "constant",
+             "value": "0"
+            }
+           }
+          ]
+         }
+        ],
+        "variables": [
+         {
+          "initial": "1000",
+          "name": "source"
+         },
+         {
+          "initial": "0",
+          "name": "vault"
+         }
+        ]
+       },
+       "source": "declared"
+      },
+      "registry_sha256": "0bb43341b63b7ab75d189ed43bfd1d827f7f3473d1d772235843abafebcf29a2",
+      "root_seed": "18446744073709551512",
+      "runtime_sha256": "d50fa1b5c9299e5f5b8ecd359ee4c479446017f0a82a02d7766d15ae225da36e",
+      "scheduler": {
+       "name": "observed-rounds",
+       "version": "1"
+      },
+      "target": "synthetic-vault",
+      "target_sha256": "abf27196724dac3ac585fe26c9a59887554cc250c987a3245c82ad4ec496d107"
+     },
+     "limits": {
+      "cases": 10,
+      "checkpoint_cases": 4,
+      "corpus_bytes": "16777216",
+      "corpus_entries": 100,
+      "elapsed_ms": "600000",
+      "execution": {
+       "case_timeout_ms": 10000,
+       "compute_unit_ceiling": "1400000",
+       "max_accounts": 256,
+       "max_response_bytes": 1048576,
+       "max_workers": 4,
+       "startup_timeout_ms": null,
+       "worker_memory_bytes": "1073741824"
+      },
+      "max_attempts": 2,
+      "round_cases": 6
+     }
+    }
+   },
+   "evidence": [],
+   "limitations": [],
+   "producer": {
+    "name": "tokenscope-scenarios",
+    "revision": {
+     "state": "unknown"
+    },
+    "version": "0.1.0"
+   },
+   "schema": "tokenscope.campaign.v1",
+   "schema_version": 1
+  },
+  "plan_escrow_sequence": {
+   "body": {
+    "kind": "plan",
+    "record": {
+     "identity": {
+      "fixture_sha256": "ab94ec319d9f7574e41c10b15b3fdfeb39cf322877ec00d5b269c15c853c7b7a",
+      "generator": {
+       "name": "tokenscope-scenarios",
+       "version": "1"
+      },
+      "profile": {
+       "max_steps": 8,
+       "mode": "sequence",
+       "source": "escrow"
+      },
+      "registry_sha256": "0bb43341b63b7ab75d189ed43bfd1d827f7f3473d1d772235843abafebcf29a2",
+      "root_seed": "18446744073709551615",
+      "runtime_sha256": "d50fa1b5c9299e5f5b8ecd359ee4c479446017f0a82a02d7766d15ae225da36e",
+      "scheduler": {
+       "name": "observed-rounds",
+       "version": "1"
+      },
+      "target": "demo-escrow-vulnerable",
+      "target_sha256": "abf27196724dac3ac585fe26c9a59887554cc250c987a3245c82ad4ec496d107"
+     },
+     "limits": {
+      "cases": 100,
+      "checkpoint_cases": 4,
+      "corpus_bytes": "16777216",
+      "corpus_entries": 100,
+      "elapsed_ms": "600000",
+      "execution": {
+       "case_timeout_ms": 10000,
+       "compute_unit_ceiling": "1400000",
+       "max_accounts": 256,
+       "max_response_bytes": 1048576,
+       "max_workers": 4,
+       "startup_timeout_ms": null,
+       "worker_memory_bytes": "1073741824"
+      },
+      "max_attempts": 2,
+      "round_cases": 25
+     }
+    }
+   },
+   "evidence": [],
+   "limitations": [],
+   "producer": {
+    "name": "tokenscope-scenarios",
+    "revision": {
+     "state": "unknown"
+    },
+    "version": "0.1.0"
+   },
+   "schema": "tokenscope.campaign.v1",
+   "schema_version": 1
+  },
+  "plan_escrow_stateful": {
+   "body": {
+    "kind": "plan",
+    "record": {
+     "identity": {
+      "fixture_sha256": "ab94ec319d9f7574e41c10b15b3fdfeb39cf322877ec00d5b269c15c853c7b7a",
+      "generator": {
+       "name": "tokenscope-scenarios",
+       "version": "1"
+      },
+      "profile": {
+       "max_steps": 8,
+       "mode": "stateful",
+       "source": "escrow"
+      },
+      "registry_sha256": "0bb43341b63b7ab75d189ed43bfd1d827f7f3473d1d772235843abafebcf29a2",
+      "root_seed": "18446744073709551615",
+      "runtime_sha256": "d50fa1b5c9299e5f5b8ecd359ee4c479446017f0a82a02d7766d15ae225da36e",
+      "scheduler": {
+       "name": "observed-rounds",
+       "version": "1"
+      },
+      "target": "demo-escrow-vulnerable",
+      "target_sha256": "abf27196724dac3ac585fe26c9a59887554cc250c987a3245c82ad4ec496d107"
+     },
+     "limits": {
+      "cases": 100,
+      "checkpoint_cases": 4,
+      "corpus_bytes": "16777216",
+      "corpus_entries": 100,
+      "elapsed_ms": "600000",
+      "execution": {
+       "case_timeout_ms": 10000,
+       "compute_unit_ceiling": "1400000",
+       "max_accounts": 256,
+       "max_response_bytes": 1048576,
+       "max_workers": 4,
+       "startup_timeout_ms": null,
+       "worker_memory_bytes": "1073741824"
+      },
+      "max_attempts": 2,
+      "round_cases": 25
+     }
+    }
+   },
+   "evidence": [],
+   "limitations": [],
+   "producer": {
+    "name": "tokenscope-scenarios",
+    "revision": {
+     "state": "unknown"
+    },
+    "version": "0.1.0"
+   },
+   "schema": "tokenscope.campaign.v1",
+   "schema_version": 1
+  },
+  "plan_escrow_stateless": {
+   "body": {
+    "kind": "plan",
+    "record": {
+     "identity": {
+      "fixture_sha256": "ab94ec319d9f7574e41c10b15b3fdfeb39cf322877ec00d5b269c15c853c7b7a",
+      "generator": {
+       "name": "tokenscope-scenarios",
+       "version": "1"
+      },
+      "profile": {
+       "max_steps": 8,
+       "mode": "stateless",
+       "source": "escrow"
+      },
+      "registry_sha256": "0bb43341b63b7ab75d189ed43bfd1d827f7f3473d1d772235843abafebcf29a2",
+      "root_seed": "18446744073709551615",
+      "runtime_sha256": "d50fa1b5c9299e5f5b8ecd359ee4c479446017f0a82a02d7766d15ae225da36e",
+      "scheduler": {
+       "name": "observed-rounds",
+       "version": "1"
+      },
+      "target": "demo-escrow-vulnerable",
+      "target_sha256": "abf27196724dac3ac585fe26c9a59887554cc250c987a3245c82ad4ec496d107"
+     },
+     "limits": {
+      "cases": 100,
+      "checkpoint_cases": 4,
+      "corpus_bytes": "16777216",
+      "corpus_entries": 100,
+      "elapsed_ms": "600000",
+      "execution": {
+       "case_timeout_ms": 10000,
+       "compute_unit_ceiling": "1400000",
+       "max_accounts": 256,
+       "max_response_bytes": 1048576,
+       "max_workers": 4,
+       "startup_timeout_ms": null,
+       "worker_memory_bytes": "1073741824"
+      },
+      "max_attempts": 2,
+      "round_cases": 25
+     }
+    }
+   },
+   "evidence": [],
+   "limitations": [],
+   "producer": {
+    "name": "tokenscope-scenarios",
+    "revision": {
+     "state": "unknown"
+    },
+    "version": "0.1.0"
+   },
+   "schema": "tokenscope.campaign.v1",
+   "schema_version": 1
+  },
+  "results_first": {
+   "body": {
+    "kind": "results",
+    "record": {
+     "campaign_sha256": "a35ea0a43c0822881e14c8bb471fedd119052fb99198aa58b61d8aacd97c13bf",
+     "coverage": [
+      {
+       "complete": true,
+       "executable": null,
+       "executable_sha256": "abf27196724dac3ac585fe26c9a59887554cc250c987a3245c82ad4ec496d107",
+       "observed": 57
+      }
+     ],
+     "results": [
+      {
+       "case": {
+        "case_sha256": "322db23ffdda0aa96e02a9bdfb7371970069f94fcc19e397e32acdaf07a95707",
+        "index": 2,
+        "round": 0
+       },
+       "locations": {
+        "count": 42,
+        "sha256": "962ead2f2d6d36d43a0426205633bdfed0e439eb12b28fd31d1736360fafe70b",
+        "state": "observed"
+       },
+       "outcome": {
+        "execution": null,
+        "kind": "executed"
+       },
+       "properties": [
+        {
+         "definition_sha256": "f39f2c9f5d004dbd1c9384181557aaaa206bdddeabdc6e60f7fddda6f76d6f50",
+         "property_id": "vault-conservation",
+         "status": "held"
+        }
+       ],
+       "run_sha256": "32d8c6c9dff6239cb98bb54fda1d17ee8d1bdc94d02eeeb0e4434a055604a41d",
+       "transitions": [
+        "deposit"
+       ]
+      },
+      {
+       "case": {
+        "case_sha256": "601c3612cc2ff93819c9707b3646debb2930b5e32a91e9c49c51ed262b547b1d",
+        "index": 3,
+        "round": 0
+       },
+       "locations": {
+        "count": 43,
+        "sha256": "67147d4ae3757a62f9b45b07309db512bc8340de0a578299d1ea0e4093b9224e",
+        "state": "observed"
+       },
+       "outcome": {
+        "execution": "executed",
+        "kind": "invariant_violated"
+       },
+       "properties": [
+        {
+         "definition_sha256": "f39f2c9f5d004dbd1c9384181557aaaa206bdddeabdc6e60f7fddda6f76d6f50",
+         "property_id": "vault-conservation",
+         "status": "violated"
+        }
+       ],
+       "run_sha256": "7279f16874d40a4f8aec0189ea7f3bfa31c1e15ecca47d49c10cfb531b03d4a2",
+       "transitions": [
+        "deposit"
+       ]
+      },
+      {
+       "case": {
+        "case_sha256": "eed2737c4673c237dc06c269c315ec77cb41e20dcf0d761c4d655962feb7022a",
+        "index": 4,
+        "round": 0
+       },
+       "locations": {
+        "count": 44,
+        "sha256": "d955b9c3a21bbd05acaef8525263632c7a9140660aea46ba050889624c5bbca5",
+        "state": "observed"
+       },
+       "outcome": {
+        "execution": null,
+        "kind": "executed"
+       },
+       "properties": [
+        {
+         "definition_sha256": "f39f2c9f5d004dbd1c9384181557aaaa206bdddeabdc6e60f7fddda6f76d6f50",
+         "property_id": "vault-conservation",
+         "status": "held"
+        }
+       ],
+       "run_sha256": "425a3d1394cac8a3fefd5acdcee622847eca9b2a970c2975c31de672d3062551",
+       "transitions": [
+        "deposit"
+       ]
+      },
+      {
+       "case": {
+        "case_sha256": "0bca15dec92abb74189ad26f7d00d074b4d0170ba7b97a98448353bab6db2dce",
+        "index": 5,
+        "round": 0
+       },
+       "locations": {
+        "count": 45,
+        "sha256": "39ca0c6df3bf63022a8de1b67b482bf92580e7ef8b2c5897ed0b1e93c8360cae",
+        "state": "observed"
+       },
+       "outcome": {
+        "execution": null,
+        "kind": "executed"
+       },
+       "properties": [
+        {
+         "definition_sha256": "f39f2c9f5d004dbd1c9384181557aaaa206bdddeabdc6e60f7fddda6f76d6f50",
+         "property_id": "vault-conservation",
+         "status": "held"
+        }
+       ],
+       "run_sha256": "e1bc9d06ce2406a35f6274632c7cb1f202c8fc0749689063fcf46eff637b33ee",
+       "transitions": [
+        "deposit"
+       ]
+      }
+     ],
+     "round_sha256": "9ba513a7d9edfa6405a9dc1ebe70ed83a05b81a0e862e98987928d3393c8f26b"
+    }
+   },
+   "evidence": [],
+   "limitations": [],
+   "producer": {
+    "name": "tokenscope-scenarios",
+    "revision": {
+     "state": "unknown"
+    },
+    "version": "0.1.0"
+   },
+   "schema": "tokenscope.campaign.v1",
+   "schema_version": 1
+  },
+  "round_first": {
+   "body": {
+    "kind": "round",
+    "record": {
+     "basis": {
+      "kind": "unguided"
+     },
+     "campaign_sha256": "a35ea0a43c0822881e14c8bb471fedd119052fb99198aa58b61d8aacd97c13bf",
+     "cases": [
+      {
+       "case": {
+        "case_sha256": "12a80d42a245b9a7ae8b0234d12228ab2ff68fb45724156ee3f2042d6d117b7f",
+        "index": 0,
+        "round": 0
+       },
+       "input_sha256": "9ed95d84dade5783df19fc9bb9da9708ed6f7438c7823b85e9adc5a81ec1fd23",
+       "parent": null,
+       "rejection": {
+        "code": "precondition_failed",
+        "reason": "condition 0 does not hold for 500 and 0",
+        "step": 1
+       },
+       "seed": "1344339068611574183"
+      },
+      {
+       "case": {
+        "case_sha256": "1934b2b72139ac082556489c2ecc4a11802ad1d77540cafd8b992a49edecec2b",
+        "index": 1,
+        "round": 0
+       },
+       "input_sha256": "2f52bb053bec2351f1696ab2fdf7a70417562f79bd5b9b3e1753980fd632e104",
+       "parent": null,
+       "rejection": {
+        "code": "precondition_failed",
+        "reason": "condition 0 does not hold for 0 and 0",
+        "step": 1
+       },
+       "seed": "1816273049343339528"
+      },
+      {
+       "case": {
+        "case_sha256": "322db23ffdda0aa96e02a9bdfb7371970069f94fcc19e397e32acdaf07a95707",
+        "index": 2,
+        "round": 0
+       },
+       "input_sha256": "03f1db6d736444df7dd213082966b1e8d168126919fe470654a79b3710d9209c",
+       "parent": null,
+       "rejection": null,
+       "seed": "3615742063759985321"
+      },
+      {
+       "case": {
+        "case_sha256": "601c3612cc2ff93819c9707b3646debb2930b5e32a91e9c49c51ed262b547b1d",
+        "index": 3,
+        "round": 0
+       },
+       "input_sha256": "d3b1dbb170e3d4f2dde9ba8534f70c9c3b27fef7db612c1b842ddc9244524a1d",
+       "parent": null,
+       "rejection": null,
+       "seed": "6925469781351987512"
+      },
+      {
+       "case": {
+        "case_sha256": "eed2737c4673c237dc06c269c315ec77cb41e20dcf0d761c4d655962feb7022a",
+        "index": 4,
+        "round": 0
+       },
+       "input_sha256": "88117b5be97dee13ffe5eaf21c31c9af96fc7b3f91fbe105fab6bd05445ce62e",
+       "parent": null,
+       "rejection": null,
+       "seed": "17208944103731216951"
+      },
+      {
+       "case": {
+        "case_sha256": "0bca15dec92abb74189ad26f7d00d074b4d0170ba7b97a98448353bab6db2dce",
+        "index": 5,
+        "round": 0
+       },
+       "input_sha256": "916895ed9aff8a016b90d6338b7593d76e443df99b55ff5a87d9c3d03940a746",
+       "parent": null,
+       "rejection": null,
+       "seed": "849515526314703732"
+      }
+     ],
+     "previous_results_sha256": null,
+     "round": 0
+    }
+   },
+   "evidence": [],
+   "limitations": [],
+   "producer": {
+    "name": "tokenscope-scenarios",
+    "revision": {
+     "state": "unknown"
+    },
+    "version": "0.1.0"
+   },
+   "schema": "tokenscope.campaign.v1",
+   "schema_version": 1
+  },
+  "round_observed": {
+   "body": {
+    "kind": "round",
+    "record": {
+     "basis": {
+      "kind": "observed"
+     },
+     "campaign_sha256": "a35ea0a43c0822881e14c8bb471fedd119052fb99198aa58b61d8aacd97c13bf",
+     "cases": [
+      {
+       "case": {
+        "case_sha256": "8ed224c79d607b7ed670bde41d0d738806677c6fac0d128272e7c492753423a0",
+        "index": 0,
+        "round": 1
+       },
+       "input_sha256": "03f1db6d736444df7dd213082966b1e8d168126919fe470654a79b3710d9209c",
+       "parent": "03f1db6d736444df7dd213082966b1e8d168126919fe470654a79b3710d9209c",
+       "rejection": null,
+       "seed": "10291328538252442494"
+      },
+      {
+       "case": {
+        "case_sha256": "3c2715cd3c6ea294311af251c6ec4430b1d72debdc24e655a14f79e3379275f2",
+        "index": 1,
+        "round": 1
+       },
+       "input_sha256": "d3b1dbb170e3d4f2dde9ba8534f70c9c3b27fef7db612c1b842ddc9244524a1d",
+       "parent": "d3b1dbb170e3d4f2dde9ba8534f70c9c3b27fef7db612c1b842ddc9244524a1d",
+       "rejection": null,
+       "seed": "4334457137593754260"
+      },
+      {
+       "case": {
+        "case_sha256": "03e37823f8848da51ea738cfa66107149750416ada2858a2284b2a5ec25d8382",
+        "index": 2,
+        "round": 1
+       },
+       "input_sha256": "88117b5be97dee13ffe5eaf21c31c9af96fc7b3f91fbe105fab6bd05445ce62e",
+       "parent": "88117b5be97dee13ffe5eaf21c31c9af96fc7b3f91fbe105fab6bd05445ce62e",
+       "rejection": null,
+       "seed": "280199697715727781"
+      },
+      {
+       "case": {
+        "case_sha256": "b4e7b071f3a3333f7beaf672c0da006c92523bc50f6803b4c0172671d07f80f5",
+        "index": 3,
+        "round": 1
+       },
+       "input_sha256": "e9b5fbf2950c4c9b566f9abf436901d4cef2bddfda918705c7b45b36c87ac39f",
+       "parent": null,
+       "rejection": {
+        "code": "precondition_failed",
+        "reason": "condition 0 does not hold for 0 and 1",
+        "step": 0
+       },
+       "seed": "13035581649912542015"
+      }
+     ],
+     "previous_results_sha256": "26beb62a411ae59cfb6618eb8833416b11b0081736a63547b774ad9427ba4eac",
+     "round": 1
+    }
+   },
+   "evidence": [],
+   "limitations": [],
+   "producer": {
+    "name": "tokenscope-scenarios",
+    "revision": {
+     "state": "unknown"
+    },
+    "version": "0.1.0"
+   },
+   "schema": "tokenscope.campaign.v1",
+   "schema_version": 1
+  }
+ },
+ "digests": {
+  "plan_escrow_stateless": "c15bdb04fb9b5aa133fd9397f96d30aaa0a148c9b36d38d07a970246aed7779a",
+  "plan_escrow_stateless/campaign": "558eb2a4c965c6c5d6c63c596d33effeb35de193b4a6424fc8715e2626a21697",
+  "plan_escrow_stateless/case_1_2": "eaa3960cf6dd3dac177989842bd46de980edb7e89f18bf82620ce99071aa1f8d",
+  "plan_escrow_sequence": "5aa5df4d2aa6acd0bb7c943f39cc1f75d266f282453ab783e35fdbb365cd1e55",
+  "plan_escrow_sequence/campaign": "c0616087408796bcfef74551510e86919995d58088166df7565e78cb38bb79fe",
+  "plan_escrow_sequence/case_1_2": "b76c1001c01f29f0fb8cfa9159cb08b4e33b999d965b8b6b71844075145ed9f0",
+  "plan_escrow_stateful": "1b9838fc14901922dd60ef1ca3aa247d8411cf3885f9447f71fc7b444ffb6548",
+  "plan_escrow_stateful/campaign": "747c9ef9b7ca2e04c4aae0119dd75f8e359650e48a6c64e360e446387663dc90",
+  "plan_escrow_stateful/case_1_2": "31977ed0276d5a353d68273c7eaeac863eaeb8f2f52444ae597c20b0ee643523",
+  "plan_declared": "35686fbd5e6422c1b14c1ceba37e7f9213f0b62b9e4099fa07327de5a6416242",
+  "plan_declared/campaign": "a35ea0a43c0822881e14c8bb471fedd119052fb99198aa58b61d8aacd97c13bf",
+  "plan_declared/case_1_2": "03e37823f8848da51ea738cfa66107149750416ada2858a2284b2a5ec25d8382",
+  "round_first": "9ba513a7d9edfa6405a9dc1ebe70ed83a05b81a0e862e98987928d3393c8f26b",
+  "results_first": "26beb62a411ae59cfb6618eb8833416b11b0081736a63547b774ad9427ba4eac",
+  "corpus": "8e52b76b3a9f121b6aa8cd7edff83b00b524fba9884958198e19c11199d220bf",
+  "input_0": "9ed95d84dade5783df19fc9bb9da9708ed6f7438c7823b85e9adc5a81ec1fd23",
+  "seed_0": "1344339068611574183",
+  "input_1": "2f52bb053bec2351f1696ab2fdf7a70417562f79bd5b9b3e1753980fd632e104",
+  "seed_1": "1816273049343339528",
+  "input_2": "03f1db6d736444df7dd213082966b1e8d168126919fe470654a79b3710d9209c",
+  "seed_2": "3615742063759985321",
+  "input_3": "d3b1dbb170e3d4f2dde9ba8534f70c9c3b27fef7db612c1b842ddc9244524a1d",
+  "seed_3": "6925469781351987512",
+  "input_4": "88117b5be97dee13ffe5eaf21c31c9af96fc7b3f91fbe105fab6bd05445ce62e",
+  "seed_4": "17208944103731216951",
+  "input_5": "916895ed9aff8a016b90d6338b7593d76e443df99b55ff5a87d9c3d03940a746",
+  "seed_5": "849515526314703732"
+ },
+ "scenarios": [
+  {
+   "actions": [
+    {
+     "amount": 500,
+     "kind": "generic",
+     "slot": 0
+    },
+    {
+     "kind": "generic",
+     "slot": 3
+    },
+    {
+     "kind": "generic",
+     "slot": 2
+    }
+   ],
+   "initial_balance": 1000,
+   "mint": {
+    "decimals": 0,
+    "transfer_fee": null
+   },
+   "name": "case-0-0",
+   "schema_version": 1,
+   "seed": 1344339068611574183,
+   "target": "synthetic-vault"
+  },
+  {
+   "actions": [
+    {
+     "amount": 500,
+     "expects_rejection": true,
+     "kind": "generic",
+     "slot": 1
+    },
+    {
+     "kind": "generic",
+     "slot": 2
+    }
+   ],
+   "initial_balance": 1000,
+   "mint": {
+    "decimals": 0,
+    "transfer_fee": null
+   },
+   "name": "case-0-1",
+   "schema_version": 1,
+   "seed": 1816273049343339528,
+   "target": "synthetic-vault"
+  },
+  {
+   "actions": [
+    {
+     "kind": "generic",
+     "slot": 3
+    },
+    {
+     "kind": "generic",
+     "slot": 3
+    }
+   ],
+   "initial_balance": 1000,
+   "mint": {
+    "decimals": 0,
+    "transfer_fee": null
+   },
+   "name": "case-0-2",
+   "schema_version": 1,
+   "seed": 3615742063759985321,
+   "target": "synthetic-vault"
+  },
+  {
+   "actions": [
+    {
+     "amount": 1,
+     "kind": "generic",
+     "slot": 0
+    }
+   ],
+   "initial_balance": 1000,
+   "mint": {
+    "decimals": 0,
+    "transfer_fee": null
+   },
+   "name": "case-0-3",
+   "schema_version": 1,
+   "seed": 6925469781351987512,
+   "target": "synthetic-vault"
+  },
+  {
+   "actions": [
+    {
+     "amount": 105,
+     "kind": "generic",
+     "slot": 0
+    }
+   ],
+   "initial_balance": 1000,
+   "mint": {
+    "decimals": 0,
+    "transfer_fee": null
+   },
+   "name": "case-0-4",
+   "schema_version": 1,
+   "seed": 17208944103731216951,
+   "target": "synthetic-vault"
+  },
+  {
+   "actions": [
+    {
+     "amount": 1000,
+     "kind": "generic",
+     "slot": 0
+    },
+    {
+     "kind": "generic",
+     "slot": 2
+    }
+   ],
+   "initial_balance": 1000,
+   "mint": {
+    "decimals": 0,
+    "transfer_fee": null
+   },
+   "name": "case-0-5",
+   "schema_version": 1,
+   "seed": 849515526314703732,
+   "target": "synthetic-vault"
+  }
+ ]
+}

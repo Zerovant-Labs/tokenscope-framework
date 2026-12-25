@@ -13,6 +13,7 @@ use tokenscope_model::{
 mod dimensions;
 pub mod exploration;
 mod guided;
+pub mod r3;
 mod stateful;
 
 pub use dimensions::{
