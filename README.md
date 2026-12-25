@@ -43,6 +43,9 @@ Assessment v2 projects saved campaign evidence into JSON, text, JUnit and SARIF
 data, with typed evidence needs, severity, confidence and explicit undecided
 verdicts. [Guide](docs/r3/f08.md). No command uses it yet.
 
+`tokenscope_adapter::r3::onboarding` assesses those properties on a TARGET-1 target with source, as a
+binary or without an IDL, and lists what a missing declaration leaves out ([guide](docs/r3/f13.md)).
+
 ## R3 / Transactions and reference
 
 `tokenscope_executor::r3::litesvm` runs signed legacy and v0 transactions on LiteSVM 0.15.2 in a
