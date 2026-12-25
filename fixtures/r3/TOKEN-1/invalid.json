@@ -1,0 +1,90 @@
+{
+  "contract": "TOKEN-1",
+  "note": "Take the valid record, apply set (JSON pointer to value) and remove, then read it. The reader returns this code.",
+  "cases": [
+    {
+      "name": "newer version",
+      "set": {"/schema_version": 3},
+      "remove": [],
+      "error": "unsupported_schema"
+    },
+    {
+      "name": "the PROFILE-1 kind",
+      "set": {"/schema": "compatibility_profile"},
+      "remove": [],
+      "error": "unsupported_schema"
+    },
+    {
+      "name": "unknown field",
+      "set": {"/certified": true},
+      "remove": [],
+      "error": "malformed"
+    },
+    {
+      "name": "missing limitations",
+      "set": {},
+      "remove": ["/limitations"],
+      "error": "malformed"
+    },
+    {
+      "name": "unknown program",
+      "set": {"/subject/program": "token_2023"},
+      "remove": [],
+      "error": "malformed"
+    },
+    {
+      "name": "another disposition",
+      "set": {"/disposition": "incompatible"},
+      "remove": [],
+      "error": "invalid"
+    },
+    {
+      "name": "no reasons",
+      "set": {"/reasons": []},
+      "remove": [],
+      "error": "invalid"
+    },
+    {
+      "name": "no limitations",
+      "set": {"/limitations": []},
+      "remove": [],
+      "error": "invalid"
+    },
+    {
+      "name": "another ELF",
+      "set": {"/programs/0/elf_sha256": "0000000000000000000000000000000000000000000000000000000000000000"},
+      "remove": [],
+      "error": "invalid"
+    },
+    {
+      "name": "unsupported type shown as scoped",
+      "set": {"/inventory/4/support": "scoped"},
+      "remove": [],
+      "error": "invalid"
+    },
+    {
+      "name": "subject changed after the digest",
+      "set": {"/subject/operations": ["transfer"]},
+      "remove": [],
+      "error": "invalid"
+    },
+    {
+      "name": "observation changed under a passing outcome",
+      "set": {"/checks/0/observations/1/observed": "999"},
+      "remove": [],
+      "error": "invalid"
+    },
+    {
+      "name": "facet of another requirement",
+      "set": {"/checks/0/facet": "close"},
+      "remove": [],
+      "error": "invalid"
+    },
+    {
+      "name": "padding type in a profile",
+      "set": {"/checks/0/extensions": [0]},
+      "remove": [],
+      "error": "invalid"
+    }
+  ]
+}

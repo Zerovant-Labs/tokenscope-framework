@@ -49,6 +49,12 @@ verdicts. [Guide](docs/r3/f08.md). No command uses it yet.
 separate worker process. It checks signatures and blockhashes, and charges fees.
 [Guide](docs/r3/f04.md). No command uses it yet.
 
+## R3 / Token compatibility
+
+[TOKEN-1](contracts/r3/TOKEN-1.json) records the pinned Token-2022 extension inventory, the observed
+lifecycle of owned SPL Token and Token-2022 accounts and a compatibility disposition for one token
+profile. Missing evidence gives `indeterminate`. [Guide](docs/r3/f19.md). No command uses it yet.
+
 ## References
 
 - [Architecture and workspace crates](docs/architecture.md)

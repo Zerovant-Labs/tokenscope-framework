@@ -1,0 +1,1245 @@
+{
+  "contract": "TOKEN-1",
+  "note": "record: a document that a reader accepts, from a run of the lifecycle. profiles: a subject assessed against the record's scope and checks, with the exact disposition and reasons.",
+  "profiles": [
+    {
+      "disposition": "compatible",
+      "name": "legacy lifecycle",
+      "reasons": [
+        "every declared operation has supporting evidence"
+      ],
+      "subject": {
+        "extensions": [],
+        "operations": [
+          "create_mint",
+          "create_ata",
+          "mint",
+          "transfer",
+          "approve",
+          "delegated_transfer",
+          "revoke",
+          "set_authority",
+          "close"
+        ],
+        "program": "spl_token"
+      }
+    },
+    {
+      "disposition": "compatible",
+      "name": "Token-2022 lifecycle",
+      "reasons": [
+        "every declared operation has supporting evidence"
+      ],
+      "subject": {
+        "extensions": [],
+        "operations": [
+          "create_mint",
+          "create_ata",
+          "mint",
+          "transfer",
+          "approve",
+          "delegated_transfer",
+          "revoke",
+          "set_authority",
+          "reallocate",
+          "close"
+        ],
+        "program": "token_2022"
+      }
+    },
+    {
+      "disposition": "incompatible",
+      "name": "reallocation on SPL Token",
+      "reasons": [
+        "R3-P4-02.03.spl_token.reallocate rejected"
+      ],
+      "subject": {
+        "extensions": [],
+        "operations": [
+          "reallocate"
+        ],
+        "program": "spl_token"
+      }
+    },
+    {
+      "disposition": "incompatible",
+      "name": "prohibited mint pair",
+      "reasons": [
+        "R3-P4-02.03.token_2022 rejected"
+      ],
+      "subject": {
+        "extensions": [
+          10,
+          25
+        ],
+        "operations": [
+          "transfer"
+        ],
+        "program": "token_2022"
+      }
+    },
+    {
+      "disposition": "indeterminate",
+      "name": "close authority not run on Token-2022",
+      "reasons": [
+        "no evidence for close"
+      ],
+      "subject": {
+        "extensions": [
+          3
+        ],
+        "operations": [
+          "close"
+        ],
+        "program": "token_2022"
+      }
+    },
+    {
+      "disposition": "out_of_scope",
+      "name": "transfer fee not declared",
+      "reasons": [
+        "extension 1 is outside the declared scope"
+      ],
+      "subject": {
+        "extensions": [
+          1
+        ],
+        "operations": [
+          "transfer"
+        ],
+        "program": "token_2022"
+      }
+    }
+  ],
+  "record": {
+    "checks": [
+      {
+        "control": {
+          "action": "mint with a signer that is not the mint authority",
+          "expected": "Failure(Custom(4))",
+          "observed": "Failure(Custom(4))"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "mint",
+        "id": "R3-P4-01.01.spl_token",
+        "observations": [
+          {
+            "expected": "accepted",
+            "name": "mint_to",
+            "observed": "accepted"
+          },
+          {
+            "expected": "1000",
+            "name": "supply",
+            "observed": "1000"
+          },
+          {
+            "expected": "1000",
+            "name": "balance",
+            "observed": "1000"
+          }
+        ],
+        "operations": [
+          "mint"
+        ],
+        "outcome": "supported",
+        "program": "spl_token",
+        "requirement": "R3-P4-01.01"
+      },
+      {
+        "control": {
+          "action": "mint with a signer that is not the mint authority",
+          "expected": "Failure(Custom(4))",
+          "observed": "Failure(Custom(4))"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "mint",
+        "id": "R3-P4-01.01.token_2022",
+        "observations": [
+          {
+            "expected": "accepted",
+            "name": "mint_to",
+            "observed": "accepted"
+          },
+          {
+            "expected": "1000",
+            "name": "supply",
+            "observed": "1000"
+          },
+          {
+            "expected": "1000",
+            "name": "balance",
+            "observed": "1000"
+          }
+        ],
+        "operations": [
+          "mint"
+        ],
+        "outcome": "supported",
+        "program": "token_2022",
+        "requirement": "R3-P4-01.01"
+      },
+      {
+        "control": {
+          "action": "create an associated account at an underived address",
+          "expected": "Failure(InvalidSeeds)",
+          "observed": "Failure(InvalidSeeds)"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "ata",
+        "id": "R3-P4-01.02.spl_token",
+        "observations": [
+          {
+            "expected": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+            "name": "token_program",
+            "observed": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+          },
+          {
+            "expected": "EXmzg5bEFf48z2ajn51BxgpcSQ6mL7LNDgPkguGuG8UC",
+            "name": "mint",
+            "observed": "EXmzg5bEFf48z2ajn51BxgpcSQ6mL7LNDgPkguGuG8UC"
+          },
+          {
+            "expected": "Hkg6X28vArtyipbQJmh4bYBkqZqqwLbmSpXgUAWiEN9K",
+            "name": "owner",
+            "observed": "Hkg6X28vArtyipbQJmh4bYBkqZqqwLbmSpXgUAWiEN9K"
+          },
+          {
+            "expected": "accepted",
+            "name": "idempotent_create",
+            "observed": "accepted"
+          }
+        ],
+        "operations": [
+          "create_ata"
+        ],
+        "outcome": "supported",
+        "program": "spl_token",
+        "requirement": "R3-P4-01.02"
+      },
+      {
+        "control": {
+          "action": "create an associated account at an underived address",
+          "expected": "Failure(InvalidSeeds)",
+          "observed": "Failure(InvalidSeeds)"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "ata",
+        "id": "R3-P4-01.02.token_2022",
+        "observations": [
+          {
+            "expected": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+            "name": "token_program",
+            "observed": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+          },
+          {
+            "expected": "48bzVb7CewHHTh1seHD4nBiSa7VuWnn9wKU3erjLuRjQ",
+            "name": "mint",
+            "observed": "48bzVb7CewHHTh1seHD4nBiSa7VuWnn9wKU3erjLuRjQ"
+          },
+          {
+            "expected": "Hkg6X28vArtyipbQJmh4bYBkqZqqwLbmSpXgUAWiEN9K",
+            "name": "owner",
+            "observed": "Hkg6X28vArtyipbQJmh4bYBkqZqqwLbmSpXgUAWiEN9K"
+          },
+          {
+            "expected": "accepted",
+            "name": "idempotent_create",
+            "observed": "accepted"
+          }
+        ],
+        "operations": [
+          "create_ata"
+        ],
+        "outcome": "supported",
+        "program": "token_2022",
+        "requirement": "R3-P4-01.02"
+      },
+      {
+        "control": {
+          "action": "transfer more than the balance",
+          "expected": "Failure(Custom(1))",
+          "observed": "Failure(Custom(1))"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "transfer",
+        "id": "R3-P4-01.03.spl_token",
+        "observations": [
+          {
+            "expected": "accepted",
+            "name": "transfer",
+            "observed": "accepted"
+          },
+          {
+            "expected": "700",
+            "name": "source",
+            "observed": "700"
+          },
+          {
+            "expected": "300",
+            "name": "destination",
+            "observed": "300"
+          },
+          {
+            "expected": "1000",
+            "name": "supply",
+            "observed": "1000"
+          }
+        ],
+        "operations": [
+          "transfer"
+        ],
+        "outcome": "supported",
+        "program": "spl_token",
+        "requirement": "R3-P4-01.03"
+      },
+      {
+        "control": {
+          "action": "transfer more than the balance",
+          "expected": "Failure(Custom(1))",
+          "observed": "Failure(Custom(1))"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "transfer",
+        "id": "R3-P4-01.03.token_2022",
+        "observations": [
+          {
+            "expected": "accepted",
+            "name": "transfer",
+            "observed": "accepted"
+          },
+          {
+            "expected": "700",
+            "name": "source",
+            "observed": "700"
+          },
+          {
+            "expected": "300",
+            "name": "destination",
+            "observed": "300"
+          },
+          {
+            "expected": "1000",
+            "name": "supply",
+            "observed": "1000"
+          }
+        ],
+        "operations": [
+          "transfer"
+        ],
+        "outcome": "supported",
+        "program": "token_2022",
+        "requirement": "R3-P4-01.03"
+      },
+      {
+        "control": {
+          "action": "spend as the revoked delegate",
+          "expected": "Failure(Custom(4))",
+          "observed": "Failure(Custom(4))"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "delegate",
+        "id": "R3-P4-01.04.spl_token",
+        "observations": [
+          {
+            "expected": "accepted",
+            "name": "approve",
+            "observed": "accepted"
+          },
+          {
+            "expected": "7WSpz4fyZvmftgyURJphUkoyCS73rLu8vyUwLxYy3Grx",
+            "name": "delegate",
+            "observed": "7WSpz4fyZvmftgyURJphUkoyCS73rLu8vyUwLxYy3Grx"
+          },
+          {
+            "expected": "200",
+            "name": "allowance",
+            "observed": "200"
+          },
+          {
+            "expected": "Failure(Custom(1))",
+            "name": "over_allowance",
+            "observed": "Failure(Custom(1))"
+          },
+          {
+            "expected": "accepted",
+            "name": "delegated_transfer",
+            "observed": "accepted"
+          },
+          {
+            "expected": "150",
+            "name": "allowance_after_spend",
+            "observed": "150"
+          },
+          {
+            "expected": "650",
+            "name": "source",
+            "observed": "650"
+          },
+          {
+            "expected": "350",
+            "name": "destination",
+            "observed": "350"
+          },
+          {
+            "expected": "accepted",
+            "name": "revoke",
+            "observed": "accepted"
+          },
+          {
+            "expected": "none",
+            "name": "delegate_after_revoke",
+            "observed": "none"
+          },
+          {
+            "expected": "0",
+            "name": "allowance_after_revoke",
+            "observed": "0"
+          }
+        ],
+        "operations": [
+          "approve",
+          "delegated_transfer",
+          "revoke"
+        ],
+        "outcome": "supported",
+        "program": "spl_token",
+        "requirement": "R3-P4-01.04"
+      },
+      {
+        "control": {
+          "action": "spend as the revoked delegate",
+          "expected": "Failure(Custom(4))",
+          "observed": "Failure(Custom(4))"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "delegate",
+        "id": "R3-P4-01.04.token_2022",
+        "observations": [
+          {
+            "expected": "accepted",
+            "name": "approve",
+            "observed": "accepted"
+          },
+          {
+            "expected": "7WSpz4fyZvmftgyURJphUkoyCS73rLu8vyUwLxYy3Grx",
+            "name": "delegate",
+            "observed": "7WSpz4fyZvmftgyURJphUkoyCS73rLu8vyUwLxYy3Grx"
+          },
+          {
+            "expected": "200",
+            "name": "allowance",
+            "observed": "200"
+          },
+          {
+            "expected": "Failure(Custom(1))",
+            "name": "over_allowance",
+            "observed": "Failure(Custom(1))"
+          },
+          {
+            "expected": "accepted",
+            "name": "delegated_transfer",
+            "observed": "accepted"
+          },
+          {
+            "expected": "150",
+            "name": "allowance_after_spend",
+            "observed": "150"
+          },
+          {
+            "expected": "650",
+            "name": "source",
+            "observed": "650"
+          },
+          {
+            "expected": "350",
+            "name": "destination",
+            "observed": "350"
+          },
+          {
+            "expected": "accepted",
+            "name": "revoke",
+            "observed": "accepted"
+          },
+          {
+            "expected": "none",
+            "name": "delegate_after_revoke",
+            "observed": "none"
+          },
+          {
+            "expected": "0",
+            "name": "allowance_after_revoke",
+            "observed": "0"
+          }
+        ],
+        "operations": [
+          "approve",
+          "delegated_transfer",
+          "revoke"
+        ],
+        "outcome": "supported",
+        "program": "token_2022",
+        "requirement": "R3-P4-01.04"
+      },
+      {
+        "control": {
+          "action": "mint with the replaced authority",
+          "expected": "Failure(Custom(4))",
+          "observed": "Failure(Custom(4))"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "authority",
+        "id": "R3-P4-01.05.spl_token",
+        "observations": [
+          {
+            "expected": "accepted",
+            "name": "set_authority",
+            "observed": "accepted"
+          },
+          {
+            "expected": "9DRJPjVKEGKHz22CKy2diRL9ic7mNJLERHiYmHsLVPYd",
+            "name": "mint_authority",
+            "observed": "9DRJPjVKEGKHz22CKy2diRL9ic7mNJLERHiYmHsLVPYd"
+          },
+          {
+            "expected": "accepted",
+            "name": "mint_by_successor",
+            "observed": "accepted"
+          },
+          {
+            "expected": "1005",
+            "name": "supply",
+            "observed": "1005"
+          }
+        ],
+        "operations": [
+          "set_authority"
+        ],
+        "outcome": "supported",
+        "program": "spl_token",
+        "requirement": "R3-P4-01.05"
+      },
+      {
+        "control": {
+          "action": "mint with the replaced authority",
+          "expected": "Failure(Custom(4))",
+          "observed": "Failure(Custom(4))"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "authority",
+        "id": "R3-P4-01.05.token_2022",
+        "observations": [
+          {
+            "expected": "accepted",
+            "name": "set_authority",
+            "observed": "accepted"
+          },
+          {
+            "expected": "9DRJPjVKEGKHz22CKy2diRL9ic7mNJLERHiYmHsLVPYd",
+            "name": "mint_authority",
+            "observed": "9DRJPjVKEGKHz22CKy2diRL9ic7mNJLERHiYmHsLVPYd"
+          },
+          {
+            "expected": "accepted",
+            "name": "mint_by_successor",
+            "observed": "accepted"
+          },
+          {
+            "expected": "1005",
+            "name": "supply",
+            "observed": "1005"
+          }
+        ],
+        "operations": [
+          "set_authority"
+        ],
+        "outcome": "supported",
+        "program": "token_2022",
+        "requirement": "R3-P4-01.05"
+      },
+      {
+        "control": {
+          "action": "close with a balance",
+          "expected": "Failure(Custom(11))",
+          "observed": "Failure(Custom(11))"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "close",
+        "id": "R3-P4-01.06.spl_token",
+        "observations": [
+          {
+            "expected": "accepted",
+            "name": "empty",
+            "observed": "accepted"
+          },
+          {
+            "expected": "accepted",
+            "name": "close",
+            "observed": "accepted"
+          },
+          {
+            "expected": "0",
+            "name": "closed_lamports",
+            "observed": "0"
+          },
+          {
+            "expected": "2039280",
+            "name": "recipient_lamports",
+            "observed": "2039280"
+          },
+          {
+            "expected": "1005",
+            "name": "destination",
+            "observed": "1005"
+          }
+        ],
+        "operations": [
+          "close"
+        ],
+        "outcome": "supported",
+        "program": "spl_token",
+        "requirement": "R3-P4-01.06"
+      },
+      {
+        "control": {
+          "action": "close with a balance",
+          "expected": "Failure(Custom(11))",
+          "observed": "Failure(Custom(11))"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "close",
+        "id": "R3-P4-01.06.token_2022",
+        "observations": [
+          {
+            "expected": "accepted",
+            "name": "empty",
+            "observed": "accepted"
+          },
+          {
+            "expected": "accepted",
+            "name": "close",
+            "observed": "accepted"
+          },
+          {
+            "expected": "0",
+            "name": "closed_lamports",
+            "observed": "0"
+          },
+          {
+            "expected": "2108880",
+            "name": "recipient_lamports",
+            "observed": "2108880"
+          },
+          {
+            "expected": "1005",
+            "name": "destination",
+            "observed": "1005"
+          }
+        ],
+        "operations": [
+          "close"
+        ],
+        "outcome": "supported",
+        "program": "token_2022",
+        "requirement": "R3-P4-01.06"
+      },
+      {
+        "control": {
+          "action": "read the discriminant after the last pinned type",
+          "expected": "unknown",
+          "observed": "unknown"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "inventory",
+        "id": "R3-P4-02.01.token_2022",
+        "observations": [
+          {
+            "expected": "29",
+            "name": "types",
+            "observed": "29"
+          },
+          {
+            "expected": "5",
+            "name": "derived_account_types",
+            "observed": "5"
+          }
+        ],
+        "operations": [],
+        "outcome": "supported",
+        "program": "token_2022",
+        "requirement": "R3-P4-02.01"
+      },
+      {
+        "control": {
+          "action": "initialize the same mint again",
+          "expected": "Failure(Custom(6))",
+          "observed": "Failure(Custom(6))"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "create",
+        "id": "R3-P4-02.02.spl_token",
+        "observations": [
+          {
+            "expected": "accepted",
+            "name": "allocate_mint",
+            "observed": "accepted"
+          },
+          {
+            "expected": "accepted",
+            "name": "initialize_mint",
+            "observed": "accepted"
+          },
+          {
+            "expected": "accepted",
+            "name": "create_first",
+            "observed": "accepted"
+          },
+          {
+            "expected": "accepted",
+            "name": "create_second",
+            "observed": "accepted"
+          },
+          {
+            "expected": "82",
+            "name": "mint_bytes",
+            "observed": "82"
+          },
+          {
+            "expected": "165",
+            "name": "account_bytes",
+            "observed": "165"
+          }
+        ],
+        "operations": [
+          "create_mint",
+          "create_ata"
+        ],
+        "outcome": "supported",
+        "program": "spl_token",
+        "requirement": "R3-P4-02.02"
+      },
+      {
+        "control": {
+          "action": "initialize the same mint again",
+          "expected": "Failure(Custom(6))",
+          "observed": "Failure(Custom(6))"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "create",
+        "id": "R3-P4-02.02.token_2022",
+        "observations": [
+          {
+            "expected": "accepted",
+            "name": "allocate_mint",
+            "observed": "accepted"
+          },
+          {
+            "expected": "accepted",
+            "name": "initialize_mint",
+            "observed": "accepted"
+          },
+          {
+            "expected": "accepted",
+            "name": "create_first",
+            "observed": "accepted"
+          },
+          {
+            "expected": "accepted",
+            "name": "create_second",
+            "observed": "accepted"
+          },
+          {
+            "expected": "82",
+            "name": "mint_bytes",
+            "observed": "82"
+          },
+          {
+            "expected": "170",
+            "name": "account_bytes",
+            "observed": "170"
+          }
+        ],
+        "operations": [
+          "create_mint",
+          "create_ata"
+        ],
+        "outcome": "supported",
+        "program": "token_2022",
+        "requirement": "R3-P4-02.02"
+      },
+      {
+        "control": {
+          "action": "initialize the same account without it",
+          "expected": "accepted",
+          "observed": "accepted"
+        },
+        "expect": "rejected",
+        "extensions": [
+          3
+        ],
+        "facet": "invalid",
+        "id": "R3-P4-02.03.spl_token.extension",
+        "observations": [
+          {
+            "expected": "Failure(Custom(12))",
+            "name": "initialize_close_authority",
+            "observed": "Failure(Custom(12))"
+          }
+        ],
+        "operations": [
+          "create_mint"
+        ],
+        "outcome": "rejected",
+        "program": "spl_token",
+        "requirement": "R3-P4-02.03"
+      },
+      {
+        "control": {
+          "action": "transfer from the unchanged account",
+          "expected": "accepted",
+          "observed": "accepted"
+        },
+        "expect": "rejected",
+        "extensions": [],
+        "facet": "invalid",
+        "id": "R3-P4-02.03.spl_token.reallocate",
+        "observations": [
+          {
+            "expected": "Failure(Custom(12))",
+            "name": "reallocate",
+            "observed": "Failure(Custom(12))"
+          },
+          {
+            "expected": "165",
+            "name": "account_bytes",
+            "observed": "165"
+          }
+        ],
+        "operations": [
+          "reallocate"
+        ],
+        "outcome": "rejected",
+        "program": "spl_token",
+        "requirement": "R3-P4-02.03"
+      },
+      {
+        "control": {
+          "action": "create each extension alone",
+          "expected": "accepted",
+          "observed": "accepted"
+        },
+        "expect": "rejected",
+        "extensions": [
+          10,
+          25
+        ],
+        "facet": "invalid",
+        "id": "R3-P4-02.03.token_2022",
+        "observations": [
+          {
+            "expected": "Failure(3, Custom(51))",
+            "name": "create_mint",
+            "observed": "Failure(3, Custom(51))"
+          },
+          {
+            "expected": "absent",
+            "name": "mint_account",
+            "observed": "absent"
+          }
+        ],
+        "operations": [
+          "create_mint"
+        ],
+        "outcome": "rejected",
+        "program": "token_2022",
+        "requirement": "R3-P4-02.03"
+      },
+      {
+        "control": {
+          "action": "transfer with a signer that is not the owner",
+          "expected": "Failure(Custom(4))",
+          "observed": "Failure(Custom(4))"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "lifecycle",
+        "id": "R3-P4-02.04.spl_token",
+        "observations": [
+          {
+            "expected": "650",
+            "name": "source",
+            "observed": "650"
+          },
+          {
+            "expected": "355",
+            "name": "destination",
+            "observed": "355"
+          },
+          {
+            "expected": "1005",
+            "name": "supply_equals_balances",
+            "observed": "1005"
+          }
+        ],
+        "operations": [],
+        "outcome": "supported",
+        "program": "spl_token",
+        "requirement": "R3-P4-02.04"
+      },
+      {
+        "control": {
+          "action": "reallocate an account of another owner",
+          "expected": "Failure(Custom(4))",
+          "observed": "Failure(Custom(4))"
+        },
+        "expect": "accepted",
+        "extensions": [],
+        "facet": "lifecycle",
+        "id": "R3-P4-02.04.token_2022",
+        "observations": [
+          {
+            "expected": "650",
+            "name": "source",
+            "observed": "650"
+          },
+          {
+            "expected": "355",
+            "name": "destination",
+            "observed": "355"
+          },
+          {
+            "expected": "1005",
+            "name": "supply_equals_balances",
+            "observed": "1005"
+          },
+          {
+            "expected": "accepted",
+            "name": "reallocate",
+            "observed": "accepted"
+          },
+          {
+            "expected": "175",
+            "name": "account_bytes",
+            "observed": "175"
+          },
+          {
+            "expected": "accepted",
+            "name": "transfer_after",
+            "observed": "accepted"
+          }
+        ],
+        "operations": [
+          "reallocate"
+        ],
+        "outcome": "supported",
+        "program": "token_2022",
+        "requirement": "R3-P4-02.04"
+      }
+    ],
+    "configuration_sha256": "ee3622e506a04c664838e29582140a126b75145b7580809c261b33555b733538",
+    "disposition": "compatible",
+    "input_sha256": "d36413f136ee463e2ecc84cd2e400c0126c71597caba85ed4088db985a9a2389",
+    "inventory": [
+      {
+        "id": 0,
+        "name": "Uninitialized",
+        "requires": [],
+        "side": "padding",
+        "support": "reserved"
+      },
+      {
+        "id": 1,
+        "name": "TransferFeeConfig",
+        "requires": [
+          2
+        ],
+        "side": "mint",
+        "support": "scoped"
+      },
+      {
+        "id": 2,
+        "name": "TransferFeeAmount",
+        "requires": [],
+        "side": "account",
+        "support": "scoped"
+      },
+      {
+        "id": 3,
+        "name": "MintCloseAuthority",
+        "requires": [],
+        "side": "mint",
+        "support": "scoped"
+      },
+      {
+        "id": 4,
+        "name": "ConfidentialTransferMint",
+        "requires": [],
+        "side": "mint",
+        "support": "unsupported"
+      },
+      {
+        "id": 5,
+        "name": "ConfidentialTransferAccount",
+        "requires": [],
+        "side": "account",
+        "support": "unsupported"
+      },
+      {
+        "id": 6,
+        "name": "DefaultAccountState",
+        "requires": [],
+        "side": "mint",
+        "support": "scoped"
+      },
+      {
+        "id": 7,
+        "name": "ImmutableOwner",
+        "requires": [],
+        "side": "account",
+        "support": "scoped"
+      },
+      {
+        "id": 8,
+        "name": "MemoTransfer",
+        "requires": [],
+        "side": "account",
+        "support": "scoped"
+      },
+      {
+        "id": 9,
+        "name": "NonTransferable",
+        "requires": [
+          7,
+          13
+        ],
+        "side": "mint",
+        "support": "scoped"
+      },
+      {
+        "id": 10,
+        "name": "InterestBearingConfig",
+        "requires": [],
+        "side": "mint",
+        "support": "scoped"
+      },
+      {
+        "id": 11,
+        "name": "CpiGuard",
+        "requires": [],
+        "side": "account",
+        "support": "scoped"
+      },
+      {
+        "id": 12,
+        "name": "PermanentDelegate",
+        "requires": [],
+        "side": "mint",
+        "support": "scoped"
+      },
+      {
+        "id": 13,
+        "name": "NonTransferableAccount",
+        "requires": [],
+        "side": "account",
+        "support": "scoped"
+      },
+      {
+        "id": 14,
+        "name": "TransferHook",
+        "requires": [
+          15
+        ],
+        "side": "mint",
+        "support": "fixture_subset"
+      },
+      {
+        "id": 15,
+        "name": "TransferHookAccount",
+        "requires": [],
+        "side": "account",
+        "support": "fixture_subset"
+      },
+      {
+        "id": 16,
+        "name": "ConfidentialTransferFeeConfig",
+        "requires": [],
+        "side": "mint",
+        "support": "unsupported"
+      },
+      {
+        "id": 17,
+        "name": "ConfidentialTransferFeeAmount",
+        "requires": [],
+        "side": "account",
+        "support": "unsupported"
+      },
+      {
+        "id": 18,
+        "name": "MetadataPointer",
+        "requires": [],
+        "side": "mint",
+        "support": "scoped"
+      },
+      {
+        "id": 19,
+        "name": "TokenMetadata",
+        "requires": [],
+        "side": "mint",
+        "support": "scoped"
+      },
+      {
+        "id": 20,
+        "name": "GroupPointer",
+        "requires": [],
+        "side": "mint",
+        "support": "scoped"
+      },
+      {
+        "id": 21,
+        "name": "TokenGroup",
+        "requires": [],
+        "side": "mint",
+        "support": "scoped"
+      },
+      {
+        "id": 22,
+        "name": "GroupMemberPointer",
+        "requires": [],
+        "side": "mint",
+        "support": "scoped"
+      },
+      {
+        "id": 23,
+        "name": "TokenGroupMember",
+        "requires": [],
+        "side": "mint",
+        "support": "scoped"
+      },
+      {
+        "id": 24,
+        "name": "ConfidentialMintBurn",
+        "requires": [],
+        "side": "mint",
+        "support": "unsupported"
+      },
+      {
+        "id": 25,
+        "name": "ScaledUiAmount",
+        "requires": [],
+        "side": "mint",
+        "support": "scoped"
+      },
+      {
+        "id": 26,
+        "name": "Pausable",
+        "requires": [
+          27
+        ],
+        "side": "mint",
+        "support": "scoped"
+      },
+      {
+        "id": 27,
+        "name": "PausableAccount",
+        "requires": [],
+        "side": "account",
+        "support": "scoped"
+      },
+      {
+        "id": 28,
+        "name": "PermissionedBurn",
+        "requires": [],
+        "side": "mint",
+        "support": "unsupported"
+      }
+    ],
+    "limitations": [
+      "Owned accounts and bundled programs in Mollusk only. Signatures and blockhashes are not checked.",
+      "Lifecycle evidence covers mints without extensions. Another extension set is indeterminate.",
+      "Token-2022 reallocation is observed for MemoTransfer only.",
+      "No claim about mainnet deployments, wallets, issuer policy or combinations that were not run."
+    ],
+    "producer": {
+      "name": "tokenscope-executor",
+      "revision": "fixture",
+      "version": "0.1.0"
+    },
+    "programs": [
+      {
+        "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "elf_sha256": "8190d3f7ceb6cb7a7a8d8924bff89f9f611e15ce1f806f2b6237f3311a98f697",
+        "name": "spl_token"
+      },
+      {
+        "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+        "elf_sha256": "b2a7ce1ea6dfbcbc5ccb0e7f48f7c61dced1a86582d1c7d2e059ac54ed612da4",
+        "name": "token_2022"
+      },
+      {
+        "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+        "elf_sha256": "6804554e69fd3a58caa191dc4a58f4c67223d30ca28ab8987f39fc18d2f7374d",
+        "name": "associated_token"
+      }
+    ],
+    "reasons": [
+      "every declared operation has supporting evidence"
+    ],
+    "runtime_sha256": "b065b4cc1f6ce4af8ec41e8ce38e26b22c2955bd499949f9d4b4038a7b92562d",
+    "schema": "tokenscope.compatibility.v2",
+    "schema_version": 2,
+    "scope": {
+      "extensions": [
+        3,
+        10,
+        25
+      ],
+      "operations": [
+        "create_mint",
+        "create_ata",
+        "mint",
+        "transfer",
+        "approve",
+        "delegated_transfer",
+        "revoke",
+        "set_authority",
+        "reallocate",
+        "close"
+      ],
+      "programs": [
+        "spl_token",
+        "token_2022"
+      ]
+    },
+    "subject": {
+      "extensions": [],
+      "operations": [
+        "create_mint",
+        "create_ata",
+        "mint",
+        "transfer",
+        "approve",
+        "delegated_transfer",
+        "revoke",
+        "set_authority",
+        "close"
+      ],
+      "program": "spl_token"
+    },
+    "target_sha256": "f0be46e3a3f868f587be0b25bc6be25dad0ee9d5f53d5197fb9da6b0e833f619"
+  }
+}

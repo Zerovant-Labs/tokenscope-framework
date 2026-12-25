@@ -1,0 +1,321 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TOKEN-1",
+  "description": "Pinned token inventory, evidence of the legacy lifecycle and the compatibility disposition of one token profile. The schema states shape. x-rules states the checks that a reader also makes.",
+  "x-max-bytes": 262144,
+  "x-compatibility": [
+    "Any change to a field, enumeration, bound, pinned program, inventory entry, limitation or derivation rule needs a new version and a migration fixture. A reader rejects another schema string, another version and any unknown or missing field.",
+    "Duplicate keys and floats are rejected. Canonical JSON has sorted keys, ordered arrays and no insignificant whitespace.",
+    "PROFILE-1 v1 declarations are a different record and stay unchanged. Each reader rejects the other kind.",
+    "Another token program binary or interface version is another profile. It needs its own extracted inventory and a new version of this contract."
+  ],
+  "x-rules": [
+    "programs and inventory equal the pinned values of the reader.",
+    "target_sha256, input_sha256 and configuration_sha256 are the record digests of programs, subject and scope.",
+    "scope and subject lists are sorted and unique. Extension types are in the range 1 to 28.",
+    "checks are sorted by id and unique. requirement and facet are one of the ten pinned pairs.",
+    "A check holds when observations is not empty, each observed value equals its expected value and the control result equals the expected result. outcome is violated when it does not hold, else supported for expect accepted and rejected for expect rejected.",
+    "disposition is out_of_scope when the subject names a program, extension type or operation that the scope does not declare. Else it is incompatible when a check of the same program that is not supported has extensions within the subject's and covers no single operation, create_mint or a subject operation. Else it is indeterminate when the subject has no operation, or an operation has no supported check of the same program with exactly the subject's extensions. Else it is compatible.",
+    "reasons and limitations equal the derived values."
+  ],
+  "$ref": "#/$defs/Report",
+  "$defs": {
+    "Id": {
+      "type": "string",
+      "pattern": "^[!-~]{1,128}$"
+    },
+    "Text": {
+      "type": "string",
+      "pattern": "^[ -~]{1,512}$"
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "Program": {
+      "enum": ["spl_token", "token_2022"]
+    },
+    "Operation": {
+      "enum": [
+        "create_mint",
+        "create_ata",
+        "mint",
+        "transfer",
+        "approve",
+        "delegated_transfer",
+        "revoke",
+        "set_authority",
+        "reallocate",
+        "close"
+      ]
+    },
+    "Extensions": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 28
+      }
+    },
+    "Operations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Operation"
+      }
+    },
+    "Report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "schema_version",
+        "producer",
+        "target_sha256",
+        "input_sha256",
+        "configuration_sha256",
+        "runtime_sha256",
+        "programs",
+        "inventory",
+        "scope",
+        "subject",
+        "checks",
+        "disposition",
+        "reasons",
+        "limitations"
+      ],
+      "properties": {
+        "schema": {
+          "const": "tokenscope.compatibility.v2"
+        },
+        "schema_version": {
+          "const": 2
+        },
+        "producer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "version", "revision"],
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/Id"
+            },
+            "version": {
+              "$ref": "#/$defs/Id"
+            },
+            "revision": {
+              "$ref": "#/$defs/Id"
+            }
+          }
+        },
+        "target_sha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "input_sha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "configuration_sha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "runtime_sha256": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "programs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "address", "elf_sha256"],
+            "properties": {
+              "name": {
+                "enum": ["spl_token", "token_2022", "associated_token"]
+              },
+              "address": {
+                "$ref": "#/$defs/Id"
+              },
+              "elf_sha256": {
+                "$ref": "#/$defs/Sha256"
+              }
+            }
+          }
+        },
+        "inventory": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "name", "side", "support", "requires"],
+            "properties": {
+              "id": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 28
+              },
+              "name": {
+                "$ref": "#/$defs/Id"
+              },
+              "side": {
+                "enum": ["padding", "mint", "account"]
+              },
+              "support": {
+                "enum": ["reserved", "scoped", "fixture_subset", "unsupported"]
+              },
+              "requires": {
+                "$ref": "#/$defs/Extensions"
+              }
+            }
+          }
+        },
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["programs", "extensions", "operations"],
+          "properties": {
+            "programs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Program"
+              }
+            },
+            "extensions": {
+              "$ref": "#/$defs/Extensions"
+            },
+            "operations": {
+              "$ref": "#/$defs/Operations"
+            }
+          }
+        },
+        "subject": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["program", "extensions", "operations"],
+          "properties": {
+            "program": {
+              "$ref": "#/$defs/Program"
+            },
+            "extensions": {
+              "$ref": "#/$defs/Extensions"
+            },
+            "operations": {
+              "$ref": "#/$defs/Operations"
+            }
+          }
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Check"
+          }
+        },
+        "disposition": {
+          "enum": ["compatible", "incompatible", "indeterminate", "out_of_scope"]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Text"
+          }
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Text"
+          }
+        }
+      }
+    },
+    "Check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "requirement",
+        "facet",
+        "program",
+        "operations",
+        "extensions",
+        "expect",
+        "observations",
+        "control",
+        "outcome"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "requirement": {
+          "enum": [
+            "R3-P4-01.01",
+            "R3-P4-01.02",
+            "R3-P4-01.03",
+            "R3-P4-01.04",
+            "R3-P4-01.05",
+            "R3-P4-01.06",
+            "R3-P4-02.01",
+            "R3-P4-02.02",
+            "R3-P4-02.03",
+            "R3-P4-02.04"
+          ]
+        },
+        "facet": {
+          "enum": ["mint", "ata", "transfer", "delegate", "authority", "close", "inventory", "create", "invalid", "lifecycle"]
+        },
+        "program": {
+          "$ref": "#/$defs/Program"
+        },
+        "operations": {
+          "$ref": "#/$defs/Operations"
+        },
+        "extensions": {
+          "$ref": "#/$defs/Extensions"
+        },
+        "expect": {
+          "enum": ["accepted", "rejected"]
+        },
+        "observations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "expected", "observed"],
+            "properties": {
+              "name": {
+                "$ref": "#/$defs/Id"
+              },
+              "expected": {
+                "$ref": "#/$defs/Text"
+              },
+              "observed": {
+                "$ref": "#/$defs/Text"
+              }
+            }
+          }
+        },
+        "control": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "expected", "observed"],
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/Text"
+            },
+            "expected": {
+              "$ref": "#/$defs/Text"
+            },
+            "observed": {
+              "$ref": "#/$defs/Text"
+            }
+          }
+        },
+        "outcome": {
+          "enum": ["supported", "rejected", "violated"]
+        }
+      }
+    }
+  }
+}
