@@ -411,7 +411,7 @@ impl<'de> Deserialize<'de> for StrictJson {
 }
 
 /// Parse one record: bound, strict JSON, schema and version, then the exact shape.
-pub(crate) fn parse_strict<T: Serialize + DeserializeOwned>(
+pub fn parse_strict<T: Serialize + DeserializeOwned>(
     text: &str,
     limit: usize,
     schema: &str,
