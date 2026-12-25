@@ -53,6 +53,10 @@ binary or without an IDL, and lists what a missing declaration leaves out ([guid
 native programs, memo and associated token accounts, with no signing or network access.
 [Guide](docs/r3/f12.md). No command uses it yet.
 
+Accounting checks compare observed amounts with an independent integer ledger:
+bounds, units, rounding, fees, conservation, solvency and shares.
+[Guide](docs/r3/f10.md). No command uses them yet.
+
 ## R3 / Transactions and reference
 
 `tokenscope_executor::r3::litesvm` runs signed legacy and v0 transactions on LiteSVM 0.15.2 in a

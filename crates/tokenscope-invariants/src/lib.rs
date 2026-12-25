@@ -7,7 +7,6 @@
 //! A verdict of [`Verdict::NotApplicable`] means the preconditions were not met, which is never
 //! evidence of a bug. Setup problems never reach this crate: the adapter reports them separately.
 
-#[cfg(feature = "r3")]
 pub mod r3;
 
 use std::{

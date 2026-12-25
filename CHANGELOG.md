@@ -40,3 +40,6 @@ Notes for consumers of the Framework crates. Earlier changes are in the Git hist
   minimized regressions with a control. `shrink` is unchanged. [Guide](docs/r3/f17.md)
 - Add `tokenscope_adapter::r3::onboarding`: property assessment of a TARGET-1 manifest, with the
   properties that need an undeclared name listed as omitted. [Guide](docs/r3/f13.md)
+- Add `tokenscope_invariants::r3::accounting`: bounds, denominator, unit, rounding, fee,
+  conservation, solvency and share checks against an independent integer ledger. v1 invariants are
+  unchanged. [Guide](docs/r3/f10.md)
