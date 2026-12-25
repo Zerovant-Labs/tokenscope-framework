@@ -87,7 +87,12 @@ struct Session {
 /// LiteSVM sessions, one worker process each. See the module documentation for the boundary.
 pub struct LiteSvmBackend {
     program: PathBuf,
-    profile: FeatureProfile,
+    /// Options after `serve INPUT_DIR`.
+    args: Vec<String>,
+    /// Time for the worker to answer a start, when the limits set no startup deadline.
+    startup: Duration,
+    /// What a snapshot of this worker restores.
+    scope: SnapshotScope,
     identity: RuntimeIdentityV2,
     capabilities: BackendCapabilities,
     blobs: FixtureBlobs,
@@ -145,16 +150,30 @@ impl LiteSvmBackend {
         blobs: FixtureBlobs,
         profile: FeatureProfile,
     ) -> Result<Self, BackendError> {
+        let args = profile.args();
+        Self::start(program, blobs, args, STARTUP, SnapshotScope::Session)
+    }
+
+    /// [`Self::new`] for any worker that speaks this protocol.
+    pub(super) fn start(
+        program: &Path,
+        blobs: FixtureBlobs,
+        args: Vec<String>,
+        startup: Duration,
+        scope: SnapshotScope,
+    ) -> Result<Self, BackendError> {
         let bytes = std::fs::read(program)
             .map_err(|_| setup("worker_not_found", "the worker binary cannot be read"))?;
-        let mut worker = Worker::start(program, Path::new("/"), &profile, None)?;
-        let (identity, capabilities) = worker.handshake()?;
+        let mut worker = Worker::start(program, Path::new("/"), &args, None)?;
+        let (identity, capabilities) = worker.handshake(startup)?;
         if identity.worker_sha256 != Evidence::observed(Digest::of_bytes(&bytes)) {
             return Err(protocol("the worker reports the digest of another binary"));
         }
         Ok(Self {
             program: program.to_path_buf(),
-            profile,
+            args,
+            startup,
+            scope,
             identity,
             capabilities,
             blobs,
@@ -211,8 +230,10 @@ impl LiteSvmBackend {
             std::fs::write(inputs.0.join(sha256.as_str()), bytes)
                 .map_err(|_| setup("private_directory", "an artifact cannot be written"))?;
         }
-        let mut worker = Worker::start(&self.program, &inputs.0, &self.profile, Some(limits))?;
-        if worker.handshake()? != (self.identity.clone(), self.capabilities.clone()) {
+        let mut worker = Worker::start(&self.program, &inputs.0, &self.args, Some(limits))?;
+        if worker.handshake(startup(limits, self.startup))?
+            != (self.identity.clone(), self.capabilities.clone())
+        {
             return Err(setup(
                 "runtime_mismatch",
                 "the worker is not the one that the backend measured",
@@ -220,7 +241,7 @@ impl LiteSvmBackend {
         }
         worker.send(ExecutionRecord::Limits(limits.clone()))?;
         worker.send(ExecutionRecord::Fixture(fixture.clone()))?;
-        let start = worker.snapshot(startup(limits), &|| false)??;
+        let start = worker.snapshot(startup(limits, self.startup), &|| false)??;
         self.bound(&start, &fixture.digest())?;
         Ok((worker, start))
     }
@@ -229,7 +250,7 @@ impl LiteSvmBackend {
     fn bound(&self, snapshot: &SnapshotRef, fixture_sha256: &Digest) -> Result<(), BackendError> {
         let bound = snapshot.runtime_sha256 == self.identity.digest()
             && snapshot.fixture_sha256 == *fixture_sha256
-            && snapshot.scope == SnapshotScope::Session;
+            && snapshot.scope == self.scope;
         bound
             .then_some(())
             .ok_or_else(|| protocol("the snapshot belongs to another runtime or fixture"))
@@ -241,8 +262,9 @@ impl LiteSvmBackend {
         id: SessionId,
         snapshot: &SnapshotRef,
     ) -> Result<(), BackendError> {
+        let default = self.startup;
         let session = self.session(id)?;
-        let limit = startup(&session.limits);
+        let limit = startup(&session.limits, default);
         let sent = session
             .worker
             .send(ExecutionRecord::Snapshot(snapshot.clone()));
@@ -299,10 +321,10 @@ impl LiteSvmBackend {
     }
 }
 
-fn startup(limits: &ExecutionLimits) -> Duration {
+fn startup(limits: &ExecutionLimits, default: Duration) -> Duration {
     limits
         .startup_timeout_ms
-        .map_or(STARTUP, |ms| Duration::from_millis(ms.into()))
+        .map_or(default, |ms| Duration::from_millis(ms.into()))
 }
 
 impl ExecutionBackend for LiteSvmBackend {
@@ -436,14 +458,14 @@ impl Worker {
     fn start(
         program: &Path,
         inputs: &Path,
-        profile: &FeatureProfile,
+        options: &[String],
         limits: Option<&ExecutionLimits>,
     ) -> Result<Self, BackendError> {
         let inputs = inputs
             .to_str()
             .ok_or_else(|| setup("private_directory", "the path is not UTF-8"))?;
         let mut args = vec!["serve".to_string(), inputs.to_string()];
-        args.extend(profile.args());
+        args.extend_from_slice(options);
         Self::spawn(program, &args, limits)
     }
 
@@ -586,8 +608,11 @@ impl Worker {
         })
     }
 
-    fn handshake(&mut self) -> Result<(RuntimeIdentityV2, BackendCapabilities), BackendError> {
-        match self.record(STARTUP, &|| false)?? {
+    fn handshake(
+        &mut self,
+        limit: Duration,
+    ) -> Result<(RuntimeIdentityV2, BackendCapabilities), BackendError> {
+        match self.record(limit, &|| false)?? {
             ExecutionRecord::Handshake {
                 identity,
                 capabilities,
