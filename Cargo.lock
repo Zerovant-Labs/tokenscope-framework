@@ -3717,7 +3717,9 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokenscope-adapter",
  "tokenscope-model",
+ "tokenscope-report",
 ]
 
 [[package]]

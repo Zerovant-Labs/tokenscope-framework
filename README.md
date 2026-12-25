@@ -62,6 +62,9 @@ profile. Missing evidence gives `indeterminate`. [Guide](docs/r3/f19.md). No com
 reference model and fixtures, resolved by identifier and version. The owned demo escrow is the one
 pack so far. [Guide](docs/r3/f24.md). No command uses it yet.
 
+`tokenscope_report::r3::pack_report` groups what packs found into JSON and Markdown and keeps every
+undecided and refused case visible ([report guide](docs/r3/f25.md)).
+
 ## R3 / Campaigns
 
 `tokenscope_core::r3::feedback` runs campaign rounds, lets observed instruction
