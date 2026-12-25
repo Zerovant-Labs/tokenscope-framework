@@ -43,6 +43,10 @@ Assessment v2 projects saved campaign evidence into JSON, text, JUnit and SARIF
 data, with typed evidence needs, severity, confidence and explicit undecided
 verdicts. [Guide](docs/r3/f08.md). No command uses it yet.
 
+Accounting checks compare observed amounts with an independent integer ledger:
+bounds, units, rounding, fees, conservation, solvency and shares.
+[Guide](docs/r3/f10.md). No command uses them yet.
+
 ## R3 / Transactions and reference
 
 `tokenscope_executor::r3::litesvm` runs signed legacy and v0 transactions on LiteSVM 0.15.2 in a

@@ -28,3 +28,6 @@ Notes for consumers of the Framework crates. Earlier changes are in the Git hist
 - Add `tokenscope_core::r3::feedback`: campaign rounds that select on observed instruction locations,
   and a bounded content-addressed corpus. `tokenscope-scenarios` is now a dependency of
   `tokenscope-core`. Existing commands are unchanged. [Guide](docs/r3/f15.md)
+- Add `tokenscope_invariants::r3::accounting`: bounds, denominator, unit, rounding, fee,
+  conservation, solvency and share checks against an independent integer ledger. v1 invariants are
+  unchanged. [Guide](docs/r3/f10.md)
