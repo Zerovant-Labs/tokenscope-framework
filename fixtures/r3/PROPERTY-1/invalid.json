@@ -1,0 +1,947 @@
+{
+  "contract": "PROPERTY-1",
+  "note": "Take the named valid record, apply set (JSON pointer to value) and remove, then read it. The first diagnostic has this kind and this JSON pointer.",
+  "cases": [
+    {
+      "name": "newer version",
+      "base": "escrow",
+      "set": {
+        "/schema_version": 2
+      },
+      "remove": [],
+      "error": "unsupported_value",
+      "path": "/schema_version"
+    },
+    {
+      "name": "another schema",
+      "base": "escrow",
+      "set": {
+        "/schema": "tokenscope.property.v2"
+      },
+      "remove": [],
+      "error": "unsupported_value",
+      "path": "/schema"
+    },
+    {
+      "name": "another kind",
+      "base": "escrow",
+      "set": {
+        "/kind": "adapters"
+      },
+      "remove": [],
+      "error": "unsupported_value",
+      "path": "/kind"
+    },
+    {
+      "name": "unknown field",
+      "base": "escrow",
+      "set": {
+        "/properties/0/descriptor/script": "run.sh"
+      },
+      "remove": [],
+      "error": "unknown_field",
+      "path": "/properties/0/descriptor/script"
+    },
+    {
+      "name": "missing severity",
+      "base": "escrow",
+      "set": {},
+      "remove": [
+        "/properties/0/descriptor/severity"
+      ],
+      "error": "schema",
+      "path": "/properties/0/descriptor/severity"
+    },
+    {
+      "name": "severity without a rationale",
+      "base": "escrow",
+      "set": {
+        "/properties/0/descriptor/severity": {
+          "impact": "high"
+        }
+      },
+      "remove": [],
+      "error": "schema",
+      "path": "/properties/0/descriptor/severity"
+    },
+    {
+      "name": "no needs",
+      "base": "escrow",
+      "set": {
+        "/properties/0/descriptor/needs": []
+      },
+      "remove": [],
+      "error": "unsupported_value",
+      "path": "/properties/0/descriptor/needs"
+    },
+    {
+      "name": "unsorted needs",
+      "base": "escrow",
+      "set": {
+        "/properties/0/descriptor/needs/0/field": "z"
+      },
+      "remove": [],
+      "error": "ambiguous",
+      "path": "/properties/0/descriptor/needs/1"
+    },
+    {
+      "name": "unused need",
+      "base": "escrow",
+      "set": {
+        "/properties/2/descriptor/needs": [
+          {
+            "field": "account.vault.balance.delta",
+            "value": {
+              "type": "integer",
+              "unit": "mint"
+            }
+          },
+          {
+            "field": "execution.fee",
+            "value": {
+              "type": "integer",
+              "unit": "lamports"
+            }
+          }
+        ]
+      },
+      "remove": [],
+      "error": "unsupported_value",
+      "path": "/properties/2/descriptor/needs/1"
+    },
+    {
+      "name": "need with an ignored unit",
+      "base": "escrow",
+      "set": {
+        "/properties/0/descriptor/needs/2/value": {
+          "type": "boolean",
+          "unit": "mint"
+        }
+      },
+      "remove": [],
+      "error": "unknown_field",
+      "path": "/properties/0/descriptor/needs/2"
+    },
+    {
+      "name": "undeclared field",
+      "base": "escrow",
+      "set": {
+        "/properties/0/check/holds/args/1/left/path": "account.payer.lamports.delta"
+      },
+      "remove": [],
+      "error": "unsupported_value",
+      "path": "/properties/0/check/holds/args/1/left/path"
+    },
+    {
+      "name": "duplicate property",
+      "base": "escrow",
+      "set": {
+        "/properties/1/descriptor/id": "escrow.credited-equals-received"
+      },
+      "remove": [],
+      "error": "ambiguous",
+      "path": "/properties/1"
+    },
+    {
+      "name": "a call instead of an expression",
+      "base": "escrow",
+      "set": {
+        "/properties/0/check/holds/args/0": {
+          "op": "call",
+          "function": "read_file"
+        }
+      },
+      "remove": [],
+      "error": "unsupported_value",
+      "path": "/properties/0/check/holds/args/0/op"
+    },
+    {
+      "name": "a reference to another property",
+      "base": "escrow",
+      "set": {
+        "/properties/0/check/holds": {
+          "op": "property",
+          "id": "escrow.credited-equals-received"
+        }
+      },
+      "remove": [],
+      "error": "unsupported_value",
+      "path": "/properties/0/check/holds/op"
+    },
+    {
+      "name": "an expression as text",
+      "base": "escrow",
+      "set": {
+        "/properties/0/check/holds": "a == b"
+      },
+      "remove": [],
+      "error": "schema",
+      "path": "/properties/0/check/holds"
+    },
+    {
+      "name": "too deep",
+      "base": "escrow",
+      "set": {
+        "/properties/2/check/holds": {
+          "op": "not",
+          "arg": {
+            "op": "not",
+            "arg": {
+              "op": "not",
+              "arg": {
+                "op": "not",
+                "arg": {
+                  "op": "not",
+                  "arg": {
+                    "op": "not",
+                    "arg": {
+                      "op": "not",
+                      "arg": {
+                        "op": "not",
+                        "arg": {
+                          "op": "not",
+                          "arg": {
+                            "op": "not",
+                            "arg": {
+                              "op": "not",
+                              "arg": {
+                                "op": "not",
+                                "arg": {
+                                  "op": "not",
+                                  "arg": {
+                                    "op": "not",
+                                    "arg": {
+                                      "op": "not",
+                                      "arg": {
+                                        "op": "not",
+                                        "arg": {
+                                          "op": "compare",
+                                          "operator": "eq",
+                                          "left": {
+                                            "op": "field",
+                                            "path": "account.vault.balance.delta"
+                                          },
+                                          "right": {
+                                            "op": "const",
+                                            "value": {
+                                              "type": "integer",
+                                              "value": "0",
+                                              "unit": "mint"
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "remove": [],
+      "error": "too_large",
+      "path": "/properties/2/check/holds/arg/arg/arg/arg/arg/arg/arg/arg/arg/arg/arg/arg/arg/arg/arg/arg"
+    },
+    {
+      "name": "too many nodes",
+      "base": "escrow",
+      "set": {
+        "/properties/0/check/holds": {
+          "op": "all",
+          "args": [
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            },
+            {
+              "op": "field",
+              "path": "execution.succeeded"
+            }
+          ]
+        }
+      },
+      "remove": [],
+      "error": "too_large",
+      "path": "/properties/0/check/holds/args/127"
+    },
+    {
+      "name": "different units",
+      "base": "escrow",
+      "set": {
+        "/properties/0/descriptor/needs/1/value/unit": "other"
+      },
+      "remove": [],
+      "error": "schema",
+      "path": "/properties/0/check/holds/args/1/right"
+    },
+    {
+      "name": "a product compared with an amount",
+      "base": "state",
+      "set": {
+        "/properties/3/check/holds/right": {
+          "op": "field",
+          "path": "vault.assets.before"
+        }
+      },
+      "remove": [],
+      "error": "schema",
+      "path": "/properties/3/check/holds/right"
+    },
+    {
+      "name": "an order of keys",
+      "base": "state",
+      "set": {
+        "/properties/2/check/holds/args/1/args/0/operator": "lt"
+      },
+      "remove": [],
+      "error": "schema",
+      "path": "/properties/2/check/holds/args/1/args/0/left"
+    },
+    {
+      "name": "a number as a condition",
+      "base": "escrow",
+      "set": {
+        "/properties/0/check/holds": {
+          "op": "field",
+          "path": "account.escrow_state.liability.delta"
+        }
+      },
+      "remove": [],
+      "error": "schema",
+      "path": "/properties/0/check/holds"
+    },
+    {
+      "name": "an integer that is not text",
+      "base": "escrow",
+      "set": {
+        "/properties/2/check/holds/right/value/value": 0
+      },
+      "remove": [],
+      "error": "schema",
+      "path": "/properties/2/check/holds/right/value"
+    },
+    {
+      "name": "a fraction",
+      "base": "escrow",
+      "set": {
+        "/properties/2/check/holds/right/value/value": 0.5
+      },
+      "remove": [],
+      "error": "schema",
+      "path": "/properties/2/check/holds/right/value"
+    },
+    {
+      "name": "a division without rounding",
+      "base": "escrow",
+      "set": {},
+      "remove": [
+        "/properties/1/check/holds/right/rounding"
+      ],
+      "error": "schema",
+      "path": "/properties/1/check/holds/right/rounding"
+    },
+    {
+      "name": "holds without a field",
+      "base": "escrow",
+      "set": {
+        "/properties/0/check/holds": {
+          "op": "const",
+          "value": {
+            "type": "boolean",
+            "value": true
+          }
+        }
+      },
+      "remove": [],
+      "error": "unsupported_value",
+      "path": "/properties/0/check/holds"
+    },
+    {
+      "name": "no arguments",
+      "base": "escrow",
+      "set": {
+        "/properties/0/check/holds/args": []
+      },
+      "remove": [],
+      "error": "unsupported_value",
+      "path": "/properties/0/check/holds/args"
+    },
+    {
+      "name": "an unreviewed installation",
+      "base": "adapters",
+      "set": {},
+      "remove": [
+        "/installations/0/review"
+      ],
+      "error": "schema",
+      "path": "/installations/0"
+    },
+    {
+      "name": "an adapter in the host process",
+      "base": "adapters",
+      "set": {
+        "/installations/0/isolation": "in_process"
+      },
+      "remove": [],
+      "error": "schema",
+      "path": "/installations/0"
+    },
+    {
+      "name": "held without evidence",
+      "base": "report",
+      "set": {
+        "/results/1/reads/0/value": {
+          "state": "missing"
+        }
+      },
+      "remove": [],
+      "error": "unsupported_value",
+      "path": "/results/1/verdict"
+    },
+    {
+      "name": "a verdict without confidence",
+      "base": "report",
+      "set": {
+        "/results/1/confidence": null
+      },
+      "remove": [],
+      "error": "unsupported_value",
+      "path": "/results/1/confidence"
+    },
+    {
+      "name": "confidence without a verdict",
+      "base": "report",
+      "set": {
+        "/results/2/confidence": "high"
+      },
+      "remove": [],
+      "error": "unsupported_value",
+      "path": "/results/2/confidence"
+    },
+    {
+      "name": "a report with an unknown status",
+      "base": "report",
+      "set": {
+        "/results/0/verdict": {
+          "status": "passed"
+        }
+      },
+      "remove": [],
+      "error": "schema",
+      "path": ""
+    }
+  ]
+}
