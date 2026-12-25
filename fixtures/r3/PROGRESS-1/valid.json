@@ -1,0 +1,551 @@
+{
+ "contract": "PROGRESS-1",
+ "note": "Each sequence is a run of consecutive updates.",
+ "sequences": {
+  "completed": [
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "queued",
+    "stage": "queue",
+    "metrics": [],
+    "message": null,
+    "error": null
+   },
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "preparing",
+    "stage": "prepare",
+    "metrics": [],
+    "message": "Materializing the fixture.",
+    "error": null
+   },
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "running",
+    "stage": "execute",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "0",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "4",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   },
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "running",
+    "stage": "execute",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "120",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "3",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   },
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "running",
+    "stage": "persist",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "200",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "0",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   },
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "completed",
+    "stage": "cleanup",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "200",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "0",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   }
+  ],
+  "cancelled": [
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "running",
+    "stage": "execute",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "40",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "4",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   },
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "cancel_requested",
+    "stage": "execute",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "41",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "4",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   },
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "stopping",
+    "stage": "cleanup",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "44",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "1",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   },
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "cancelled",
+    "stage": "cleanup",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "44",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "0",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   }
+  ],
+  "resumed": [
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "running",
+    "stage": "execute",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "40",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "4",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   },
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "interrupted",
+    "stage": "execute",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "40",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "0",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   },
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "resuming",
+    "stage": "prepare",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "40",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "0",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   },
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "running",
+    "stage": "execute",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "40",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "2",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   },
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "paused",
+    "stage": "persist",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "60",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "0",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   }
+  ],
+  "setup_failed": [
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "setup",
+    "state": "queued",
+    "stage": "queue",
+    "metrics": [],
+    "message": null,
+    "error": null
+   },
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "setup",
+    "state": "preparing",
+    "stage": "validate",
+    "metrics": [],
+    "message": null,
+    "error": null
+   },
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "setup",
+    "state": "failed",
+    "stage": "validate",
+    "metrics": [],
+    "message": null,
+    "error": {
+     "code": "missing_program",
+     "message": "The declared executable is not in the workspace."
+    }
+   }
+  ],
+  "open_ended": [
+   {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "monitor",
+    "state": "running",
+    "stage": "fetch",
+    "metrics": [
+     {
+      "name": "events",
+      "kind": "counter",
+      "unit": "events",
+      "value": "18446744073709551615",
+      "total": null,
+      "quality": "truncated"
+     },
+     {
+      "name": "rate",
+      "kind": "gauge",
+      "unit": "events/s",
+      "value": "12",
+      "total": null,
+      "quality": "sampled"
+     }
+    ],
+    "message": null,
+    "error": null
+   }
+  ]
+ }
+}

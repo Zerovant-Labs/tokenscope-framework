@@ -1,0 +1,742 @@
+{
+ "contract": "PROGRESS-1",
+ "note": "cases: take the named base, apply set (JSON pointer to value) and remove, then read it. next: the second update cannot follow the first. transitions: every refused change of state.",
+ "bases": {
+  "running": {
+   "schema": "tokenscope.progress.v1",
+   "schema_version": 1,
+   "kind": "campaign",
+   "state": "running",
+   "stage": "execute",
+   "metrics": [
+    {
+     "name": "cases",
+     "kind": "counter",
+     "unit": "cases",
+     "value": "120",
+     "total": "200",
+     "quality": "measured"
+    },
+    {
+     "name": "coverage",
+     "kind": "gauge",
+     "unit": "locations",
+     "value": null,
+     "total": null,
+     "quality": "unavailable"
+    },
+    {
+     "name": "workers",
+     "kind": "gauge",
+     "unit": "workers",
+     "value": "3",
+     "total": null,
+     "quality": "measured"
+    }
+   ],
+   "message": null,
+   "error": null
+  },
+  "failed": {
+   "schema": "tokenscope.progress.v1",
+   "schema_version": 1,
+   "kind": "setup",
+   "state": "failed",
+   "stage": "validate",
+   "metrics": [],
+   "message": null,
+   "error": {
+    "code": "missing_program",
+    "message": "The declared executable is not in the workspace."
+   }
+  }
+ },
+ "cases": [
+  {
+   "name": "unsupported_major",
+   "base": "running",
+   "error": "unsupported_schema",
+   "detail": "version 2",
+   "set": {
+    "/schema_version": 2
+   }
+  },
+  {
+   "name": "job_field",
+   "base": "running",
+   "error": "malformed",
+   "detail": "unknown field",
+   "set": {
+    "/job_id": "x"
+   }
+  },
+  {
+   "name": "missing_message",
+   "base": "running",
+   "error": "malformed",
+   "detail": "unknown, missing",
+   "remove": [
+    "/message"
+   ]
+  },
+  {
+   "name": "unknown_state",
+   "base": "running",
+   "error": "malformed",
+   "detail": "unknown variant",
+   "set": {
+    "/state": "done"
+   }
+  },
+  {
+   "name": "unavailable_as_zero",
+   "base": "running",
+   "error": "invalid",
+   "detail": "unavailable",
+   "set": {
+    "/metrics/1/value": "0"
+   }
+  },
+  {
+   "name": "value_over_total",
+   "base": "running",
+   "error": "invalid",
+   "detail": "total",
+   "set": {
+    "/metrics/0/value": "201"
+   }
+  },
+  {
+   "name": "duplicate_metric",
+   "base": "running",
+   "error": "invalid",
+   "detail": "unique",
+   "set": {
+    "/metrics/1/name": "cases"
+   }
+  },
+  {
+   "name": "failed_without_error",
+   "base": "failed",
+   "error": "invalid",
+   "detail": "diagnostic",
+   "set": {
+    "/error": null
+   }
+  },
+  {
+   "name": "control_character",
+   "base": "running",
+   "error": "malformed",
+   "detail": "printable ASCII",
+   "set": {
+    "/message": "a\nb"
+   }
+  },
+  {
+   "name": "long_message",
+   "base": "running",
+   "error": "malformed",
+   "detail": "512",
+   "set": {
+    "/message": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  }
+ ],
+ "next": [
+  {
+   "name": "counter_went_down",
+   "first": {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "running",
+    "stage": "execute",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "120",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "3",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   },
+   "next": {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "running",
+    "stage": "execute",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "0",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "4",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   },
+   "error": "invalid"
+  },
+  {
+   "name": "operation_changed",
+   "first": {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "queued",
+    "stage": "queue",
+    "metrics": [],
+    "message": null,
+    "error": null
+   },
+   "next": {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "setup",
+    "state": "preparing",
+    "stage": "validate",
+    "metrics": [],
+    "message": null,
+    "error": null
+   },
+   "error": "invalid"
+  },
+  {
+   "name": "terminal_regressed",
+   "first": {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "completed",
+    "stage": "cleanup",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "200",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "0",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   },
+   "next": {
+    "schema": "tokenscope.progress.v1",
+    "schema_version": 1,
+    "kind": "campaign",
+    "state": "running",
+    "stage": "persist",
+    "metrics": [
+     {
+      "name": "cases",
+      "kind": "counter",
+      "unit": "cases",
+      "value": "200",
+      "total": "200",
+      "quality": "measured"
+     },
+     {
+      "name": "coverage",
+      "kind": "gauge",
+      "unit": "locations",
+      "value": null,
+      "total": null,
+      "quality": "unavailable"
+     },
+     {
+      "name": "workers",
+      "kind": "gauge",
+      "unit": "workers",
+      "value": "0",
+      "total": null,
+      "quality": "measured"
+     }
+    ],
+    "message": null,
+    "error": null
+   },
+   "error": "invalid_transition"
+  }
+ ],
+ "transitions": [
+  {
+   "from": "queued",
+   "to": "running",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "queued",
+   "to": "paused",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "queued",
+   "to": "resuming",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "queued",
+   "to": "stopping",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "queued",
+   "to": "cancelled",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "queued",
+   "to": "completed",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "queued",
+   "to": "failed",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "queued",
+   "to": "interrupted",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "preparing",
+   "to": "queued",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "preparing",
+   "to": "paused",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "preparing",
+   "to": "resuming",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "preparing",
+   "to": "stopping",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "preparing",
+   "to": "cancelled",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "preparing",
+   "to": "completed",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "running",
+   "to": "queued",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "running",
+   "to": "preparing",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "running",
+   "to": "resuming",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "running",
+   "to": "stopping",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "running",
+   "to": "cancelled",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "paused",
+   "to": "queued",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "paused",
+   "to": "preparing",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "paused",
+   "to": "running",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "paused",
+   "to": "stopping",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "paused",
+   "to": "cancelled",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "paused",
+   "to": "completed",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "resuming",
+   "to": "queued",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "resuming",
+   "to": "preparing",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "resuming",
+   "to": "paused",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "resuming",
+   "to": "stopping",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "resuming",
+   "to": "cancelled",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "resuming",
+   "to": "completed",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancel_requested",
+   "to": "queued",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancel_requested",
+   "to": "preparing",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancel_requested",
+   "to": "running",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancel_requested",
+   "to": "paused",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancel_requested",
+   "to": "resuming",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancel_requested",
+   "to": "cancelled",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancel_requested",
+   "to": "completed",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "stopping",
+   "to": "queued",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "stopping",
+   "to": "preparing",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "stopping",
+   "to": "running",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "stopping",
+   "to": "paused",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "stopping",
+   "to": "resuming",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "stopping",
+   "to": "cancel_requested",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "stopping",
+   "to": "completed",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancelled",
+   "to": "queued",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancelled",
+   "to": "preparing",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancelled",
+   "to": "running",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancelled",
+   "to": "paused",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancelled",
+   "to": "resuming",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancelled",
+   "to": "cancel_requested",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancelled",
+   "to": "stopping",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancelled",
+   "to": "completed",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancelled",
+   "to": "failed",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "cancelled",
+   "to": "interrupted",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "completed",
+   "to": "queued",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "completed",
+   "to": "preparing",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "completed",
+   "to": "running",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "completed",
+   "to": "paused",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "completed",
+   "to": "resuming",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "completed",
+   "to": "cancel_requested",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "completed",
+   "to": "stopping",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "completed",
+   "to": "cancelled",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "completed",
+   "to": "failed",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "completed",
+   "to": "interrupted",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "failed",
+   "to": "queued",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "failed",
+   "to": "preparing",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "failed",
+   "to": "running",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "failed",
+   "to": "paused",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "failed",
+   "to": "resuming",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "failed",
+   "to": "cancel_requested",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "failed",
+   "to": "stopping",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "failed",
+   "to": "cancelled",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "failed",
+   "to": "completed",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "failed",
+   "to": "interrupted",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "interrupted",
+   "to": "queued",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "interrupted",
+   "to": "preparing",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "interrupted",
+   "to": "running",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "interrupted",
+   "to": "paused",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "interrupted",
+   "to": "cancel_requested",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "interrupted",
+   "to": "stopping",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "interrupted",
+   "to": "cancelled",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "interrupted",
+   "to": "completed",
+   "error": "invalid_transition"
+  },
+  {
+   "from": "interrupted",
+   "to": "failed",
+   "error": "invalid_transition"
+  }
+ ]
+}

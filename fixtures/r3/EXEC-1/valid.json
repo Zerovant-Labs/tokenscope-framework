@@ -1,0 +1,1612 @@
+{
+ "contract": "EXEC-1",
+ "note": "Synthetic records. Digests of the runtime, capabilities, fixture and requests are real; digests named after a synthetic artifact are not of a real program.",
+ "digests": {
+  "handshake_local/identity": "2adfc1ebc574c717499bd722f6d2b38ad2cb908832ff74f14d91efa73d4c3d1f",
+  "handshake_local/capabilities": "5cf36eaffc38dde86248ef2aefc3e98a59c9721a4225e532283128db4a49555f",
+  "handshake_reference/identity": "a1eb0969b7c26eeeb62626d7600fbf420f95e794026c6dbd758498c8ec4833ae",
+  "handshake_reference/capabilities": "6462c52cbe7b2ca1262fd9cd071533c5005584bddf1d98f95e26ae05d9068917",
+  "fixture_synthetic": "f7188137c934ec351cea7f6114865cde6a1e946f6e27f0f409631665abbdfaba",
+  "request_declared": "67c1f22ef3790123cf8fdfc8a45b13a562edc59c27889f3138d520b1a1935569",
+  "request_nonce_v0": "8f9e3fbb5bddaadb8aa55e714a6a39e2519ee368dc40df69fe1db2497ed62190",
+  "request_serialized": "29fdc43b09144384211e1cddce6cfb5d07ac2587b267e1f5da173391e609444b",
+  "observation_executed": "53bc8c72b10a6273d44f00113705fa458e127cba692aabb495c4dce89d7f7b10"
+ },
+ "records": {
+  "handshake_local": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "absent"
+   },
+   "input_sha256": {
+    "state": "absent"
+   },
+   "configuration_sha256": {
+    "state": "absent"
+   },
+   "runtime_sha256": "2adfc1ebc574c717499bd722f6d2b38ad2cb908832ff74f14d91efa73d4c3d1f",
+   "evidence": [],
+   "limitations": [],
+   "body": {
+    "kind": "handshake",
+    "record": {
+     "identity": {
+      "runtime": {
+       "schema_version": 1,
+       "name": "mollusk-svm",
+       "version": "0.16.2",
+       "features": [
+        "feature-set=4.3.2",
+        "program-runtime=4.3.2"
+       ],
+       "lock_sha256": "8706ea786ada77085cfcf429cfbb3917ab0b2d2b66aafb58c6e7599574c81349"
+      },
+      "backend": {
+       "state": "observed",
+       "value": "mollusk"
+      },
+      "backend_version": {
+       "state": "observed",
+       "value": "0.16.2"
+      },
+      "host_triple": {
+       "state": "observed",
+       "value": "aarch64-apple-darwin"
+      },
+      "worker_sha256": {
+       "state": "absent"
+      },
+      "active_features": {
+       "state": "observed",
+       "value": [
+        "hKsXXh1P55XbG3tWFyWTr7hiCX5JGs9y3BXuMmgE5hh",
+        "i82EEkstSTgcHmzzUur6TnZUanGRj6yJoJqF2vuGVqc"
+       ]
+      },
+      "builtins": {
+       "state": "observed",
+       "value": [
+        {
+         "address": "11111111111111111111111111111111",
+         "executable_sha256": {
+          "state": "unavailable"
+         }
+        }
+       ]
+      },
+      "programs": {
+       "state": "observed",
+       "value": [
+        {
+         "address": "2sWhMPFPHhFCwoczFTpAKncGqALUVTptHm6ZNWx3oxT3",
+         "executable_sha256": {
+          "state": "observed",
+          "value": "c863856f73bbaa2b3bec1b5024e02cef2a13d41ce37d9c385298012a69e22672"
+         }
+        },
+        {
+         "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+         "executable_sha256": {
+          "state": "observed",
+          "value": "5fc3a17c4f1e660cfe39cac5f05e1fe6fb170696bc43a9e6fba8f7294c04ef15"
+         }
+        }
+       ]
+      },
+      "config_sha256": {
+       "state": "observed",
+       "value": "87c75b4ff58840caf90f7a9bb6a6640584314e527bf456ccca8288359fbb5f2b"
+      }
+     },
+     "capabilities": [
+      {
+       "id": "transaction_legacy",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "transaction_v0",
+       "status": "unavailable",
+       "reason": "No message loader."
+      },
+      {
+       "id": "lookup_tables",
+       "status": "unavailable",
+       "reason": "No message loader."
+      },
+      {
+       "id": "signing",
+       "status": "unavailable",
+       "reason": "Signer flags are supplied, not signatures."
+      },
+      {
+       "id": "signature_verification",
+       "status": "unavailable",
+       "reason": "Signatures are not checked."
+      },
+      {
+       "id": "blockhash_check",
+       "status": "unavailable",
+       "reason": "No blockhash queue."
+      },
+      {
+       "id": "durable_nonce",
+       "status": "unavailable",
+       "reason": "No transaction lifetime."
+      },
+      {
+       "id": "fees",
+       "status": "unavailable",
+       "reason": "No fee is charged."
+      },
+      {
+       "id": "feature_control",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "compute_limit",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "clock_control",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "sysvar_control",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "cpi_detail",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "cpi_privileges",
+       "status": "conditional",
+       "reason": "Observed for top-level instructions only."
+      },
+      {
+       "id": "instruction_tracing",
+       "status": "conditional",
+       "reason": "Needs the sbf-coverage build feature."
+      },
+      {
+       "id": "snapshot_restore",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "reference_mode",
+       "status": "unavailable",
+       "reason": "Not a validator."
+      }
+     ]
+    }
+   }
+  },
+  "handshake_reference": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "absent"
+   },
+   "input_sha256": {
+    "state": "absent"
+   },
+   "configuration_sha256": {
+    "state": "absent"
+   },
+   "runtime_sha256": "a1eb0969b7c26eeeb62626d7600fbf420f95e794026c6dbd758498c8ec4833ae",
+   "evidence": [],
+   "limitations": [],
+   "body": {
+    "kind": "handshake",
+    "record": {
+     "identity": {
+      "runtime": {
+       "schema_version": 1,
+       "name": "agave-validator",
+       "version": "4.4.2",
+       "features": [],
+       "lock_sha256": "8706ea786ada77085cfcf429cfbb3917ab0b2d2b66aafb58c6e7599574c81349"
+      },
+      "backend": {
+       "state": "observed",
+       "value": "agave-local"
+      },
+      "backend_version": {
+       "state": "observed",
+       "value": "4.4.2"
+      },
+      "host_triple": {
+       "state": "observed",
+       "value": "aarch64-apple-darwin"
+      },
+      "worker_sha256": {
+       "state": "observed",
+       "value": "a0a5226cbe7755cbf5a89af5ca30eacaaa0b1be4fe8094fb81f80529b97fc9a2"
+      },
+      "active_features": {
+       "state": "observed",
+       "value": [
+        "hKsXXh1P55XbG3tWFyWTr7hiCX5JGs9y3BXuMmgE5hh",
+        "i82EEkstSTgcHmzzUur6TnZUanGRj6yJoJqF2vuGVqc"
+       ]
+      },
+      "builtins": {
+       "state": "observed",
+       "value": [
+        {
+         "address": "11111111111111111111111111111111",
+         "executable_sha256": {
+          "state": "unavailable"
+         }
+        }
+       ]
+      },
+      "programs": {
+       "state": "observed",
+       "value": [
+        {
+         "address": "2sWhMPFPHhFCwoczFTpAKncGqALUVTptHm6ZNWx3oxT3",
+         "executable_sha256": {
+          "state": "observed",
+          "value": "c863856f73bbaa2b3bec1b5024e02cef2a13d41ce37d9c385298012a69e22672"
+         }
+        },
+        {
+         "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+         "executable_sha256": {
+          "state": "observed",
+          "value": "5fc3a17c4f1e660cfe39cac5f05e1fe6fb170696bc43a9e6fba8f7294c04ef15"
+         }
+        }
+       ]
+      },
+      "config_sha256": {
+       "state": "observed",
+       "value": "87c75b4ff58840caf90f7a9bb6a6640584314e527bf456ccca8288359fbb5f2b"
+      }
+     },
+     "capabilities": [
+      {
+       "id": "transaction_legacy",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "transaction_v0",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "lookup_tables",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "signing",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "signature_verification",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "blockhash_check",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "durable_nonce",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "fees",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "feature_control",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "compute_limit",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "clock_control",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "sysvar_control",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "cpi_detail",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "cpi_privileges",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "instruction_tracing",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "snapshot_restore",
+       "status": "supported",
+       "reason": null
+      },
+      {
+       "id": "reference_mode",
+       "status": "supported",
+       "reason": null
+      }
+     ]
+    }
+   }
+  },
+  "limits_local": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "absent"
+   },
+   "input_sha256": {
+    "state": "absent"
+   },
+   "configuration_sha256": {
+    "state": "absent"
+   },
+   "runtime_sha256": null,
+   "evidence": [],
+   "limitations": [],
+   "body": {
+    "kind": "limits",
+    "record": {
+     "startup_timeout_ms": null,
+     "case_timeout_ms": 10000,
+     "worker_memory_bytes": "1073741824",
+     "max_response_bytes": 1048576,
+     "max_accounts": 256,
+     "max_workers": 4,
+     "compute_unit_ceiling": "1400000"
+    }
+   }
+  },
+  "limits_reference": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "absent"
+   },
+   "input_sha256": {
+    "state": "absent"
+   },
+   "configuration_sha256": {
+    "state": "absent"
+   },
+   "runtime_sha256": null,
+   "evidence": [],
+   "limitations": [],
+   "body": {
+    "kind": "limits",
+    "record": {
+     "startup_timeout_ms": 120000,
+     "case_timeout_ms": 60000,
+     "worker_memory_bytes": "1073741824",
+     "max_response_bytes": 1048576,
+     "max_accounts": 256,
+     "max_workers": 4,
+     "compute_unit_ceiling": "1400000"
+    }
+   }
+  },
+  "fixture_synthetic": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "absent"
+   },
+   "input_sha256": {
+    "state": "absent"
+   },
+   "configuration_sha256": {
+    "state": "absent"
+   },
+   "runtime_sha256": null,
+   "evidence": [],
+   "limitations": [],
+   "body": {
+    "kind": "fixture",
+    "record": {
+     "programs": [
+      {
+       "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+       "loader": "BPFLoaderUpgradeab1e11111111111111111111111",
+       "executable_sha256": "5fc3a17c4f1e660cfe39cac5f05e1fe6fb170696bc43a9e6fba8f7294c04ef15",
+       "blob": "elf/token2022"
+      },
+      {
+       "address": "2sWhMPFPHhFCwoczFTpAKncGqALUVTptHm6ZNWx3oxT3",
+       "loader": "BPFLoaderUpgradeab1e11111111111111111111111",
+       "executable_sha256": "c863856f73bbaa2b3bec1b5024e02cef2a13d41ce37d9c385298012a69e22672",
+       "blob": "elf/escrow"
+      }
+     ],
+     "accounts": [
+      {
+       "address": "3ny2htV6Vp4ZgDZU7s3egoZRukw5d25zyyBpZswK1b1W",
+       "owner": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+       "lamports": "2039280",
+       "rent_epoch": "18446744073709551615",
+       "executable": false,
+       "data_len": 5,
+       "data_sha256": "e6f0a1fbb43c89196dcfcbef85908f19ab4c5f7cc4f4c452284697757683d7ef",
+       "blob": "sha256:e6f0a1fbb43c89196dcfcbef85908f19ab4c5f7cc4f4c452284697757683d7ef"
+      },
+      {
+       "address": "BfEZnGrERjzvz7kNQstT8VHe2Xgp9NcL9YVMmqP3bhAU",
+       "owner": "11111111111111111111111111111111",
+       "lamports": "10000000000",
+       "rent_epoch": "18446744073709551615",
+       "executable": false,
+       "data_len": 0,
+       "data_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+       "blob": null
+      }
+     ],
+     "clock": {
+      "state": "observed",
+      "value": {
+       "slot": "1",
+       "epoch": "0",
+       "unix_timestamp": "1700000000"
+      }
+     },
+     "sysvars": {
+      "state": "observed",
+      "value": [
+       {
+        "address": "SysvarRent111111111111111111111111111111111",
+        "data_sha256": "159c2c35ad56e248b98cd9315aed185272107434b624022d787cc025063447d2"
+       }
+      ]
+     },
+     "slot": {
+      "state": "absent"
+     },
+     "commitment": {
+      "state": "absent"
+     },
+     "missing": [
+      {
+       "address": "EqNAZpE3fTa7zh2m5zEaPm8apyG1cGQhEe8cn15kDcLW",
+       "reason": "Not in the declared fixture."
+      }
+     ]
+    }
+   }
+  },
+  "request_declared": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "observed",
+    "value": "c863856f73bbaa2b3bec1b5024e02cef2a13d41ce37d9c385298012a69e22672"
+   },
+   "input_sha256": {
+    "state": "observed",
+    "value": "f7188137c934ec351cea7f6114865cde6a1e946f6e27f0f409631665abbdfaba"
+   },
+   "configuration_sha256": {
+    "state": "observed",
+    "value": "87c75b4ff58840caf90f7a9bb6a6640584314e527bf456ccca8288359fbb5f2b"
+   },
+   "runtime_sha256": "2adfc1ebc574c717499bd722f6d2b38ad2cb908832ff74f14d91efa73d4c3d1f",
+   "evidence": [],
+   "limitations": [],
+   "body": {
+    "kind": "request",
+    "record": {
+     "case_id": "escrow/deposit/0",
+     "fixture_sha256": "f7188137c934ec351cea7f6114865cde6a1e946f6e27f0f409631665abbdfaba",
+     "runtime_sha256": "2adfc1ebc574c717499bd722f6d2b38ad2cb908832ff74f14d91efa73d4c3d1f",
+     "capabilities_sha256": "5cf36eaffc38dde86248ef2aefc3e98a59c9721a4225e532283128db4a49555f",
+     "version": "legacy",
+     "transaction": {
+      "form": "declared",
+      "instructions": [
+       {
+        "program": "2sWhMPFPHhFCwoczFTpAKncGqALUVTptHm6ZNWx3oxT3",
+        "accounts": [
+         {
+          "address": "BfEZnGrERjzvz7kNQstT8VHe2Xgp9NcL9YVMmqP3bhAU",
+          "signer": true,
+          "writable": true
+         },
+         {
+          "address": "3ny2htV6Vp4ZgDZU7s3egoZRukw5d25zyyBpZswK1b1W",
+          "signer": false,
+          "writable": true
+         }
+        ],
+        "data_hex": "0100"
+       }
+      ]
+     },
+     "payer": "BfEZnGrERjzvz7kNQstT8VHe2Xgp9NcL9YVMmqP3bhAU",
+     "signers": [
+      {
+       "address": "BfEZnGrERjzvz7kNQstT8VHe2Xgp9NcL9YVMmqP3bhAU",
+       "key_ref": "ephemeral/payer"
+      }
+     ],
+     "lifetime": {
+      "source": "not_enforced"
+     },
+     "lookup_tables": [],
+     "compute_unit_limit": "200000",
+     "required_capabilities": [
+      "transaction_legacy",
+      "compute_limit",
+      "cpi_detail",
+      "cpi_privileges"
+     ]
+    }
+   }
+  },
+  "request_nonce_v0": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "observed",
+    "value": "c863856f73bbaa2b3bec1b5024e02cef2a13d41ce37d9c385298012a69e22672"
+   },
+   "input_sha256": {
+    "state": "observed",
+    "value": "f7188137c934ec351cea7f6114865cde6a1e946f6e27f0f409631665abbdfaba"
+   },
+   "configuration_sha256": {
+    "state": "observed",
+    "value": "87c75b4ff58840caf90f7a9bb6a6640584314e527bf456ccca8288359fbb5f2b"
+   },
+   "runtime_sha256": "a1eb0969b7c26eeeb62626d7600fbf420f95e794026c6dbd758498c8ec4833ae",
+   "evidence": [],
+   "limitations": [],
+   "body": {
+    "kind": "request",
+    "record": {
+     "case_id": "nonce/advance/0",
+     "fixture_sha256": "f7188137c934ec351cea7f6114865cde6a1e946f6e27f0f409631665abbdfaba",
+     "runtime_sha256": "a1eb0969b7c26eeeb62626d7600fbf420f95e794026c6dbd758498c8ec4833ae",
+     "capabilities_sha256": "6462c52cbe7b2ca1262fd9cd071533c5005584bddf1d98f95e26ae05d9068917",
+     "version": "v0",
+     "transaction": {
+      "form": "declared",
+      "instructions": [
+       {
+        "program": "2sWhMPFPHhFCwoczFTpAKncGqALUVTptHm6ZNWx3oxT3",
+        "accounts": [
+         {
+          "address": "BfEZnGrERjzvz7kNQstT8VHe2Xgp9NcL9YVMmqP3bhAU",
+          "signer": true,
+          "writable": true
+         },
+         {
+          "address": "3ny2htV6Vp4ZgDZU7s3egoZRukw5d25zyyBpZswK1b1W",
+          "signer": false,
+          "writable": true
+         }
+        ],
+        "data_hex": "0100"
+       }
+      ]
+     },
+     "payer": "BfEZnGrERjzvz7kNQstT8VHe2Xgp9NcL9YVMmqP3bhAU",
+     "signers": [
+      {
+       "address": "BfEZnGrERjzvz7kNQstT8VHe2Xgp9NcL9YVMmqP3bhAU",
+       "key_ref": "ephemeral/payer"
+      },
+      {
+       "address": "FwEbUn4BnArxHqaFpUdxizw9wRWySxjxmozdkb2V8HMC",
+       "key_ref": "ephemeral/authority"
+      }
+     ],
+     "lifetime": {
+      "source": "durable_nonce",
+      "account": "4f4UL72u971ZYnqJUq96k2M4RCBUgVTKiNvTmDFxFQih",
+      "authority": "FwEbUn4BnArxHqaFpUdxizw9wRWySxjxmozdkb2V8HMC",
+      "value": "BZaHTPgtjxXwaQYUtiQFWp4zVV16TNe6DXgFPZAgVsqS"
+     },
+     "lookup_tables": [
+      "Fdq2f1rzrj6o8YZZGaiLCbTMhwmuKuH87LHVTTZ7yoJJ"
+     ],
+     "compute_unit_limit": "200000",
+     "required_capabilities": [
+      "transaction_v0",
+      "lookup_tables",
+      "signing",
+      "signature_verification",
+      "durable_nonce",
+      "fees"
+     ]
+    }
+   }
+  },
+  "request_serialized": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "observed",
+    "value": "c863856f73bbaa2b3bec1b5024e02cef2a13d41ce37d9c385298012a69e22672"
+   },
+   "input_sha256": {
+    "state": "observed",
+    "value": "f7188137c934ec351cea7f6114865cde6a1e946f6e27f0f409631665abbdfaba"
+   },
+   "configuration_sha256": {
+    "state": "observed",
+    "value": "87c75b4ff58840caf90f7a9bb6a6640584314e527bf456ccca8288359fbb5f2b"
+   },
+   "runtime_sha256": "a1eb0969b7c26eeeb62626d7600fbf420f95e794026c6dbd758498c8ec4833ae",
+   "evidence": [],
+   "limitations": [],
+   "body": {
+    "kind": "request",
+    "record": {
+     "case_id": "signature/invalid/0",
+     "fixture_sha256": "f7188137c934ec351cea7f6114865cde6a1e946f6e27f0f409631665abbdfaba",
+     "runtime_sha256": "a1eb0969b7c26eeeb62626d7600fbf420f95e794026c6dbd758498c8ec4833ae",
+     "capabilities_sha256": "6462c52cbe7b2ca1262fd9cd071533c5005584bddf1d98f95e26ae05d9068917",
+     "version": "legacy",
+     "transaction": {
+      "form": "serialized",
+      "transaction_hex": "0100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+     },
+     "payer": "BfEZnGrERjzvz7kNQstT8VHe2Xgp9NcL9YVMmqP3bhAU",
+     "signers": [],
+     "lifetime": {
+      "source": "recent_blockhash",
+      "blockhash": "4ruaGCyaofHWGxPFXFVjuEJCdfBGZ2wCtEx6LzdzVqtV"
+     },
+     "lookup_tables": [],
+     "compute_unit_limit": "200000",
+     "required_capabilities": [
+      "transaction_legacy",
+      "signature_verification",
+      "blockhash_check"
+     ]
+    }
+   }
+  },
+  "snapshot_session": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "absent"
+   },
+   "input_sha256": {
+    "state": "absent"
+   },
+   "configuration_sha256": {
+    "state": "absent"
+   },
+   "runtime_sha256": "2adfc1ebc574c717499bd722f6d2b38ad2cb908832ff74f14d91efa73d4c3d1f",
+   "evidence": [],
+   "limitations": [],
+   "body": {
+    "kind": "snapshot",
+    "record": {
+     "runtime_sha256": "2adfc1ebc574c717499bd722f6d2b38ad2cb908832ff74f14d91efa73d4c3d1f",
+     "fixture_sha256": "f7188137c934ec351cea7f6114865cde6a1e946f6e27f0f409631665abbdfaba",
+     "state_sha256": "36ebe0800c0ed650865e7aaea2ce8e32136c1ad563c1a8b80bd06d991ab2012f",
+     "scope": "session"
+    }
+   }
+  },
+  "observation_executed": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "observed",
+    "value": "c863856f73bbaa2b3bec1b5024e02cef2a13d41ce37d9c385298012a69e22672"
+   },
+   "input_sha256": {
+    "state": "observed",
+    "value": "f7188137c934ec351cea7f6114865cde6a1e946f6e27f0f409631665abbdfaba"
+   },
+   "configuration_sha256": {
+    "state": "observed",
+    "value": "87c75b4ff58840caf90f7a9bb6a6640584314e527bf456ccca8288359fbb5f2b"
+   },
+   "runtime_sha256": "2adfc1ebc574c717499bd722f6d2b38ad2cb908832ff74f14d91efa73d4c3d1f",
+   "evidence": [
+    {
+     "id": "logs/escrow-deposit-0",
+     "sha256": "a4f713fa1ef0da43e44d0b840581e4d0d84f17c7713513f88bf276a9cdb2000e"
+    }
+   ],
+   "limitations": [],
+   "body": {
+    "kind": "observation",
+    "record": {
+     "case_id": "escrow/deposit/0",
+     "request_sha256": {
+      "state": "observed",
+      "value": "67c1f22ef3790123cf8fdfc8a45b13a562edc59c27889f3138d520b1a1935569"
+     },
+     "runtime_sha256": "2adfc1ebc574c717499bd722f6d2b38ad2cb908832ff74f14d91efa73d4c3d1f",
+     "stage": "complete",
+     "validation": {
+      "state": "unavailable"
+     },
+     "program": {
+      "state": "observed",
+      "value": {
+       "status": "succeeded"
+      }
+     },
+     "accounts": {
+      "state": "observed",
+      "value": [
+       {
+        "address": "3ny2htV6Vp4ZgDZU7s3egoZRukw5d25zyyBpZswK1b1W",
+        "before": {
+         "state": "observed",
+         "value": {
+          "owner": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+          "lamports": "2039280",
+          "executable": false,
+          "rent_epoch": {
+           "state": "unknown"
+          },
+          "data_len": 5,
+          "data_sha256": "e6f0a1fbb43c89196dcfcbef85908f19ab4c5f7cc4f4c452284697757683d7ef"
+         }
+        },
+        "after": {
+         "state": "observed",
+         "value": {
+          "owner": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+          "lamports": "2039280",
+          "executable": false,
+          "rent_epoch": {
+           "state": "unknown"
+          },
+          "data_len": 5,
+          "data_sha256": "e1c20be7b222031d9091b8ab95a5ce2b59e2ed514b86c2d1eaf064fd8abbd531"
+         }
+        },
+        "lamports_delta": {
+         "state": "observed",
+         "value": "0"
+        }
+       },
+       {
+        "address": "B8zQ4nQx6NQnCbHE5WTztQCivA4bcJqgJU1KWXadFC38",
+        "before": {
+         "state": "absent"
+        },
+        "after": {
+         "state": "observed",
+         "value": {
+          "owner": "2sWhMPFPHhFCwoczFTpAKncGqALUVTptHm6ZNWx3oxT3",
+          "lamports": "890880",
+          "executable": false,
+          "rent_epoch": {
+           "state": "unknown"
+          },
+          "data_len": 0,
+          "data_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+         }
+        },
+        "lamports_delta": {
+         "state": "observed",
+         "value": "890880"
+        }
+       },
+       {
+        "address": "BfEZnGrERjzvz7kNQstT8VHe2Xgp9NcL9YVMmqP3bhAU",
+        "before": {
+         "state": "observed",
+         "value": {
+          "owner": "11111111111111111111111111111111",
+          "lamports": "10000000000",
+          "executable": false,
+          "rent_epoch": {
+           "state": "observed",
+           "value": "18446744073709551615"
+          },
+          "data_len": 0,
+          "data_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+         }
+        },
+        "after": {
+         "state": "observed",
+         "value": {
+          "owner": "11111111111111111111111111111111",
+          "lamports": "9999109120",
+          "executable": false,
+          "rent_epoch": {
+           "state": "observed",
+           "value": "18446744073709551615"
+          },
+          "data_len": 0,
+          "data_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+         }
+        },
+        "lamports_delta": {
+         "state": "observed",
+         "value": "-890880"
+        }
+       }
+      ]
+     },
+     "fee_lamports": {
+      "state": "unavailable"
+     },
+     "nonce": {
+      "state": "absent"
+     },
+     "compute_units": {
+      "state": "observed",
+      "value": "4821"
+     },
+     "invocations": {
+      "state": "observed",
+      "value": {
+       "schema_version": 1,
+       "nodes": [
+        {
+         "index": 0,
+         "program_id": "2sWhMPFPHhFCwoczFTpAKncGqALUVTptHm6ZNWx3oxT3",
+         "program_label": "target",
+         "depth": 1,
+         "outcome": "succeeded",
+         "privilege": {
+          "state": "observed",
+          "signers": [
+           "payer"
+          ],
+          "writable": [
+           "payer",
+           "vault"
+          ]
+         }
+        },
+        {
+         "index": 1,
+         "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+         "program_label": "token2022",
+         "depth": 2,
+         "outcome": "succeeded",
+         "privilege": {
+          "state": "unobserved",
+          "reason": "the log does not record a CPI's account metas"
+         }
+        }
+       ],
+       "edges": [
+        {
+         "parent": 0,
+         "child": 1
+        }
+       ],
+       "unresolved": [],
+       "max_depth": 2,
+       "dropped": 0,
+       "dependencies": {
+        "target": [
+         "token2022"
+        ]
+       }
+      }
+     },
+     "logs_sha256": {
+      "state": "observed",
+      "value": "a4f713fa1ef0da43e44d0b840581e4d0d84f17c7713513f88bf276a9cdb2000e"
+     },
+     "logs_truncated": {
+      "state": "observed",
+      "value": false
+     },
+     "outcome": {
+      "kind": "executed",
+      "execution": null
+     },
+     "limitations": [
+      "cpi_privileges: Observed for top-level instructions only."
+     ]
+    }
+   }
+  },
+  "observation_violated": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "observed",
+    "value": "c863856f73bbaa2b3bec1b5024e02cef2a13d41ce37d9c385298012a69e22672"
+   },
+   "input_sha256": {
+    "state": "observed",
+    "value": "f7188137c934ec351cea7f6114865cde6a1e946f6e27f0f409631665abbdfaba"
+   },
+   "configuration_sha256": {
+    "state": "observed",
+    "value": "87c75b4ff58840caf90f7a9bb6a6640584314e527bf456ccca8288359fbb5f2b"
+   },
+   "runtime_sha256": "2adfc1ebc574c717499bd722f6d2b38ad2cb908832ff74f14d91efa73d4c3d1f",
+   "evidence": [],
+   "limitations": [],
+   "body": {
+    "kind": "observation",
+    "record": {
+     "case_id": "escrow/deposit/0",
+     "request_sha256": {
+      "state": "observed",
+      "value": "67c1f22ef3790123cf8fdfc8a45b13a562edc59c27889f3138d520b1a1935569"
+     },
+     "runtime_sha256": "2adfc1ebc574c717499bd722f6d2b38ad2cb908832ff74f14d91efa73d4c3d1f",
+     "stage": "complete",
+     "validation": {
+      "state": "unavailable"
+     },
+     "program": {
+      "state": "observed",
+      "value": {
+       "status": "succeeded"
+      }
+     },
+     "accounts": {
+      "state": "observed",
+      "value": [
+       {
+        "address": "3ny2htV6Vp4ZgDZU7s3egoZRukw5d25zyyBpZswK1b1W",
+        "before": {
+         "state": "observed",
+         "value": {
+          "owner": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+          "lamports": "2039280",
+          "executable": false,
+          "rent_epoch": {
+           "state": "unknown"
+          },
+          "data_len": 5,
+          "data_sha256": "e6f0a1fbb43c89196dcfcbef85908f19ab4c5f7cc4f4c452284697757683d7ef"
+         }
+        },
+        "after": {
+         "state": "observed",
+         "value": {
+          "owner": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+          "lamports": "2039280",
+          "executable": false,
+          "rent_epoch": {
+           "state": "unknown"
+          },
+          "data_len": 5,
+          "data_sha256": "e1c20be7b222031d9091b8ab95a5ce2b59e2ed514b86c2d1eaf064fd8abbd531"
+         }
+        },
+        "lamports_delta": {
+         "state": "observed",
+         "value": "0"
+        }
+       },
+       {
+        "address": "B8zQ4nQx6NQnCbHE5WTztQCivA4bcJqgJU1KWXadFC38",
+        "before": {
+         "state": "absent"
+        },
+        "after": {
+         "state": "observed",
+         "value": {
+          "owner": "2sWhMPFPHhFCwoczFTpAKncGqALUVTptHm6ZNWx3oxT3",
+          "lamports": "890880",
+          "executable": false,
+          "rent_epoch": {
+           "state": "unknown"
+          },
+          "data_len": 0,
+          "data_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+         }
+        },
+        "lamports_delta": {
+         "state": "observed",
+         "value": "890880"
+        }
+       },
+       {
+        "address": "BfEZnGrERjzvz7kNQstT8VHe2Xgp9NcL9YVMmqP3bhAU",
+        "before": {
+         "state": "observed",
+         "value": {
+          "owner": "11111111111111111111111111111111",
+          "lamports": "10000000000",
+          "executable": false,
+          "rent_epoch": {
+           "state": "observed",
+           "value": "18446744073709551615"
+          },
+          "data_len": 0,
+          "data_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+         }
+        },
+        "after": {
+         "state": "observed",
+         "value": {
+          "owner": "11111111111111111111111111111111",
+          "lamports": "9999109120",
+          "executable": false,
+          "rent_epoch": {
+           "state": "observed",
+           "value": "18446744073709551615"
+          },
+          "data_len": 0,
+          "data_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+         }
+        },
+        "lamports_delta": {
+         "state": "observed",
+         "value": "-890880"
+        }
+       }
+      ]
+     },
+     "fee_lamports": {
+      "state": "unavailable"
+     },
+     "nonce": {
+      "state": "absent"
+     },
+     "compute_units": {
+      "state": "observed",
+      "value": "4821"
+     },
+     "invocations": {
+      "state": "observed",
+      "value": {
+       "schema_version": 1,
+       "nodes": [
+        {
+         "index": 0,
+         "program_id": "2sWhMPFPHhFCwoczFTpAKncGqALUVTptHm6ZNWx3oxT3",
+         "program_label": "target",
+         "depth": 1,
+         "outcome": "succeeded",
+         "privilege": {
+          "state": "observed",
+          "signers": [
+           "payer"
+          ],
+          "writable": [
+           "payer",
+           "vault"
+          ]
+         }
+        },
+        {
+         "index": 1,
+         "program_id": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+         "program_label": "token2022",
+         "depth": 2,
+         "outcome": "succeeded",
+         "privilege": {
+          "state": "unobserved",
+          "reason": "the log does not record a CPI's account metas"
+         }
+        }
+       ],
+       "edges": [
+        {
+         "parent": 0,
+         "child": 1
+        }
+       ],
+       "unresolved": [],
+       "max_depth": 2,
+       "dropped": 0,
+       "dependencies": {
+        "target": [
+         "token2022"
+        ]
+       }
+      }
+     },
+     "logs_sha256": {
+      "state": "observed",
+      "value": "a4f713fa1ef0da43e44d0b840581e4d0d84f17c7713513f88bf276a9cdb2000e"
+     },
+     "logs_truncated": {
+      "state": "observed",
+      "value": false
+     },
+     "outcome": {
+      "kind": "invariant_violated",
+      "execution": "executed"
+     },
+     "limitations": [
+      "cpi_privileges: Observed for top-level instructions only."
+     ]
+    }
+   }
+  },
+  "observation_failed": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "observed",
+    "value": "c863856f73bbaa2b3bec1b5024e02cef2a13d41ce37d9c385298012a69e22672"
+   },
+   "input_sha256": {
+    "state": "observed",
+    "value": "f7188137c934ec351cea7f6114865cde6a1e946f6e27f0f409631665abbdfaba"
+   },
+   "configuration_sha256": {
+    "state": "observed",
+    "value": "87c75b4ff58840caf90f7a9bb6a6640584314e527bf456ccca8288359fbb5f2b"
+   },
+   "runtime_sha256": "2adfc1ebc574c717499bd722f6d2b38ad2cb908832ff74f14d91efa73d4c3d1f",
+   "evidence": [],
+   "limitations": [],
+   "body": {
+    "kind": "observation",
+    "record": {
+     "case_id": "escrow/deposit/0",
+     "request_sha256": {
+      "state": "observed",
+      "value": "67c1f22ef3790123cf8fdfc8a45b13a562edc59c27889f3138d520b1a1935569"
+     },
+     "runtime_sha256": "2adfc1ebc574c717499bd722f6d2b38ad2cb908832ff74f14d91efa73d4c3d1f",
+     "stage": "execution",
+     "validation": {
+      "state": "unavailable"
+     },
+     "program": {
+      "state": "observed",
+      "value": {
+       "status": "failed",
+       "error": "custom program error: 0x1"
+      }
+     },
+     "accounts": {
+      "state": "observed",
+      "value": []
+     },
+     "fee_lamports": {
+      "state": "unavailable"
+     },
+     "nonce": {
+      "state": "absent"
+     },
+     "compute_units": {
+      "state": "observed",
+      "value": "4821"
+     },
+     "invocations": {
+      "state": "unknown"
+     },
+     "logs_sha256": {
+      "state": "observed",
+      "value": "a4f713fa1ef0da43e44d0b840581e4d0d84f17c7713513f88bf276a9cdb2000e"
+     },
+     "logs_truncated": {
+      "state": "observed",
+      "value": false
+     },
+     "outcome": {
+      "kind": "execution_failed",
+      "execution": null
+     },
+     "limitations": [
+      "cpi_privileges: Observed for top-level instructions only."
+     ]
+    }
+   }
+  },
+  "observation_rejected": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "observed",
+    "value": "c863856f73bbaa2b3bec1b5024e02cef2a13d41ce37d9c385298012a69e22672"
+   },
+   "input_sha256": {
+    "state": "observed",
+    "value": "f7188137c934ec351cea7f6114865cde6a1e946f6e27f0f409631665abbdfaba"
+   },
+   "configuration_sha256": {
+    "state": "observed",
+    "value": "87c75b4ff58840caf90f7a9bb6a6640584314e527bf456ccca8288359fbb5f2b"
+   },
+   "runtime_sha256": "a1eb0969b7c26eeeb62626d7600fbf420f95e794026c6dbd758498c8ec4833ae",
+   "evidence": [],
+   "limitations": [],
+   "body": {
+    "kind": "observation",
+    "record": {
+     "case_id": "signature/invalid/0",
+     "request_sha256": {
+      "state": "observed",
+      "value": "29fdc43b09144384211e1cddce6cfb5d07ac2587b267e1f5da173391e609444b"
+     },
+     "runtime_sha256": "a1eb0969b7c26eeeb62626d7600fbf420f95e794026c6dbd758498c8ec4833ae",
+     "stage": "validation",
+     "validation": {
+      "state": "observed",
+      "value": {
+       "status": "failed",
+       "error": "SignatureFailure"
+      }
+     },
+     "program": {
+      "state": "absent"
+     },
+     "accounts": {
+      "state": "observed",
+      "value": []
+     },
+     "fee_lamports": {
+      "state": "observed",
+      "value": "0"
+     },
+     "nonce": {
+      "state": "absent"
+     },
+     "compute_units": {
+      "state": "observed",
+      "value": "0"
+     },
+     "invocations": {
+      "state": "unknown"
+     },
+     "logs_sha256": {
+      "state": "absent"
+     },
+     "logs_truncated": {
+      "state": "absent"
+     },
+     "outcome": {
+      "kind": "validation_rejected",
+      "execution": null
+     },
+     "limitations": []
+    }
+   }
+  },
+  "observation_nonce_failed": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "observed",
+    "value": "c863856f73bbaa2b3bec1b5024e02cef2a13d41ce37d9c385298012a69e22672"
+   },
+   "input_sha256": {
+    "state": "observed",
+    "value": "f7188137c934ec351cea7f6114865cde6a1e946f6e27f0f409631665abbdfaba"
+   },
+   "configuration_sha256": {
+    "state": "observed",
+    "value": "87c75b4ff58840caf90f7a9bb6a6640584314e527bf456ccca8288359fbb5f2b"
+   },
+   "runtime_sha256": "a1eb0969b7c26eeeb62626d7600fbf420f95e794026c6dbd758498c8ec4833ae",
+   "evidence": [],
+   "limitations": [],
+   "body": {
+    "kind": "observation",
+    "record": {
+     "case_id": "nonce/advance/0",
+     "request_sha256": {
+      "state": "observed",
+      "value": "8f9e3fbb5bddaadb8aa55e714a6a39e2519ee368dc40df69fe1db2497ed62190"
+     },
+     "runtime_sha256": "a1eb0969b7c26eeeb62626d7600fbf420f95e794026c6dbd758498c8ec4833ae",
+     "stage": "execution",
+     "validation": {
+      "state": "observed",
+      "value": {
+       "status": "succeeded"
+      }
+     },
+     "program": {
+      "state": "observed",
+      "value": {
+       "status": "failed",
+       "error": "custom program error: 0x1"
+      }
+     },
+     "accounts": {
+      "state": "observed",
+      "value": [
+       {
+        "address": "BfEZnGrERjzvz7kNQstT8VHe2Xgp9NcL9YVMmqP3bhAU",
+        "before": {
+         "state": "observed",
+         "value": {
+          "owner": "11111111111111111111111111111111",
+          "lamports": "10000000000",
+          "executable": false,
+          "rent_epoch": {
+           "state": "unknown"
+          },
+          "data_len": 0,
+          "data_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+         }
+        },
+        "after": {
+         "state": "observed",
+         "value": {
+          "owner": "11111111111111111111111111111111",
+          "lamports": "9999995000",
+          "executable": false,
+          "rent_epoch": {
+           "state": "unknown"
+          },
+          "data_len": 0,
+          "data_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+         }
+        },
+        "lamports_delta": {
+         "state": "observed",
+         "value": "-5000"
+        }
+       }
+      ]
+     },
+     "fee_lamports": {
+      "state": "observed",
+      "value": "5000"
+     },
+     "nonce": {
+      "state": "observed",
+      "value": {
+       "account": "4f4UL72u971ZYnqJUq96k2M4RCBUgVTKiNvTmDFxFQih",
+       "before": "BZaHTPgtjxXwaQYUtiQFWp4zVV16TNe6DXgFPZAgVsqS",
+       "after": "GZJoYmWqj4M7vk7sapW8yAp2DyiybDZFmtxs297C8fcf"
+      }
+     },
+     "compute_units": {
+      "state": "observed",
+      "value": "4821"
+     },
+     "invocations": {
+      "state": "unknown"
+     },
+     "logs_sha256": {
+      "state": "observed",
+      "value": "a4f713fa1ef0da43e44d0b840581e4d0d84f17c7713513f88bf276a9cdb2000e"
+     },
+     "logs_truncated": {
+      "state": "observed",
+      "value": false
+     },
+     "outcome": {
+      "kind": "execution_failed",
+      "execution": null
+     },
+     "limitations": []
+    }
+   }
+  },
+  "failure_unsupported": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "absent"
+   },
+   "input_sha256": {
+    "state": "absent"
+   },
+   "configuration_sha256": {
+    "state": "absent"
+   },
+   "runtime_sha256": "2adfc1ebc574c717499bd722f6d2b38ad2cb908832ff74f14d91efa73d4c3d1f",
+   "evidence": [],
+   "limitations": [],
+   "body": {
+    "kind": "failure",
+    "record": {
+     "outcome": "unsupported",
+     "stage": "setup",
+     "code": "unsupported_capability",
+     "reason": "durable_nonce: No transaction lifetime."
+    }
+   }
+  },
+  "failure_setup": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "absent"
+   },
+   "input_sha256": {
+    "state": "absent"
+   },
+   "configuration_sha256": {
+    "state": "absent"
+   },
+   "runtime_sha256": "2adfc1ebc574c717499bd722f6d2b38ad2cb908832ff74f14d91efa73d4c3d1f",
+   "evidence": [],
+   "limitations": [],
+   "body": {
+    "kind": "failure",
+    "record": {
+     "outcome": "setup_error",
+     "stage": "setup",
+     "code": "missing_program",
+     "reason": "The declared executable is not in the workspace."
+    }
+   }
+  },
+  "migration_trace_v1": {
+   "schema": "tokenscope.execution.v2",
+   "schema_version": 2,
+   "producer": {
+    "name": "tokenscope-framework",
+    "version": "0.1.0",
+    "revision": {
+     "state": "unknown"
+    }
+   },
+   "target_sha256": {
+    "state": "absent"
+   },
+   "input_sha256": {
+    "state": "absent"
+   },
+   "configuration_sha256": {
+    "state": "absent"
+   },
+   "runtime_sha256": null,
+   "evidence": [],
+   "limitations": [],
+   "body": {
+    "kind": "migration",
+    "record": {
+     "source_sha256": "b6f3fc714ce3e53c0b19b823766829d905206026b5c882a8a0aa139317862959",
+     "source_kind": "execution_trace",
+     "source_version": 1,
+     "transform_version": 1,
+     "field_losses": [
+      "fee_lamports",
+      "nonce",
+      "request_sha256",
+      "validation"
+     ],
+     "comparability": "The v1 runtime identity is incomplete, so equality with a v2 runtime is not established."
+    }
+   }
+  }
+ }
+}

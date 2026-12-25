@@ -1,0 +1,253 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "PROGRESS-1",
+ "description": "One engine progress update. The schema states shape. x-rules states the checks that a reader also makes.",
+ "x-max-bytes": 16384,
+ "x-compatibility": [
+  "Any change to a field, enumeration, bound or digest rule needs a new version and a migration fixture. A reader rejects another schema string, another version and any unknown or missing field.",
+  "Every field is present. A value that is not known is null or an evidence state, as its type says. It is never omitted and never guessed.",
+  "Duplicate keys and floats are rejected. Canonical JSON has sorted keys, ordered arrays and no insignificant whitespace.",
+  "v1 has no progress record, so nothing is migrated.",
+  "The coordinator adds job identity, attempt, sequence, clocks and evidence references in OPS-1. They are not part of this record."
+ ],
+ "x-transitions": {
+  "queued": [
+   "preparing",
+   "cancel_requested"
+  ],
+  "preparing": [
+   "running",
+   "cancel_requested",
+   "failed",
+   "interrupted"
+  ],
+  "running": [
+   "paused",
+   "cancel_requested",
+   "completed",
+   "failed",
+   "interrupted"
+  ],
+  "paused": [
+   "resuming",
+   "cancel_requested",
+   "failed",
+   "interrupted"
+  ],
+  "resuming": [
+   "running",
+   "cancel_requested",
+   "failed",
+   "interrupted"
+  ],
+  "cancel_requested": [
+   "stopping",
+   "failed",
+   "interrupted"
+  ],
+  "stopping": [
+   "cancelled",
+   "failed",
+   "interrupted"
+  ],
+  "cancelled": [],
+  "completed": [],
+  "failed": [],
+  "interrupted": [
+   "resuming"
+  ]
+ },
+ "x-rules": [
+  "metrics is sorted by name and unique.",
+  "value is null exactly when quality is unavailable. It is at most total when both are known.",
+  "total is null for open-ended work. Then there is no percentage.",
+  "A failed state has an error.",
+  "Consecutive updates keep kind, follow x-transitions or keep the state, and never lower a counter.",
+  "message and error hold no raw case, account data, log, path or secret."
+ ],
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "schema",
+  "schema_version",
+  "kind",
+  "state",
+  "stage",
+  "metrics",
+  "message",
+  "error"
+ ],
+ "properties": {
+  "schema": {
+   "const": "tokenscope.progress.v1"
+  },
+  "schema_version": {
+   "const": 1
+  },
+  "kind": {
+   "enum": [
+    "setup",
+    "discovery",
+    "assessment",
+    "campaign",
+    "differential",
+    "replay",
+    "minimize",
+    "compatibility",
+    "pack",
+    "analysis",
+    "upgrade",
+    "monitor",
+    "export"
+   ]
+  },
+  "state": {
+   "enum": [
+    "queued",
+    "preparing",
+    "running",
+    "paused",
+    "resuming",
+    "cancel_requested",
+    "stopping",
+    "cancelled",
+    "completed",
+    "failed",
+    "interrupted"
+   ]
+  },
+  "stage": {
+   "enum": [
+    "queue",
+    "handshake",
+    "fetch",
+    "validate",
+    "prepare",
+    "execute",
+    "evaluate",
+    "minimize",
+    "persist",
+    "cleanup"
+   ]
+  },
+  "metrics": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/Metric"
+   },
+   "maxItems": 64
+  },
+  "message": {
+   "oneOf": [
+    {
+     "type": "null"
+    },
+    {
+     "$ref": "#/$defs/SafeText"
+    }
+   ]
+  },
+  "error": {
+   "oneOf": [
+    {
+     "type": "null"
+    },
+    {
+     "$ref": "#/$defs/Diagnostic"
+    }
+   ]
+  }
+ },
+ "$defs": {
+  "Id": {
+   "type": "string",
+   "pattern": "^[!-~]{1,128}$",
+   "description": "Opaque ID."
+  },
+  "Digest": {
+   "type": "string",
+   "pattern": "^[0-9a-f]{64}$",
+   "description": "SHA-256."
+  },
+  "SafeText": {
+   "type": "string",
+   "pattern": "^[ -~]{1,512}$",
+   "description": "Sanitized printable ASCII."
+  },
+  "DecimalU64": {
+   "type": "string",
+   "pattern": "^(0|[1-9][0-9]{0,19})$",
+   "description": "u64 as a canonical decimal string."
+  },
+  "Metric": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "name",
+    "kind",
+    "unit",
+    "value",
+    "total",
+    "quality"
+   ],
+   "properties": {
+    "name": {
+     "$ref": "#/$defs/Id"
+    },
+    "kind": {
+     "enum": [
+      "counter",
+      "gauge"
+     ]
+    },
+    "unit": {
+     "$ref": "#/$defs/Id"
+    },
+    "value": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/DecimalU64"
+      }
+     ]
+    },
+    "total": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/DecimalU64"
+      }
+     ]
+    },
+    "quality": {
+     "enum": [
+      "measured",
+      "sampled",
+      "unavailable",
+      "truncated"
+     ]
+    }
+   }
+  },
+  "Diagnostic": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "code",
+    "message"
+   ],
+   "properties": {
+    "code": {
+     "$ref": "#/$defs/Id"
+    },
+    "message": {
+     "$ref": "#/$defs/SafeText"
+    }
+   }
+  }
+ }
+}

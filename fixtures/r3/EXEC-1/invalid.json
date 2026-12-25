@@ -1,0 +1,407 @@
+{
+ "contract": "EXEC-1",
+ "note": "cases: take the named record of valid.json, apply set (JSON pointer to value) and remove, then read it. raw: read text. admission: apply set to the body record of the request, then admit it against the handshake. Each is refused with error, and the message contains detail.",
+ "cases": [
+  {
+   "name": "unsupported_major",
+   "base": "request_declared",
+   "error": "unsupported_schema",
+   "detail": "version 3",
+   "set": {
+    "/schema_version": 3
+   }
+  },
+  {
+   "name": "v1_version",
+   "base": "request_declared",
+   "error": "unsupported_schema",
+   "detail": "version 1",
+   "set": {
+    "/schema_version": 1
+   }
+  },
+  {
+   "name": "other_schema",
+   "base": "request_declared",
+   "error": "unsupported_schema",
+   "detail": "tokenscope.operation.v1",
+   "set": {
+    "/schema": "tokenscope.operation.v1"
+   }
+  },
+  {
+   "name": "missing_version",
+   "base": "request_declared",
+   "error": "malformed",
+   "detail": "schema",
+   "remove": [
+    "/schema_version"
+   ]
+  },
+  {
+   "name": "unknown_envelope_field",
+   "base": "request_declared",
+   "error": "malformed",
+   "detail": "unknown field",
+   "set": {
+    "/extra": 1
+   }
+  },
+  {
+   "name": "unknown_evidence_field",
+   "base": "handshake_local",
+   "error": "malformed",
+   "detail": "unknown, missing or non-canonical",
+   "set": {
+    "/body/record/identity/backend/note": "x"
+   }
+  },
+  {
+   "name": "missing_optional_field",
+   "base": "request_declared",
+   "error": "malformed",
+   "detail": "unknown, missing or non-canonical",
+   "remove": [
+    "/runtime_sha256"
+   ]
+  },
+  {
+   "name": "unknown_record_kind",
+   "base": "request_declared",
+   "error": "malformed",
+   "detail": "unknown variant",
+   "set": {
+    "/body/kind": "guess"
+   }
+  },
+  {
+   "name": "float",
+   "base": "request_declared",
+   "error": "malformed",
+   "detail": "floating point",
+   "set": {
+    "/body/record/compute_unit_limit": 1.5
+   }
+  },
+  {
+   "name": "quantity_as_number",
+   "base": "request_declared",
+   "error": "malformed",
+   "detail": "expected a string",
+   "set": {
+    "/body/record/compute_unit_limit": 200000
+   }
+  },
+  {
+   "name": "non_canonical_decimal",
+   "base": "request_declared",
+   "error": "malformed",
+   "detail": "canonical decimal",
+   "set": {
+    "/body/record/compute_unit_limit": "0200000"
+   }
+  },
+  {
+   "name": "decimal_overflow",
+   "base": "request_declared",
+   "error": "malformed",
+   "detail": "canonical decimal",
+   "set": {
+    "/body/record/compute_unit_limit": "18446744073709551616"
+   }
+  },
+  {
+   "name": "uppercase_digest",
+   "base": "request_declared",
+   "error": "malformed",
+   "detail": "lowercase hexadecimal",
+   "set": {
+    "/body/record/fixture_sha256": "F7188137C934EC351CEA7F6114865CDE6A1E946F6E27F0F409631665ABBDFABA"
+   }
+  },
+  {
+   "name": "short_address",
+   "base": "request_declared",
+   "error": "malformed",
+   "detail": "base58",
+   "set": {
+    "/body/record/payer": "abc"
+   }
+  },
+  {
+   "name": "control_character",
+   "base": "failure_setup",
+   "error": "malformed",
+   "detail": "printable ASCII",
+   "set": {
+    "/body/record/reason": "a\u001b[31mb"
+   }
+  },
+  {
+   "name": "long_id",
+   "base": "request_declared",
+   "error": "malformed",
+   "detail": "128",
+   "set": {
+    "/body/record/case_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  },
+  {
+   "name": "runtime_not_of_record",
+   "base": "request_declared",
+   "error": "invalid",
+   "detail": "runtime of the record",
+   "set": {
+    "/runtime_sha256": "a1eb0969b7c26eeeb62626d7600fbf420f95e794026c6dbd758498c8ec4833ae"
+   }
+  },
+  {
+   "name": "invalid_v1_identity",
+   "base": "handshake_local",
+   "error": "invalid",
+   "detail": "v1 runtime identity",
+   "set": {
+    "/body/record/identity/runtime/name": ""
+   }
+  },
+  {
+   "name": "unsorted_features",
+   "base": "handshake_local",
+   "error": "invalid",
+   "detail": "sorted",
+   "set": {
+    "/body/record/identity/active_features/value": [
+     "i82EEkstSTgcHmzzUur6TnZUanGRj6yJoJqF2vuGVqc",
+     "hKsXXh1P55XbG3tWFyWTr7hiCX5JGs9y3BXuMmgE5hh"
+    ]
+   }
+  },
+  {
+   "name": "incomplete_capabilities",
+   "base": "handshake_local",
+   "error": "invalid",
+   "detail": "every capability",
+   "remove": [
+    "/body/record/capabilities/16"
+   ]
+  },
+  {
+   "name": "unavailable_without_reason",
+   "base": "handshake_local",
+   "error": "invalid",
+   "detail": "reason",
+   "set": {
+    "/body/record/capabilities/2/reason": null
+   }
+  },
+  {
+   "name": "limit_workers",
+   "base": "limits_local",
+   "error": "invalid",
+   "detail": "1 to 4",
+   "set": {
+    "/body/record/max_workers": 5
+   }
+  },
+  {
+   "name": "limit_no_ceiling",
+   "base": "limits_local",
+   "error": "invalid",
+   "detail": "compute_unit_ceiling",
+   "set": {
+    "/body/record/compute_unit_ceiling": "0"
+   }
+  },
+  {
+   "name": "limit_local_deadline",
+   "base": "limits_local",
+   "error": "invalid",
+   "detail": "case_timeout_ms",
+   "set": {
+    "/body/record/case_timeout_ms": 60000
+   }
+  },
+  {
+   "name": "duplicate_fixture_address",
+   "base": "fixture_synthetic",
+   "error": "invalid",
+   "detail": "listed once",
+   "set": {
+    "/body/record/missing/0/address": "BfEZnGrERjzvz7kNQstT8VHe2Xgp9NcL9YVMmqP3bhAU"
+   }
+  },
+  {
+   "name": "data_without_blob",
+   "base": "fixture_synthetic",
+   "error": "invalid",
+   "detail": "blob",
+   "set": {
+    "/body/record/accounts/0/blob": null
+   }
+  },
+  {
+   "name": "signer_without_key",
+   "base": "request_declared",
+   "error": "invalid",
+   "detail": "key reference",
+   "set": {
+    "/body/record/signers": []
+   }
+  },
+  {
+   "name": "nonce_authority_without_key",
+   "base": "request_nonce_v0",
+   "error": "invalid",
+   "detail": "key reference",
+   "set": {
+    "/body/record/signers": [
+     {
+      "address": "BfEZnGrERjzvz7kNQstT8VHe2Xgp9NcL9YVMmqP3bhAU",
+      "key_ref": "ephemeral/payer"
+     }
+    ]
+   }
+  },
+  {
+   "name": "secret_in_signer",
+   "base": "request_declared",
+   "error": "malformed",
+   "detail": "unknown field",
+   "set": {
+    "/body/record/signers/0/secret": "00"
+   }
+  },
+  {
+   "name": "legacy_lookup_table",
+   "base": "request_nonce_v0",
+   "error": "invalid",
+   "detail": "legacy",
+   "set": {
+    "/body/record/version": "legacy"
+   }
+  },
+  {
+   "name": "unlisted_capability",
+   "base": "request_nonce_v0",
+   "error": "invalid",
+   "detail": "durable_nonce is used",
+   "set": {
+    "/body/record/required_capabilities": [
+     "transaction_v0",
+     "lookup_tables"
+    ]
+   }
+  },
+  {
+   "name": "verdict_without_execution",
+   "base": "observation_violated",
+   "error": "invalid",
+   "detail": "verdict",
+   "set": {
+    "/body/record/outcome/execution": null
+   }
+  },
+  {
+   "name": "verdict_over_verdict",
+   "base": "observation_violated",
+   "error": "invalid",
+   "detail": "verdict",
+   "set": {
+    "/body/record/outcome/execution": "not_comparable"
+   }
+  },
+  {
+   "name": "executed_with_failed_program",
+   "base": "observation_executed",
+   "error": "invalid",
+   "detail": "contradicts",
+   "set": {
+    "/body/record/program/value": {
+     "status": "failed",
+     "error": "x"
+    }
+   }
+  },
+  {
+   "name": "setup_error_with_result",
+   "base": "observation_executed",
+   "error": "invalid",
+   "detail": "contradicts",
+   "set": {
+    "/body/record/outcome/kind": "setup_error",
+    "/body/record/stage": "setup"
+   }
+  },
+  {
+   "name": "wrong_delta",
+   "base": "observation_nonce_failed",
+   "error": "invalid",
+   "detail": "difference",
+   "set": {
+    "/body/record/accounts/value/0/lamports_delta/value": "5000"
+   }
+  },
+  {
+   "name": "failure_that_executed",
+   "base": "failure_setup",
+   "error": "invalid",
+   "detail": "needs an observation",
+   "set": {
+    "/body/record/outcome": "executed"
+   }
+  }
+ ],
+ "raw": [
+  {
+   "name": "duplicate_key",
+   "error": "malformed",
+   "detail": "duplicate key",
+   "text": "{\"schema\":\"tokenscope.execution.v2\",\"schema\":\"tokenscope.execution.v2\",\"schema_version\":2}"
+  },
+  {
+   "name": "nested_duplicate_key",
+   "error": "malformed",
+   "detail": "duplicate key",
+   "text": "{\"schema\":\"tokenscope.execution.v2\",\"schema_version\":2,\"body\":{\"kind\":\"limits\",\"kind\":\"limits\"}}"
+  },
+  {
+   "name": "not_an_object",
+   "error": "malformed",
+   "detail": "schema",
+   "text": "[]"
+  },
+  {
+   "name": "truncated",
+   "error": "malformed",
+   "detail": "EOF",
+   "text": "{\"schema\":\"tokenscope.execution.v2\""
+  }
+ ],
+ "admission": [
+  {
+   "name": "other_capability_digest",
+   "request": "request_declared",
+   "handshake": "handshake_local",
+   "set": {
+    "/capabilities_sha256": "6462c52cbe7b2ca1262fd9cd071533c5005584bddf1d98f95e26ae05d9068917"
+   },
+   "error": "capability_mismatch"
+  },
+  {
+   "name": "other_runtime",
+   "request": "request_declared",
+   "handshake": "handshake_reference",
+   "error": "runtime_mismatch"
+  },
+  {
+   "name": "unavailable_capability",
+   "request": "request_nonce_v0",
+   "handshake": "handshake_local",
+   "set": {
+    "/runtime_sha256": "2adfc1ebc574c717499bd722f6d2b38ad2cb908832ff74f14d91efa73d4c3d1f",
+    "/capabilities_sha256": "5cf36eaffc38dde86248ef2aefc3e98a59c9721a4225e532283128db4a49555f"
+   },
+   "error": "unsupported_capability"
+  }
+ ]
+}

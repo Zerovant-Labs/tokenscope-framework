@@ -1,0 +1,2561 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "EXEC-1",
+ "description": "One TokenScope execution envelope. The schema states shape. x-rules states the checks that a reader also makes.",
+ "x-max-bytes": 1048576,
+ "x-compatibility": [
+  "Any change to a field, enumeration, bound or digest rule needs a new version and a migration fixture. A reader rejects another schema string, another version and any unknown or missing field.",
+  "Every field is present. A value that is not known is null or an evidence state, as its type says. It is never omitted and never guessed.",
+  "Duplicate keys and floats are rejected. Canonical JSON has sorted keys, ordered arrays and no insignificant whitespace.",
+  "v1 scenarios, traces, campaigns, reports and runtime keys are unchanged. A v1 runtime key and a v2 runtime key are never equal.",
+  "producer, target_sha256, input_sha256, configuration_sha256: unknown when the producer did not record them. absent when the record has none.",
+  "runtime: carried from v1 byte for byte. backend, backend_version, host_triple, worker_sha256, active_features, builtins, programs, config_sha256: unknown after migration, and an unknown field never establishes equality.",
+  "request_sha256, validation, fee_lamports, nonce, logs_truncated, rent_epoch: unknown after migration. accounts and invocations: unknown when the v1 step did not record them. compute_units, program and logs_sha256: observed from the v1 step.",
+  "capabilities: a new capability needs a new version, because the set is complete and its digest binds requests."
+ ],
+ "x-digests": {
+  "rule": "SHA-256 over two parts, each preceded by its byte length as a big-endian u64: the domain name, then the canonical JSON of the record.",
+  "domains": {
+   "runtime": "tokenscope.execution.v2/runtime",
+   "capabilities": "tokenscope.execution.v2/capabilities",
+   "fixture": "tokenscope.execution.v2/fixture",
+   "request": "tokenscope.execution.v2/request",
+   "observation": "tokenscope.execution.v2/observation"
+  },
+  "logs_sha256": "Each log line in order, each preceded by its byte length as a big-endian u64."
+ },
+ "x-rules": [
+  "active_features is sorted. builtins, programs of an identity, accounts, signers, sysvars and missing are sorted by address in byte order of the base58 text. evidence is sorted by id. All are unique.",
+  "capabilities lists every capability once in the order of CapabilityId. reason is null exactly when status is supported.",
+  "The envelope runtime_sha256 equals the runtime of a handshake, request, snapshot or observation.",
+  "case_timeout_ms is at most 10000, or 60000 when startup_timeout_ms is set. worker_memory_bytes is 1 to 1073741824. compute_unit_ceiling is positive.",
+  "A fixture lists at most 256 addresses, each once. Empty data has a null blob and the digest of no bytes. Other data has a blob.",
+  "A request lists the capabilities that its version, lookup tables and lifetime use. The payer, nonce authority and declared signers of declared instructions have a key reference. Lookup tables need v0.",
+  "A backend refuses a request whose runtime_sha256 or capabilities_sha256 is not its own, or that needs an unavailable capability, before setup.",
+  "invariant_violated and not_comparable keep the execution outcome in execution. Every other outcome has a null execution.",
+  "executed is at complete with a succeeded program. execution_failed is at execution with a failed program. validation_rejected is at validation with a failed validation and no program result. unsupported and setup_error are at setup with no result.",
+  "lamports_delta is after minus before, with an absent account as zero. It is unknown unless both sides are observed or absent."
+ ],
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "schema",
+  "schema_version",
+  "producer",
+  "target_sha256",
+  "input_sha256",
+  "configuration_sha256",
+  "runtime_sha256",
+  "evidence",
+  "limitations",
+  "body"
+ ],
+ "properties": {
+  "schema": {
+   "const": "tokenscope.execution.v2"
+  },
+  "schema_version": {
+   "const": 2
+  },
+  "producer": {
+   "$ref": "#/$defs/Producer"
+  },
+  "target_sha256": {
+   "oneOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "state",
+      "value"
+     ],
+     "properties": {
+      "state": {
+       "const": "observed"
+      },
+      "value": {
+       "$ref": "#/$defs/Digest"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "state"
+     ],
+     "properties": {
+      "state": {
+       "enum": [
+        "absent",
+        "missing",
+        "unknown",
+        "redacted",
+        "unavailable"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "input_sha256": {
+   "oneOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "state",
+      "value"
+     ],
+     "properties": {
+      "state": {
+       "const": "observed"
+      },
+      "value": {
+       "$ref": "#/$defs/Digest"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "state"
+     ],
+     "properties": {
+      "state": {
+       "enum": [
+        "absent",
+        "missing",
+        "unknown",
+        "redacted",
+        "unavailable"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "configuration_sha256": {
+   "oneOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "state",
+      "value"
+     ],
+     "properties": {
+      "state": {
+       "const": "observed"
+      },
+      "value": {
+       "$ref": "#/$defs/Digest"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "state"
+     ],
+     "properties": {
+      "state": {
+       "enum": [
+        "absent",
+        "missing",
+        "unknown",
+        "redacted",
+        "unavailable"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "runtime_sha256": {
+   "oneOf": [
+    {
+     "type": "null"
+    },
+    {
+     "$ref": "#/$defs/Digest"
+    }
+   ]
+  },
+  "evidence": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/EvidenceRef"
+   },
+   "maxItems": 16
+  },
+  "limitations": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/SafeText"
+   }
+  },
+  "body": {
+   "oneOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "record"
+     ],
+     "properties": {
+      "kind": {
+       "const": "handshake"
+      },
+      "record": {
+       "$ref": "#/$defs/Handshake"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "record"
+     ],
+     "properties": {
+      "kind": {
+       "const": "limits"
+      },
+      "record": {
+       "$ref": "#/$defs/Limits"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "record"
+     ],
+     "properties": {
+      "kind": {
+       "const": "fixture"
+      },
+      "record": {
+       "$ref": "#/$defs/Fixture"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "record"
+     ],
+     "properties": {
+      "kind": {
+       "const": "request"
+      },
+      "record": {
+       "$ref": "#/$defs/Request"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "record"
+     ],
+     "properties": {
+      "kind": {
+       "const": "snapshot"
+      },
+      "record": {
+       "$ref": "#/$defs/Snapshot"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "record"
+     ],
+     "properties": {
+      "kind": {
+       "const": "observation"
+      },
+      "record": {
+       "$ref": "#/$defs/Observation"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "record"
+     ],
+     "properties": {
+      "kind": {
+       "const": "failure"
+      },
+      "record": {
+       "$ref": "#/$defs/Failure"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "record"
+     ],
+     "properties": {
+      "kind": {
+       "const": "migration"
+      },
+      "record": {
+       "$ref": "#/$defs/Migration"
+      }
+     }
+    }
+   ]
+  }
+ },
+ "$defs": {
+  "Id": {
+   "type": "string",
+   "pattern": "^[!-~]{1,128}$",
+   "description": "Opaque ID."
+  },
+  "Digest": {
+   "type": "string",
+   "pattern": "^[0-9a-f]{64}$",
+   "description": "SHA-256."
+  },
+  "SafeText": {
+   "type": "string",
+   "pattern": "^[ -~]{1,512}$",
+   "description": "Sanitized printable ASCII."
+  },
+  "DecimalU64": {
+   "type": "string",
+   "pattern": "^(0|[1-9][0-9]{0,19})$",
+   "description": "u64 as a canonical decimal string."
+  },
+  "Key32": {
+   "type": "string",
+   "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+   "description": "32 bytes in base58: an address, blockhash or nonce value."
+  },
+  "DecimalI128": {
+   "type": "string",
+   "pattern": "^(0|-?[1-9][0-9]{0,38})$",
+   "description": "i128 as a canonical decimal string."
+  },
+  "HexBytes": {
+   "type": "string",
+   "pattern": "^([0-9a-f]{2})*$"
+  },
+  "ProgramIdentity": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "address",
+    "executable_sha256"
+   ],
+   "properties": {
+    "address": {
+     "$ref": "#/$defs/Key32"
+    },
+    "executable_sha256": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/Digest"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "RuntimeIdentityV1": {
+   "description": "The unchanged v1 runtime identity.",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "schema_version",
+    "name",
+    "version",
+    "features",
+    "lock_sha256"
+   ],
+   "properties": {
+    "schema_version": {
+     "const": 1
+    },
+    "name": {
+     "type": "string"
+    },
+    "version": {
+     "type": "string"
+    },
+    "features": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "lock_sha256": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/Digest"
+      }
+     ]
+    }
+   }
+  },
+  "RuntimeIdentityV2": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "runtime",
+    "backend",
+    "backend_version",
+    "host_triple",
+    "worker_sha256",
+    "active_features",
+    "builtins",
+    "programs",
+    "config_sha256"
+   ],
+   "properties": {
+    "runtime": {
+     "$ref": "#/$defs/RuntimeIdentityV1"
+    },
+    "backend": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/Id"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "backend_version": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/Id"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "host_triple": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/Id"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "worker_sha256": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/Digest"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "active_features": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "type": "array",
+         "items": {
+          "$ref": "#/$defs/Key32"
+         }
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "builtins": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "type": "array",
+         "items": {
+          "$ref": "#/$defs/ProgramIdentity"
+         }
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "programs": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "type": "array",
+         "items": {
+          "$ref": "#/$defs/ProgramIdentity"
+         }
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "config_sha256": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/Digest"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "CapabilityId": {
+   "enum": [
+    "transaction_legacy",
+    "transaction_v0",
+    "lookup_tables",
+    "signing",
+    "signature_verification",
+    "blockhash_check",
+    "durable_nonce",
+    "fees",
+    "feature_control",
+    "compute_limit",
+    "clock_control",
+    "sysvar_control",
+    "cpi_detail",
+    "cpi_privileges",
+    "instruction_tracing",
+    "snapshot_restore",
+    "reference_mode"
+   ]
+  },
+  "Capability": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "status",
+    "reason"
+   ],
+   "properties": {
+    "id": {
+     "$ref": "#/$defs/CapabilityId"
+    },
+    "status": {
+     "enum": [
+      "supported",
+      "unavailable",
+      "conditional"
+     ]
+    },
+    "reason": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/SafeText"
+      }
+     ]
+    }
+   }
+  },
+  "Capabilities": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/Capability"
+   },
+   "minItems": 17,
+   "maxItems": 17
+  },
+  "Handshake": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "identity",
+    "capabilities"
+   ],
+   "properties": {
+    "identity": {
+     "$ref": "#/$defs/RuntimeIdentityV2"
+    },
+    "capabilities": {
+     "$ref": "#/$defs/Capabilities"
+    }
+   }
+  },
+  "Limits": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "startup_timeout_ms",
+    "case_timeout_ms",
+    "worker_memory_bytes",
+    "max_response_bytes",
+    "max_accounts",
+    "max_workers",
+    "compute_unit_ceiling"
+   ],
+   "properties": {
+    "startup_timeout_ms": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 120000
+      }
+     ]
+    },
+    "case_timeout_ms": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 60000
+    },
+    "worker_memory_bytes": {
+     "$ref": "#/$defs/DecimalU64"
+    },
+    "max_response_bytes": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 1048576
+    },
+    "max_accounts": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 256
+    },
+    "max_workers": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 4
+    },
+    "compute_unit_ceiling": {
+     "$ref": "#/$defs/DecimalU64"
+    }
+   }
+  },
+  "FixtureProgram": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "address",
+    "loader",
+    "executable_sha256",
+    "blob"
+   ],
+   "properties": {
+    "address": {
+     "$ref": "#/$defs/Key32"
+    },
+    "loader": {
+     "$ref": "#/$defs/Key32"
+    },
+    "executable_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "blob": {
+     "$ref": "#/$defs/Id"
+    }
+   }
+  },
+  "FixtureAccount": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "address",
+    "owner",
+    "lamports",
+    "rent_epoch",
+    "executable",
+    "data_len",
+    "data_sha256",
+    "blob"
+   ],
+   "properties": {
+    "address": {
+     "$ref": "#/$defs/Key32"
+    },
+    "owner": {
+     "$ref": "#/$defs/Key32"
+    },
+    "lamports": {
+     "$ref": "#/$defs/DecimalU64"
+    },
+    "rent_epoch": {
+     "$ref": "#/$defs/DecimalU64"
+    },
+    "executable": {
+     "type": "boolean"
+    },
+    "data_len": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 4294967295
+    },
+    "data_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "blob": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/Id"
+      }
+     ]
+    }
+   }
+  },
+  "FixtureClock": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "slot",
+    "epoch",
+    "unix_timestamp"
+   ],
+   "properties": {
+    "slot": {
+     "$ref": "#/$defs/DecimalU64"
+    },
+    "epoch": {
+     "$ref": "#/$defs/DecimalU64"
+    },
+    "unix_timestamp": {
+     "$ref": "#/$defs/DecimalI128"
+    }
+   }
+  },
+  "SysvarIdentity": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "address",
+    "data_sha256"
+   ],
+   "properties": {
+    "address": {
+     "$ref": "#/$defs/Key32"
+    },
+    "data_sha256": {
+     "$ref": "#/$defs/Digest"
+    }
+   }
+  },
+  "MissingAccount": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "address",
+    "reason"
+   ],
+   "properties": {
+    "address": {
+     "$ref": "#/$defs/Key32"
+    },
+    "reason": {
+     "$ref": "#/$defs/SafeText"
+    }
+   }
+  },
+  "Fixture": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "programs",
+    "accounts",
+    "clock",
+    "sysvars",
+    "slot",
+    "commitment",
+    "missing"
+   ],
+   "properties": {
+    "programs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/FixtureProgram"
+     }
+    },
+    "accounts": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/FixtureAccount"
+     }
+    },
+    "clock": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/FixtureClock"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "sysvars": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "type": "array",
+         "items": {
+          "$ref": "#/$defs/SysvarIdentity"
+         }
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "slot": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/DecimalU64"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "commitment": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "enum": [
+          "processed",
+          "confirmed",
+          "finalized"
+         ]
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "missing": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/MissingAccount"
+     }
+    }
+   }
+  },
+  "AccountRole": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "address",
+    "signer",
+    "writable"
+   ],
+   "properties": {
+    "address": {
+     "$ref": "#/$defs/Key32"
+    },
+    "signer": {
+     "type": "boolean"
+    },
+    "writable": {
+     "type": "boolean"
+    }
+   }
+  },
+  "Instruction": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "program",
+    "accounts",
+    "data_hex"
+   ],
+   "properties": {
+    "program": {
+     "$ref": "#/$defs/Key32"
+    },
+    "accounts": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/AccountRole"
+     }
+    },
+    "data_hex": {
+     "$ref": "#/$defs/HexBytes"
+    }
+   }
+  },
+  "TransactionInput": {
+   "oneOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "form",
+      "instructions"
+     ],
+     "properties": {
+      "form": {
+       "const": "declared"
+      },
+      "instructions": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/Instruction"
+       },
+       "minItems": 1
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "form",
+      "transaction_hex"
+     ],
+     "properties": {
+      "form": {
+       "const": "serialized"
+      },
+      "transaction_hex": {
+       "$ref": "#/$defs/HexBytes"
+      }
+     }
+    }
+   ]
+  },
+  "Lifetime": {
+   "oneOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "source"
+     ],
+     "properties": {
+      "source": {
+       "const": "not_enforced"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "source",
+      "blockhash"
+     ],
+     "properties": {
+      "source": {
+       "const": "recent_blockhash"
+      },
+      "blockhash": {
+       "$ref": "#/$defs/Key32"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "source",
+      "account",
+      "authority",
+      "value"
+     ],
+     "properties": {
+      "source": {
+       "const": "durable_nonce"
+      },
+      "account": {
+       "$ref": "#/$defs/Key32"
+      },
+      "authority": {
+       "$ref": "#/$defs/Key32"
+      },
+      "value": {
+       "$ref": "#/$defs/Key32"
+      }
+     }
+    }
+   ]
+  },
+  "Signer": {
+   "description": "A public key and a session-scoped reference. Never a secret.",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "address",
+    "key_ref"
+   ],
+   "properties": {
+    "address": {
+     "$ref": "#/$defs/Key32"
+    },
+    "key_ref": {
+     "$ref": "#/$defs/Id"
+    }
+   }
+  },
+  "Request": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "case_id",
+    "fixture_sha256",
+    "runtime_sha256",
+    "capabilities_sha256",
+    "version",
+    "transaction",
+    "payer",
+    "signers",
+    "lifetime",
+    "lookup_tables",
+    "compute_unit_limit",
+    "required_capabilities"
+   ],
+   "properties": {
+    "case_id": {
+     "$ref": "#/$defs/Id"
+    },
+    "fixture_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "runtime_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "capabilities_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "version": {
+     "enum": [
+      "legacy",
+      "v0"
+     ]
+    },
+    "transaction": {
+     "$ref": "#/$defs/TransactionInput"
+    },
+    "payer": {
+     "$ref": "#/$defs/Key32"
+    },
+    "signers": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Signer"
+     }
+    },
+    "lifetime": {
+     "$ref": "#/$defs/Lifetime"
+    },
+    "lookup_tables": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Key32"
+     }
+    },
+    "compute_unit_limit": {
+     "$ref": "#/$defs/DecimalU64"
+    },
+    "required_capabilities": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/CapabilityId"
+     }
+    }
+   }
+  },
+  "Snapshot": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "runtime_sha256",
+    "fixture_sha256",
+    "state_sha256",
+    "scope"
+   ],
+   "properties": {
+    "runtime_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "fixture_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "state_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "scope": {
+     "enum": [
+      "session",
+      "fresh_genesis"
+     ]
+    }
+   }
+  },
+  "OutcomeKind": {
+   "enum": [
+    "unsupported",
+    "setup_error",
+    "validation_rejected",
+    "execution_failed",
+    "executed",
+    "invariant_violated",
+    "not_comparable",
+    "interrupted",
+    "cancelled"
+   ]
+  },
+  "Outcome": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "execution"
+   ],
+   "properties": {
+    "kind": {
+     "$ref": "#/$defs/OutcomeKind"
+    },
+    "execution": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "$ref": "#/$defs/OutcomeKind"
+      }
+     ]
+    }
+   }
+  },
+  "StageResult": {
+   "oneOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "status"
+     ],
+     "properties": {
+      "status": {
+       "const": "succeeded"
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "status",
+      "error"
+     ],
+     "properties": {
+      "status": {
+       "const": "failed"
+      },
+      "error": {
+       "$ref": "#/$defs/SafeText"
+      }
+     }
+    }
+   ]
+  },
+  "AccountState": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "owner",
+    "lamports",
+    "executable",
+    "rent_epoch",
+    "data_len",
+    "data_sha256"
+   ],
+   "properties": {
+    "owner": {
+     "$ref": "#/$defs/Key32"
+    },
+    "lamports": {
+     "$ref": "#/$defs/DecimalU64"
+    },
+    "executable": {
+     "type": "boolean"
+    },
+    "rent_epoch": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/DecimalU64"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "data_len": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 4294967295
+    },
+    "data_sha256": {
+     "$ref": "#/$defs/Digest"
+    }
+   }
+  },
+  "AccountObservation": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "address",
+    "before",
+    "after",
+    "lamports_delta"
+   ],
+   "properties": {
+    "address": {
+     "$ref": "#/$defs/Key32"
+    },
+    "before": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/AccountState"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "after": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/AccountState"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "lamports_delta": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/DecimalI128"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "NonceObservation": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "account",
+    "before",
+    "after"
+   ],
+   "properties": {
+    "account": {
+     "$ref": "#/$defs/Key32"
+    },
+    "before": {
+     "$ref": "#/$defs/Key32"
+    },
+    "after": {
+     "$ref": "#/$defs/Key32"
+    }
+   }
+  },
+  "InvocationNode": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "index",
+    "program_id",
+    "program_label",
+    "depth",
+    "outcome",
+    "privilege"
+   ],
+   "properties": {
+    "index": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 1023
+    },
+    "program_id": {
+     "type": "string"
+    },
+    "program_label": {
+     "type": "string"
+    },
+    "depth": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 4294967295
+    },
+    "outcome": {
+     "enum": [
+      "succeeded",
+      "not_succeeded"
+     ]
+    },
+    "privilege": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "signers",
+        "writable"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "signers": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "writable": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "reason"
+       ],
+       "properties": {
+        "state": {
+         "const": "unobserved"
+        },
+        "reason": {
+         "type": "string"
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "UnresolvedReason": {
+   "oneOf": [
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "reason",
+      "depth"
+     ],
+     "properties": {
+      "reason": {
+       "const": "no_caller"
+      },
+      "depth": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 4294967295
+      }
+     }
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "reason",
+      "depth"
+     ],
+     "properties": {
+      "reason": {
+       "const": "depth_out_of_range"
+      },
+      "depth": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 4294967295
+      }
+     }
+    }
+   ]
+  },
+  "InvocationGraph": {
+   "description": "The v1 invocation graph, unchanged.",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "schema_version",
+    "nodes",
+    "edges",
+    "unresolved",
+    "max_depth",
+    "dropped",
+    "dependencies"
+   ],
+   "properties": {
+    "schema_version": {
+     "const": 1
+    },
+    "nodes": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/InvocationNode"
+     },
+     "maxItems": 1024
+    },
+    "edges": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "parent",
+       "child"
+      ],
+      "properties": {
+       "parent": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1023
+       },
+       "child": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1023
+       }
+      }
+     }
+    },
+    "unresolved": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "child",
+       "reason"
+      ],
+      "properties": {
+       "child": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1023
+       },
+       "reason": {
+        "$ref": "#/$defs/UnresolvedReason"
+       }
+      }
+     }
+    },
+    "max_depth": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 64
+    },
+    "dropped": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991
+    },
+    "dependencies": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    }
+   }
+  },
+  "Observation": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "case_id",
+    "request_sha256",
+    "runtime_sha256",
+    "stage",
+    "validation",
+    "program",
+    "accounts",
+    "fee_lamports",
+    "nonce",
+    "compute_units",
+    "invocations",
+    "logs_sha256",
+    "logs_truncated",
+    "outcome",
+    "limitations"
+   ],
+   "properties": {
+    "case_id": {
+     "$ref": "#/$defs/Id"
+    },
+    "request_sha256": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/Digest"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "runtime_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "stage": {
+     "enum": [
+      "setup",
+      "validation",
+      "execution",
+      "complete"
+     ]
+    },
+    "validation": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/StageResult"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "program": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/StageResult"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "accounts": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "type": "array",
+         "items": {
+          "$ref": "#/$defs/AccountObservation"
+         },
+         "maxItems": 256
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "fee_lamports": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/DecimalU64"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "nonce": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/NonceObservation"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "compute_units": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/DecimalU64"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "invocations": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/InvocationGraph"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "logs_sha256": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/Digest"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "logs_truncated": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "type": "boolean"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    },
+    "outcome": {
+     "$ref": "#/$defs/Outcome"
+    },
+    "limitations": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/SafeText"
+     }
+    }
+   }
+  },
+  "Failure": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "outcome",
+    "stage",
+    "code",
+    "reason"
+   ],
+   "properties": {
+    "outcome": {
+     "enum": [
+      "unsupported",
+      "setup_error",
+      "validation_rejected",
+      "interrupted",
+      "cancelled"
+     ]
+    },
+    "stage": {
+     "enum": [
+      "setup",
+      "validation",
+      "execution",
+      "complete"
+     ]
+    },
+    "code": {
+     "$ref": "#/$defs/Id"
+    },
+    "reason": {
+     "$ref": "#/$defs/SafeText"
+    }
+   }
+  },
+  "Migration": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "source_sha256",
+    "source_kind",
+    "source_version",
+    "transform_version",
+    "field_losses",
+    "comparability"
+   ],
+   "properties": {
+    "source_sha256": {
+     "$ref": "#/$defs/Digest"
+    },
+    "source_kind": {
+     "$ref": "#/$defs/Id"
+    },
+    "source_version": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 4294967295
+    },
+    "transform_version": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 65535
+    },
+    "field_losses": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Id"
+     }
+    },
+    "comparability": {
+     "$ref": "#/$defs/SafeText"
+    }
+   }
+  },
+  "Producer": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "name",
+    "version",
+    "revision"
+   ],
+   "properties": {
+    "name": {
+     "$ref": "#/$defs/Id"
+    },
+    "version": {
+     "$ref": "#/$defs/Id"
+    },
+    "revision": {
+     "oneOf": [
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state",
+        "value"
+       ],
+       "properties": {
+        "state": {
+         "const": "observed"
+        },
+        "value": {
+         "$ref": "#/$defs/Id"
+        }
+       }
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "state"
+       ],
+       "properties": {
+        "state": {
+         "enum": [
+          "absent",
+          "missing",
+          "unknown",
+          "redacted",
+          "unavailable"
+         ]
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "EvidenceRef": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "sha256"
+   ],
+   "properties": {
+    "id": {
+     "$ref": "#/$defs/Id"
+    },
+    "sha256": {
+     "$ref": "#/$defs/Digest"
+    }
+   }
+  }
+ }
+}
