@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde.workspace = true
 tokenscope-model = { path = "../tokenscope-model" }
 
 [lints]
@@ -16,3 +17,4 @@ workspace = true
 
 [dev-dependencies]
 proptest = "1"
+serde_json.workspace = true
