@@ -8,6 +8,7 @@
 mod escrow;
 pub mod generic_checks;
 pub mod generic_sbf;
+pub mod r3;
 pub mod strict_config;
 
 pub use escrow::{EscrowAdapter, EscrowFlavor, EscrowSession, PreparedEscrow, default_program_dir};
