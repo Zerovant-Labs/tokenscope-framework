@@ -11,6 +11,7 @@ mod error;
 pub mod evidence_view;
 mod finding;
 pub mod invocation_graph;
+pub mod r3;
 mod raw_state;
 mod reference;
 pub mod runtime_comparison;
