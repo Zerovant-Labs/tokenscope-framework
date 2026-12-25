@@ -121,6 +121,9 @@ without an observation. The product workspace does not link LiteSVM. [Guide](r3/
 models with observations. A pack is data and a model and has no engine of its own.
 [Guide](r3/f24.md)
 
+`tokenscope_report::r3::pack_report` plans each case through that registry and groups the results
+without evaluating them again. [Guide](r3/f25.md)
+
 ## Extension points
 
 - Register a custom `TargetAdapter` with `Engine::register_target` or a

@@ -4,6 +4,9 @@ Notes for consumers of the Framework crates. Earlier changes are in the Git hist
 
 ## Unreleased
 
+- Add pack reports (`tokenscope_report::r3::pack_report`): PACK-1 results by pack version, fixture,
+  model and limits, in JSON and Markdown, behind the `packs` feature of `tokenscope-report`.
+  [Guide](docs/r3/f25.md)
 - Add `tokenscope_executor::r3::transactions`: the accounts, signing roles, lookup sources and balance
   changes of one executed transaction. [Guide](docs/r3/f06.md)
 - Add the EXEC-1 and PROGRESS-1 contracts: `tokenscope_model::r3`, their JSON Schemas in
