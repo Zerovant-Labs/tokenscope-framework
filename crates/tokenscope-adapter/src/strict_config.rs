@@ -133,7 +133,11 @@ fn clip(text: &str) -> String {
     }
 }
 
-fn diagnostic(kind: ConfigErrorKind, path: &str, message: impl AsRef<str>) -> ConfigDiagnostic {
+pub(crate) fn diagnostic(
+    kind: ConfigErrorKind,
+    path: &str,
+    message: impl AsRef<str>,
+) -> ConfigDiagnostic {
     ConfigDiagnostic {
         kind,
         path: path.to_string(),
@@ -153,13 +157,13 @@ impl From<ConfigDiagnostic> for ConfigError {
 }
 
 #[derive(Default)]
-struct Report {
+pub(crate) struct Report {
     diagnostics: Vec<ConfigDiagnostic>,
     truncated: bool,
 }
 
 impl Report {
-    fn push(&mut self, kind: ConfigErrorKind, path: &str, message: impl AsRef<str>) {
+    pub(crate) fn push(&mut self, kind: ConfigErrorKind, path: &str, message: impl AsRef<str>) {
         if self.diagnostics.len() < MAX_DIAGNOSTICS {
             self.diagnostics.push(diagnostic(kind, path, message));
         } else {
@@ -167,7 +171,7 @@ impl Report {
         }
     }
 
-    fn finish(self) -> Result<(), ConfigError> {
+    pub(crate) fn finish(self) -> Result<(), ConfigError> {
         if self.diagnostics.is_empty() {
             Ok(())
         } else {
@@ -247,7 +251,7 @@ fn at_position(kind: ConfigErrorKind, path: &str, error: &serde_json::Error) -> 
     d.into()
 }
 
-fn child(path: &str, key: &str) -> String {
+pub(crate) fn child(path: &str, key: &str) -> String {
     format!("{path}/{}", clip(key).replace('~', "~0").replace('/', "~1"))
 }
 
@@ -351,7 +355,7 @@ impl<'de> Visitor<'de> for Unique<'_> {
     }
 }
 
-fn parse_unique(bytes: &[u8]) -> Result<Value, ConfigError> {
+pub(crate) fn parse_unique(bytes: &[u8]) -> Result<Value, ConfigError> {
     let mut scan = Scan::default();
     let mut de = serde_json::Deserializer::from_slice(bytes);
     Unique(&mut scan)

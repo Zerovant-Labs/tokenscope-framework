@@ -1,0 +1,2006 @@
+{
+  "contract": "PROPERTY-1",
+  "note": "records: documents that a reader accepts. evaluations: a property of a preset, the observed fields and the exact verdict. A field that is not listed is missing. capabilities lists what the backend reported. When it is empty the backend reported nothing.",
+  "records": {
+    "escrow": {
+      "schema": "tokenscope.property.v1",
+      "schema_version": 1,
+      "kind": "preset",
+      "id": "escrow",
+      "version": "1",
+      "properties": [
+        {
+          "descriptor": {
+            "id": "escrow.credited-equals-received",
+            "version": "1",
+            "title": "Credited liability equals the tokens that the vault received",
+            "step": "deposit",
+            "expected_outcome": "either",
+            "needs": [
+              {
+                "field": "account.escrow_state.liability.delta",
+                "value": {
+                  "type": "integer",
+                  "unit": "mint"
+                }
+              },
+              {
+                "field": "account.vault.balance.delta",
+                "value": {
+                  "type": "integer",
+                  "unit": "mint"
+                }
+              },
+              {
+                "field": "execution.succeeded",
+                "value": {
+                  "type": "boolean"
+                }
+              }
+            ],
+            "capabilities": [],
+            "severity": {
+              "impact": "high",
+              "rationale": "A depositor can withdraw more than the vault received"
+            },
+            "confidence": {
+              "level": "high",
+              "rationale": "Reads account values around the step"
+            },
+            "limitations": []
+          },
+          "check": {
+            "kind": "expression",
+            "when": null,
+            "holds": {
+              "op": "all",
+              "args": [
+                {
+                  "op": "field",
+                  "path": "execution.succeeded"
+                },
+                {
+                  "op": "compare",
+                  "operator": "eq",
+                  "left": {
+                    "op": "field",
+                    "path": "account.escrow_state.liability.delta"
+                  },
+                  "right": {
+                    "op": "field",
+                    "path": "account.vault.balance.delta"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "descriptor": {
+            "id": "escrow.fee-within-bound",
+            "version": "1",
+            "title": "The vault receives at least 98 percent of the credited amount, rounded down",
+            "step": null,
+            "expected_outcome": "executed",
+            "needs": [
+              {
+                "field": "account.escrow_state.liability.delta",
+                "value": {
+                  "type": "integer",
+                  "unit": "mint"
+                }
+              },
+              {
+                "field": "account.vault.balance.delta",
+                "value": {
+                  "type": "integer",
+                  "unit": "mint"
+                }
+              }
+            ],
+            "capabilities": [],
+            "severity": {
+              "impact": "medium",
+              "rationale": "The transfer fee is larger than declared"
+            },
+            "confidence": {
+              "level": "high",
+              "rationale": "Reads account values around the step"
+            },
+            "limitations": []
+          },
+          "check": {
+            "kind": "expression",
+            "when": {
+              "op": "compare",
+              "operator": "gt",
+              "left": {
+                "op": "field",
+                "path": "account.escrow_state.liability.delta"
+              },
+              "right": {
+                "op": "const",
+                "value": {
+                  "type": "integer",
+                  "value": "0",
+                  "unit": "mint"
+                }
+              }
+            },
+            "holds": {
+              "op": "compare",
+              "operator": "ge",
+              "left": {
+                "op": "field",
+                "path": "account.vault.balance.delta"
+              },
+              "right": {
+                "op": "divide",
+                "rounding": "floor",
+                "left": {
+                  "op": "arithmetic",
+                  "operator": "multiply",
+                  "left": {
+                    "op": "field",
+                    "path": "account.escrow_state.liability.delta"
+                  },
+                  "right": {
+                    "op": "const",
+                    "value": {
+                      "type": "integer",
+                      "value": "9800",
+                      "unit": "none"
+                    }
+                  }
+                },
+                "right": {
+                  "op": "const",
+                  "value": {
+                    "type": "integer",
+                    "value": "10000",
+                    "unit": "none"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "descriptor": {
+            "id": "escrow.rejected-deposit-is-atomic",
+            "version": "1",
+            "title": "A deposit without funds is rejected and moves no tokens",
+            "step": "overdraw",
+            "expected_outcome": "rejected",
+            "needs": [
+              {
+                "field": "account.vault.balance.delta",
+                "value": {
+                  "type": "integer",
+                  "unit": "mint"
+                }
+              }
+            ],
+            "capabilities": [],
+            "severity": {
+              "impact": "high",
+              "rationale": "A failed deposit must not change balances"
+            },
+            "confidence": {
+              "level": "high",
+              "rationale": "Reads account values around the step"
+            },
+            "limitations": []
+          },
+          "check": {
+            "kind": "expression",
+            "when": null,
+            "holds": {
+              "op": "compare",
+              "operator": "eq",
+              "left": {
+                "op": "field",
+                "path": "account.vault.balance.delta"
+              },
+              "right": {
+                "op": "const",
+                "value": {
+                  "type": "integer",
+                  "value": "0",
+                  "unit": "mint"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "state": {
+      "schema": "tokenscope.property.v1",
+      "schema_version": 1,
+      "kind": "preset",
+      "id": "state",
+      "version": "1",
+      "properties": [
+        {
+          "descriptor": {
+            "id": "state.adapter",
+            "version": "1",
+            "title": "Decided by an installed adapter",
+            "step": null,
+            "expected_outcome": "executed",
+            "needs": [
+              {
+                "field": "account.vault.owner.after",
+                "value": {
+                  "type": "key"
+                }
+              }
+            ],
+            "capabilities": [],
+            "severity": {
+              "impact": "high",
+              "rationale": "Accounting is wrong"
+            },
+            "confidence": {
+              "level": "high",
+              "rationale": "Reads account values around the step"
+            },
+            "limitations": []
+          },
+          "check": {
+            "kind": "adapter",
+            "id": "vault-model",
+            "executable_sha256": "abababababababababababababababababababababababababababababababab"
+          }
+        },
+        {
+          "descriptor": {
+            "id": "state.binary-unchanged",
+            "version": "1",
+            "title": "The program binary does not change",
+            "step": null,
+            "expected_outcome": "executed",
+            "needs": [
+              {
+                "field": "account.program.data_sha256.after",
+                "value": {
+                  "type": "digest"
+                }
+              },
+              {
+                "field": "account.program.data_sha256.before",
+                "value": {
+                  "type": "digest"
+                }
+              }
+            ],
+            "capabilities": [],
+            "severity": {
+              "impact": "high",
+              "rationale": "Accounting is wrong"
+            },
+            "confidence": {
+              "level": "high",
+              "rationale": "Reads account values around the step"
+            },
+            "limitations": []
+          },
+          "check": {
+            "kind": "expression",
+            "when": null,
+            "holds": {
+              "op": "compare",
+              "operator": "eq",
+              "left": {
+                "op": "field",
+                "path": "account.program.data_sha256.before"
+              },
+              "right": {
+                "op": "field",
+                "path": "account.program.data_sha256.after"
+              }
+            }
+          }
+        },
+        {
+          "descriptor": {
+            "id": "state.owner-kept",
+            "version": "1",
+            "title": "The vault keeps its owner or is closed",
+            "step": null,
+            "expected_outcome": "executed",
+            "needs": [
+              {
+                "field": "account.vault.exists.after",
+                "value": {
+                  "type": "boolean"
+                }
+              },
+              {
+                "field": "account.vault.owner.after",
+                "value": {
+                  "type": "key"
+                }
+              },
+              {
+                "field": "account.vault.owner.before",
+                "value": {
+                  "type": "key"
+                }
+              }
+            ],
+            "capabilities": [
+              "cpi_privileges"
+            ],
+            "severity": {
+              "impact": "high",
+              "rationale": "Accounting is wrong"
+            },
+            "confidence": {
+              "level": "high",
+              "rationale": "Reads account values around the step"
+            },
+            "limitations": [
+              "Reads only the start and end of the transaction"
+            ]
+          },
+          "check": {
+            "kind": "expression",
+            "when": null,
+            "holds": {
+              "op": "any",
+              "args": [
+                {
+                  "op": "not",
+                  "arg": {
+                    "op": "field",
+                    "path": "account.vault.exists.after"
+                  }
+                },
+                {
+                  "op": "all",
+                  "args": [
+                    {
+                      "op": "compare",
+                      "operator": "eq",
+                      "left": {
+                        "op": "field",
+                        "path": "account.vault.owner.after"
+                      },
+                      "right": {
+                        "op": "field",
+                        "path": "account.vault.owner.before"
+                      }
+                    },
+                    {
+                      "op": "compare",
+                      "operator": "ne",
+                      "left": {
+                        "op": "field",
+                        "path": "account.vault.owner.after"
+                      },
+                      "right": {
+                        "op": "const",
+                        "value": {
+                          "type": "key",
+                          "value": "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "descriptor": {
+            "id": "state.share-price",
+            "version": "1",
+            "title": "A share never loses value when shares are issued",
+            "step": null,
+            "expected_outcome": "executed",
+            "needs": [
+              {
+                "field": "vault.assets.after",
+                "value": {
+                  "type": "integer",
+                  "unit": "mint"
+                }
+              },
+              {
+                "field": "vault.assets.before",
+                "value": {
+                  "type": "integer",
+                  "unit": "mint"
+                }
+              },
+              {
+                "field": "vault.shares.after",
+                "value": {
+                  "type": "integer",
+                  "unit": "shares"
+                }
+              },
+              {
+                "field": "vault.shares.before",
+                "value": {
+                  "type": "integer",
+                  "unit": "shares"
+                }
+              }
+            ],
+            "capabilities": [],
+            "severity": {
+              "impact": "high",
+              "rationale": "Accounting is wrong"
+            },
+            "confidence": {
+              "level": "medium",
+              "rationale": "Reads account values around the step"
+            },
+            "limitations": []
+          },
+          "check": {
+            "kind": "expression",
+            "when": null,
+            "holds": {
+              "op": "compare",
+              "operator": "ge",
+              "left": {
+                "op": "arithmetic",
+                "operator": "multiply",
+                "left": {
+                  "op": "field",
+                  "path": "vault.assets.after"
+                },
+                "right": {
+                  "op": "field",
+                  "path": "vault.shares.before"
+                }
+              },
+              "right": {
+                "op": "arithmetic",
+                "operator": "multiply",
+                "left": {
+                  "op": "field",
+                  "path": "vault.assets.before"
+                },
+                "right": {
+                  "op": "field",
+                  "path": "vault.shares.after"
+                }
+              }
+            }
+          }
+        },
+        {
+          "descriptor": {
+            "id": "state.shares-rounded-up",
+            "version": "1",
+            "title": "A withdrawal burns shares rounded up",
+            "step": null,
+            "expected_outcome": "executed",
+            "needs": [
+              {
+                "field": "vault.assets.before",
+                "value": {
+                  "type": "integer",
+                  "unit": "mint"
+                }
+              },
+              {
+                "field": "vault.assets.out",
+                "value": {
+                  "type": "integer",
+                  "unit": "mint"
+                }
+              },
+              {
+                "field": "vault.shares.before",
+                "value": {
+                  "type": "integer",
+                  "unit": "shares"
+                }
+              },
+              {
+                "field": "vault.shares.burned",
+                "value": {
+                  "type": "integer",
+                  "unit": "shares"
+                }
+              }
+            ],
+            "capabilities": [],
+            "severity": {
+              "impact": "high",
+              "rationale": "Accounting is wrong"
+            },
+            "confidence": {
+              "level": "high",
+              "rationale": "Reads account values around the step"
+            },
+            "limitations": []
+          },
+          "check": {
+            "kind": "expression",
+            "when": null,
+            "holds": {
+              "op": "compare",
+              "operator": "eq",
+              "left": {
+                "op": "field",
+                "path": "vault.shares.burned"
+              },
+              "right": {
+                "op": "divide",
+                "rounding": "ceil",
+                "left": {
+                  "op": "arithmetic",
+                  "operator": "multiply",
+                  "left": {
+                    "op": "field",
+                    "path": "vault.assets.out"
+                  },
+                  "right": {
+                    "op": "field",
+                    "path": "vault.shares.before"
+                  }
+                },
+                "right": {
+                  "op": "field",
+                  "path": "vault.assets.before"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "adapters": {
+      "schema": "tokenscope.property.v1",
+      "schema_version": 1,
+      "kind": "adapters",
+      "installations": [
+        {
+          "id": "vault-model",
+          "version": "1.0.0",
+          "executable_sha256": "abababababababababababababababababababababababababababababababab",
+          "isolation": "worker_process",
+          "review": {
+            "reviewer": "reviewer-1",
+            "evidence_sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+          }
+        }
+      ]
+    },
+    "report": {
+      "kind": "report",
+      "registry_sha256": "b4c95f2f5549dc24aab3a46d87410496b6c3b73fd7852be3a35a108ec3a7ed6c",
+      "results": [
+        {
+          "confidence": "high",
+          "limitations": [],
+          "property": {
+            "definition_sha256": "bd0567690f915a0116312701bafb6b277b024033a502dd0b8ad3aefa07da47b9",
+            "id": "escrow.credited-equals-received",
+            "version": "1"
+          },
+          "reads": [
+            {
+              "field": "account.escrow_state.liability.delta",
+              "value": {
+                "state": "observed",
+                "value": {
+                  "type": "integer",
+                  "unit": "mint",
+                  "value": "980"
+                }
+              }
+            },
+            {
+              "field": "account.vault.balance.delta",
+              "value": {
+                "state": "observed",
+                "value": {
+                  "type": "integer",
+                  "unit": "mint",
+                  "value": "980"
+                }
+              }
+            },
+            {
+              "field": "execution.succeeded",
+              "value": {
+                "state": "observed",
+                "value": {
+                  "type": "boolean",
+                  "value": true
+                }
+              }
+            }
+          ],
+          "step": "deposit",
+          "verdict": {
+            "status": "held"
+          }
+        },
+        {
+          "confidence": "high",
+          "limitations": [],
+          "property": {
+            "definition_sha256": "9263ad9bd46f53628bae24204bf48f45344feff520d710480f0756224a601e10",
+            "id": "escrow.fee-within-bound",
+            "version": "1"
+          },
+          "reads": [
+            {
+              "field": "account.escrow_state.liability.delta",
+              "value": {
+                "state": "observed",
+                "value": {
+                  "type": "integer",
+                  "unit": "mint",
+                  "value": "980"
+                }
+              }
+            },
+            {
+              "field": "account.vault.balance.delta",
+              "value": {
+                "state": "observed",
+                "value": {
+                  "type": "integer",
+                  "unit": "mint",
+                  "value": "980"
+                }
+              }
+            }
+          ],
+          "step": "deposit",
+          "verdict": {
+            "status": "held"
+          }
+        },
+        {
+          "confidence": null,
+          "limitations": [],
+          "property": {
+            "definition_sha256": "9d049baf880283e5b410b2b8bd8adb1ef1aa201dde458d2768d1c726e0d625b1",
+            "id": "escrow.rejected-deposit-is-atomic",
+            "version": "1"
+          },
+          "reads": [
+            {
+              "field": "account.vault.balance.delta",
+              "value": {
+                "state": "observed",
+                "value": {
+                  "type": "integer",
+                  "unit": "mint",
+                  "value": "980"
+                }
+              }
+            }
+          ],
+          "step": "deposit",
+          "verdict": {
+            "reason": {
+              "at": null,
+              "code": "call_selector_mismatch",
+              "detail": "the property selects another step"
+            },
+            "status": "not_applicable"
+          }
+        },
+        {
+          "confidence": null,
+          "limitations": [],
+          "property": {
+            "definition_sha256": "2d5f9f89b54a0a3a3216e977e4cbce276878e3b95e60ba5c224dfebba0ef8cbc",
+            "id": "state.adapter",
+            "version": "1"
+          },
+          "reads": [
+            {
+              "field": "account.vault.owner.after",
+              "value": {
+                "state": "missing"
+              }
+            }
+          ],
+          "step": "deposit",
+          "verdict": {
+            "reason": {
+              "at": null,
+              "code": "adapter_runner_unavailable",
+              "detail": "vault-model runs only in an isolated worker and this build has no runner"
+            },
+            "status": "unsupported"
+          }
+        },
+        {
+          "confidence": null,
+          "limitations": [],
+          "property": {
+            "definition_sha256": "64eda693c5662818e44b8c2fe967996c4a77d5f80b4b868cc9c598074720bf37",
+            "id": "state.binary-unchanged",
+            "version": "1"
+          },
+          "reads": [
+            {
+              "field": "account.program.data_sha256.after",
+              "value": {
+                "state": "missing"
+              }
+            },
+            {
+              "field": "account.program.data_sha256.before",
+              "value": {
+                "state": "missing"
+              }
+            }
+          ],
+          "step": "deposit",
+          "verdict": {
+            "reason": {
+              "at": "account.program.data_sha256.after",
+              "code": "not_observed",
+              "detail": "account.program.data_sha256.after is missing"
+            },
+            "status": "missing_evidence"
+          }
+        },
+        {
+          "confidence": null,
+          "limitations": [
+            "Reads only the start and end of the transaction"
+          ],
+          "property": {
+            "definition_sha256": "cdfb2f9c7f52ab8428868747576fd6f5ff29bdb0f9d5cf28d03f785ddbc97c99",
+            "id": "state.owner-kept",
+            "version": "1"
+          },
+          "reads": [
+            {
+              "field": "account.vault.exists.after",
+              "value": {
+                "state": "missing"
+              }
+            },
+            {
+              "field": "account.vault.owner.after",
+              "value": {
+                "state": "missing"
+              }
+            },
+            {
+              "field": "account.vault.owner.before",
+              "value": {
+                "state": "missing"
+              }
+            }
+          ],
+          "step": "deposit",
+          "verdict": {
+            "reason": {
+              "at": null,
+              "code": "capabilities_not_reported",
+              "detail": "the backend did not report cpi_privileges"
+            },
+            "status": "missing_evidence"
+          }
+        },
+        {
+          "confidence": null,
+          "limitations": [],
+          "property": {
+            "definition_sha256": "4d0a2f3a4f8d4188ce729859bfe3d69b9e6e678d9fbf4e1269fd8c459e206b64",
+            "id": "state.share-price",
+            "version": "1"
+          },
+          "reads": [
+            {
+              "field": "vault.assets.after",
+              "value": {
+                "state": "missing"
+              }
+            },
+            {
+              "field": "vault.assets.before",
+              "value": {
+                "state": "missing"
+              }
+            },
+            {
+              "field": "vault.shares.after",
+              "value": {
+                "state": "missing"
+              }
+            },
+            {
+              "field": "vault.shares.before",
+              "value": {
+                "state": "missing"
+              }
+            }
+          ],
+          "step": "deposit",
+          "verdict": {
+            "reason": {
+              "at": "vault.assets.after",
+              "code": "not_observed",
+              "detail": "vault.assets.after is missing"
+            },
+            "status": "missing_evidence"
+          }
+        },
+        {
+          "confidence": null,
+          "limitations": [],
+          "property": {
+            "definition_sha256": "1f72651b8b3bd45b6c17d32da4cd0bee8dfc34b1ae2e95de85d6546c39a78814",
+            "id": "state.shares-rounded-up",
+            "version": "1"
+          },
+          "reads": [
+            {
+              "field": "vault.assets.before",
+              "value": {
+                "state": "missing"
+              }
+            },
+            {
+              "field": "vault.assets.out",
+              "value": {
+                "state": "missing"
+              }
+            },
+            {
+              "field": "vault.shares.before",
+              "value": {
+                "state": "missing"
+              }
+            },
+            {
+              "field": "vault.shares.burned",
+              "value": {
+                "state": "missing"
+              }
+            }
+          ],
+          "step": "deposit",
+          "verdict": {
+            "reason": {
+              "at": "vault.assets.before",
+              "code": "not_observed",
+              "detail": "vault.assets.before is missing"
+            },
+            "status": "missing_evidence"
+          }
+        }
+      ],
+      "schema": "tokenscope.property.v1",
+      "schema_version": 1,
+      "scope": {
+        "adapter": "fixture",
+        "adapter_version": "1",
+        "fixture_sha256": {
+          "state": "unknown"
+        },
+        "observation_sha256": {
+          "state": "unknown"
+        },
+        "runtime_sha256": {
+          "state": "unknown"
+        },
+        "target_sha256": "34a04005bcaf206eec990bd9637d9fdb6725e0a0c0d4aebf003f17f4c956eb5c"
+      }
+    }
+  },
+  "evaluations": [
+    {
+      "name": "credited amount was received",
+      "preset": "escrow",
+      "property": "escrow.credited-equals-received",
+      "outcome": "executed",
+      "step": "deposit",
+      "capabilities": {},
+      "fields": {
+        "execution.succeeded": {
+          "state": "observed",
+          "value": {
+            "type": "boolean",
+            "value": true
+          }
+        },
+        "account.escrow_state.liability.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "980",
+            "unit": "mint"
+          }
+        },
+        "account.vault.balance.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "980",
+            "unit": "mint"
+          }
+        }
+      },
+      "status": "held",
+      "code": null,
+      "at": null,
+      "confidence": "high"
+    },
+    {
+      "name": "credited more than received",
+      "preset": "escrow",
+      "property": "escrow.credited-equals-received",
+      "outcome": "executed",
+      "step": "deposit",
+      "capabilities": {},
+      "fields": {
+        "execution.succeeded": {
+          "state": "observed",
+          "value": {
+            "type": "boolean",
+            "value": true
+          }
+        },
+        "account.escrow_state.liability.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "1000",
+            "unit": "mint"
+          }
+        },
+        "account.vault.balance.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "980",
+            "unit": "mint"
+          }
+        }
+      },
+      "status": "violated",
+      "code": "expectation_failed",
+      "at": "/check/holds/args/1",
+      "confidence": "high"
+    },
+    {
+      "name": "a required success was rejected",
+      "preset": "escrow",
+      "property": "escrow.credited-equals-received",
+      "outcome": "execution_failed",
+      "step": "deposit",
+      "capabilities": {},
+      "fields": {
+        "execution.succeeded": {
+          "state": "observed",
+          "value": {
+            "type": "boolean",
+            "value": false
+          }
+        },
+        "account.escrow_state.liability.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "0",
+            "unit": "mint"
+          }
+        },
+        "account.vault.balance.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "0",
+            "unit": "mint"
+          }
+        }
+      },
+      "status": "violated",
+      "code": "expectation_failed",
+      "at": "/check/holds/args/0",
+      "confidence": "high"
+    },
+    {
+      "name": "no balance observer",
+      "preset": "escrow",
+      "property": "escrow.credited-equals-received",
+      "outcome": "executed",
+      "step": "deposit",
+      "capabilities": {},
+      "fields": {
+        "execution.succeeded": {
+          "state": "observed",
+          "value": {
+            "type": "boolean",
+            "value": true
+          }
+        },
+        "account.escrow_state.liability.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "980",
+            "unit": "mint"
+          }
+        }
+      },
+      "status": "missing_evidence",
+      "code": "not_observed",
+      "at": "account.vault.balance.delta",
+      "confidence": null
+    },
+    {
+      "name": "confidential balance",
+      "preset": "escrow",
+      "property": "escrow.credited-equals-received",
+      "outcome": "executed",
+      "step": "deposit",
+      "capabilities": {},
+      "fields": {
+        "execution.succeeded": {
+          "state": "observed",
+          "value": {
+            "type": "boolean",
+            "value": true
+          }
+        },
+        "account.escrow_state.liability.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "980",
+            "unit": "mint"
+          }
+        },
+        "account.vault.balance.delta": {
+          "state": "unavailable"
+        }
+      },
+      "status": "missing_evidence",
+      "code": "not_observed",
+      "at": "account.vault.balance.delta",
+      "confidence": null
+    },
+    {
+      "name": "another step",
+      "preset": "escrow",
+      "property": "escrow.credited-equals-received",
+      "outcome": "executed",
+      "step": "withdraw",
+      "capabilities": {},
+      "fields": {
+        "execution.succeeded": {
+          "state": "observed",
+          "value": {
+            "type": "boolean",
+            "value": true
+          }
+        },
+        "account.escrow_state.liability.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "980",
+            "unit": "mint"
+          }
+        },
+        "account.vault.balance.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "980",
+            "unit": "mint"
+          }
+        }
+      },
+      "status": "not_applicable",
+      "code": "call_selector_mismatch",
+      "at": null,
+      "confidence": null
+    },
+    {
+      "name": "wrong unit from the adapter",
+      "preset": "escrow",
+      "property": "escrow.credited-equals-received",
+      "outcome": "executed",
+      "step": "deposit",
+      "capabilities": {},
+      "fields": {
+        "execution.succeeded": {
+          "state": "observed",
+          "value": {
+            "type": "boolean",
+            "value": true
+          }
+        },
+        "account.escrow_state.liability.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "980",
+            "unit": "mint"
+          }
+        },
+        "account.vault.balance.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "980",
+            "unit": "other"
+          }
+        }
+      },
+      "status": "setup_error",
+      "code": "value_type_mismatch",
+      "at": "account.vault.balance.delta",
+      "confidence": null
+    },
+    {
+      "name": "exact division at the bound",
+      "preset": "escrow",
+      "property": "escrow.fee-within-bound",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "account.escrow_state.liability.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "1000",
+            "unit": "mint"
+          }
+        },
+        "account.vault.balance.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "980",
+            "unit": "mint"
+          }
+        }
+      },
+      "status": "held",
+      "code": null,
+      "at": null,
+      "confidence": "high"
+    },
+    {
+      "name": "rounded down at the bound",
+      "preset": "escrow",
+      "property": "escrow.fee-within-bound",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "account.escrow_state.liability.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "1001",
+            "unit": "mint"
+          }
+        },
+        "account.vault.balance.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "980",
+            "unit": "mint"
+          }
+        }
+      },
+      "status": "held",
+      "code": null,
+      "at": null,
+      "confidence": "high"
+    },
+    {
+      "name": "one unit under the bound",
+      "preset": "escrow",
+      "property": "escrow.fee-within-bound",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "account.escrow_state.liability.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "1001",
+            "unit": "mint"
+          }
+        },
+        "account.vault.balance.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "979",
+            "unit": "mint"
+          }
+        }
+      },
+      "status": "violated",
+      "code": "expectation_failed",
+      "at": "/check/holds",
+      "confidence": "high"
+    },
+    {
+      "name": "nothing was credited",
+      "preset": "escrow",
+      "property": "escrow.fee-within-bound",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "account.escrow_state.liability.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "0",
+            "unit": "mint"
+          }
+        },
+        "account.vault.balance.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "0",
+            "unit": "mint"
+          }
+        }
+      },
+      "status": "not_applicable",
+      "code": "condition_false",
+      "at": "/check/when",
+      "confidence": null
+    },
+    {
+      "name": "precondition without evidence",
+      "preset": "escrow",
+      "property": "escrow.fee-within-bound",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "account.vault.balance.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "980",
+            "unit": "mint"
+          }
+        }
+      },
+      "status": "missing_evidence",
+      "code": "not_observed",
+      "at": "account.escrow_state.liability.delta",
+      "confidence": null
+    },
+    {
+      "name": "a rejected step does not hold by default",
+      "preset": "escrow",
+      "property": "escrow.fee-within-bound",
+      "outcome": "execution_failed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "account.escrow_state.liability.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "0",
+            "unit": "mint"
+          }
+        },
+        "account.vault.balance.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "0",
+            "unit": "mint"
+          }
+        }
+      },
+      "status": "not_applicable",
+      "code": "transaction_rejected",
+      "at": null,
+      "confidence": null
+    },
+    {
+      "name": "integer overflow",
+      "preset": "escrow",
+      "property": "escrow.fee-within-bound",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "account.escrow_state.liability.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "170141183460469231731687303715884105727",
+            "unit": "mint"
+          }
+        },
+        "account.vault.balance.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "1",
+            "unit": "mint"
+          }
+        }
+      },
+      "status": "unsupported",
+      "code": "arithmetic_overflow",
+      "at": "/check/holds/right/left",
+      "confidence": null
+    },
+    {
+      "name": "rejected without effect",
+      "preset": "escrow",
+      "property": "escrow.rejected-deposit-is-atomic",
+      "outcome": "validation_rejected",
+      "step": "overdraw",
+      "capabilities": {},
+      "fields": {
+        "account.vault.balance.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "0",
+            "unit": "mint"
+          }
+        }
+      },
+      "status": "held",
+      "code": null,
+      "at": null,
+      "confidence": "high"
+    },
+    {
+      "name": "rejected with an effect",
+      "preset": "escrow",
+      "property": "escrow.rejected-deposit-is-atomic",
+      "outcome": "execution_failed",
+      "step": "overdraw",
+      "capabilities": {},
+      "fields": {
+        "account.vault.balance.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "5",
+            "unit": "mint"
+          }
+        }
+      },
+      "status": "violated",
+      "code": "expectation_failed",
+      "at": "/check/holds",
+      "confidence": "high"
+    },
+    {
+      "name": "an unexpected success",
+      "preset": "escrow",
+      "property": "escrow.rejected-deposit-is-atomic",
+      "outcome": "executed",
+      "step": "overdraw",
+      "capabilities": {},
+      "fields": {
+        "account.vault.balance.delta": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "5",
+            "unit": "mint"
+          }
+        }
+      },
+      "status": "violated",
+      "code": "unexpected_success",
+      "at": null,
+      "confidence": "high"
+    },
+    {
+      "name": "setup failed",
+      "preset": "escrow",
+      "property": "escrow.fee-within-bound",
+      "outcome": "setup_error",
+      "step": null,
+      "capabilities": {},
+      "fields": {},
+      "status": "setup_error",
+      "code": "setup_failed",
+      "at": null,
+      "confidence": null
+    },
+    {
+      "name": "backend cannot run it",
+      "preset": "escrow",
+      "property": "escrow.fee-within-bound",
+      "outcome": "unsupported",
+      "step": null,
+      "capabilities": {},
+      "fields": {},
+      "status": "unsupported",
+      "code": "backend_unsupported",
+      "at": null,
+      "confidence": null
+    },
+    {
+      "name": "cancelled",
+      "preset": "escrow",
+      "property": "escrow.fee-within-bound",
+      "outcome": "cancelled",
+      "step": null,
+      "capabilities": {},
+      "fields": {},
+      "status": "missing_evidence",
+      "code": "interrupted",
+      "at": null,
+      "confidence": null
+    },
+    {
+      "name": "not executed",
+      "preset": "escrow",
+      "property": "escrow.fee-within-bound",
+      "outcome": null,
+      "step": null,
+      "capabilities": {},
+      "fields": {},
+      "status": "missing_evidence",
+      "code": "not_observed",
+      "at": null,
+      "confidence": null
+    },
+    {
+      "name": "owner kept",
+      "preset": "state",
+      "property": "state.owner-kept",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {
+        "cpi_privileges": "supported"
+      },
+      "fields": {
+        "account.vault.owner.before": {
+          "state": "observed",
+          "value": {
+            "type": "key",
+            "value": "11111111111111111111111111111112"
+          }
+        },
+        "account.vault.owner.after": {
+          "state": "observed",
+          "value": {
+            "type": "key",
+            "value": "11111111111111111111111111111112"
+          }
+        },
+        "account.vault.exists.after": {
+          "state": "observed",
+          "value": {
+            "type": "boolean",
+            "value": true
+          }
+        }
+      },
+      "status": "held",
+      "code": null,
+      "at": null,
+      "confidence": "medium"
+    },
+    {
+      "name": "owner changed",
+      "preset": "state",
+      "property": "state.owner-kept",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {
+        "cpi_privileges": "supported"
+      },
+      "fields": {
+        "account.vault.owner.before": {
+          "state": "observed",
+          "value": {
+            "type": "key",
+            "value": "11111111111111111111111111111112"
+          }
+        },
+        "account.vault.owner.after": {
+          "state": "observed",
+          "value": {
+            "type": "key",
+            "value": "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM"
+          }
+        },
+        "account.vault.exists.after": {
+          "state": "observed",
+          "value": {
+            "type": "boolean",
+            "value": true
+          }
+        }
+      },
+      "status": "violated",
+      "code": "expectation_failed",
+      "at": "/check/holds",
+      "confidence": "medium"
+    },
+    {
+      "name": "conditional capability",
+      "preset": "state",
+      "property": "state.owner-kept",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {
+        "cpi_privileges": "conditional"
+      },
+      "fields": {
+        "account.vault.owner.before": {
+          "state": "observed",
+          "value": {
+            "type": "key",
+            "value": "11111111111111111111111111111112"
+          }
+        },
+        "account.vault.owner.after": {
+          "state": "observed",
+          "value": {
+            "type": "key",
+            "value": "11111111111111111111111111111112"
+          }
+        },
+        "account.vault.exists.after": {
+          "state": "observed",
+          "value": {
+            "type": "boolean",
+            "value": true
+          }
+        }
+      },
+      "status": "held",
+      "code": null,
+      "at": null,
+      "confidence": "medium"
+    },
+    {
+      "name": "capability unavailable",
+      "preset": "state",
+      "property": "state.owner-kept",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {
+        "cpi_privileges": "unavailable"
+      },
+      "fields": {
+        "account.vault.owner.before": {
+          "state": "observed",
+          "value": {
+            "type": "key",
+            "value": "11111111111111111111111111111112"
+          }
+        },
+        "account.vault.owner.after": {
+          "state": "observed",
+          "value": {
+            "type": "key",
+            "value": "11111111111111111111111111111112"
+          }
+        },
+        "account.vault.exists.after": {
+          "state": "observed",
+          "value": {
+            "type": "boolean",
+            "value": true
+          }
+        }
+      },
+      "status": "unsupported",
+      "code": "capability_unavailable",
+      "at": null,
+      "confidence": null
+    },
+    {
+      "name": "capabilities not reported",
+      "preset": "state",
+      "property": "state.owner-kept",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "account.vault.owner.before": {
+          "state": "observed",
+          "value": {
+            "type": "key",
+            "value": "11111111111111111111111111111112"
+          }
+        },
+        "account.vault.owner.after": {
+          "state": "observed",
+          "value": {
+            "type": "key",
+            "value": "11111111111111111111111111111112"
+          }
+        },
+        "account.vault.exists.after": {
+          "state": "observed",
+          "value": {
+            "type": "boolean",
+            "value": true
+          }
+        }
+      },
+      "status": "missing_evidence",
+      "code": "capabilities_not_reported",
+      "at": null,
+      "confidence": null
+    },
+    {
+      "name": "binary unchanged",
+      "preset": "state",
+      "property": "state.binary-unchanged",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "account.program.data_sha256.before": {
+          "state": "observed",
+          "value": {
+            "type": "digest",
+            "value": "1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        },
+        "account.program.data_sha256.after": {
+          "state": "observed",
+          "value": {
+            "type": "digest",
+            "value": "1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        }
+      },
+      "status": "held",
+      "code": null,
+      "at": null,
+      "confidence": "high"
+    },
+    {
+      "name": "binary replaced",
+      "preset": "state",
+      "property": "state.binary-unchanged",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "account.program.data_sha256.before": {
+          "state": "observed",
+          "value": {
+            "type": "digest",
+            "value": "1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        },
+        "account.program.data_sha256.after": {
+          "state": "observed",
+          "value": {
+            "type": "digest",
+            "value": "2222222222222222222222222222222222222222222222222222222222222222"
+          }
+        }
+      },
+      "status": "violated",
+      "code": "expectation_failed",
+      "at": "/check/holds",
+      "confidence": "high"
+    },
+    {
+      "name": "share price kept",
+      "preset": "state",
+      "property": "state.share-price",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "vault.assets.before": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "100",
+            "unit": "mint"
+          }
+        },
+        "vault.assets.after": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "110",
+            "unit": "mint"
+          }
+        },
+        "vault.shares.before": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "100",
+            "unit": "shares"
+          }
+        },
+        "vault.shares.after": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "110",
+            "unit": "shares"
+          }
+        }
+      },
+      "status": "held",
+      "code": null,
+      "at": null,
+      "confidence": "medium"
+    },
+    {
+      "name": "share price diluted",
+      "preset": "state",
+      "property": "state.share-price",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "vault.assets.before": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "100",
+            "unit": "mint"
+          }
+        },
+        "vault.assets.after": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "110",
+            "unit": "mint"
+          }
+        },
+        "vault.shares.before": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "100",
+            "unit": "shares"
+          }
+        },
+        "vault.shares.after": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "111",
+            "unit": "shares"
+          }
+        }
+      },
+      "status": "violated",
+      "code": "expectation_failed",
+      "at": "/check/holds",
+      "confidence": "medium"
+    },
+    {
+      "name": "exact shares need no rounding",
+      "preset": "state",
+      "property": "state.shares-rounded-up",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "vault.assets.before": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "100",
+            "unit": "mint"
+          }
+        },
+        "vault.shares.before": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "30",
+            "unit": "shares"
+          }
+        },
+        "vault.assets.out": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "10",
+            "unit": "mint"
+          }
+        },
+        "vault.shares.burned": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "3",
+            "unit": "shares"
+          }
+        }
+      },
+      "status": "held",
+      "code": null,
+      "at": null,
+      "confidence": "high"
+    },
+    {
+      "name": "shares rounded up",
+      "preset": "state",
+      "property": "state.shares-rounded-up",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "vault.assets.before": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "100",
+            "unit": "mint"
+          }
+        },
+        "vault.shares.before": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "30",
+            "unit": "shares"
+          }
+        },
+        "vault.assets.out": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "11",
+            "unit": "mint"
+          }
+        },
+        "vault.shares.burned": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "4",
+            "unit": "shares"
+          }
+        }
+      },
+      "status": "held",
+      "code": null,
+      "at": null,
+      "confidence": "high"
+    },
+    {
+      "name": "shares rounded down",
+      "preset": "state",
+      "property": "state.shares-rounded-up",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "vault.assets.before": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "100",
+            "unit": "mint"
+          }
+        },
+        "vault.shares.before": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "30",
+            "unit": "shares"
+          }
+        },
+        "vault.assets.out": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "11",
+            "unit": "mint"
+          }
+        },
+        "vault.shares.burned": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "3",
+            "unit": "shares"
+          }
+        }
+      },
+      "status": "violated",
+      "code": "expectation_failed",
+      "at": "/check/holds",
+      "confidence": "high"
+    },
+    {
+      "name": "empty vault",
+      "preset": "state",
+      "property": "state.shares-rounded-up",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "vault.assets.before": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "0",
+            "unit": "mint"
+          }
+        },
+        "vault.shares.before": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "30",
+            "unit": "shares"
+          }
+        },
+        "vault.assets.out": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "10",
+            "unit": "mint"
+          }
+        },
+        "vault.shares.burned": {
+          "state": "observed",
+          "value": {
+            "type": "integer",
+            "value": "3",
+            "unit": "shares"
+          }
+        }
+      },
+      "status": "unsupported",
+      "code": "division_by_zero",
+      "at": "/check/holds/right",
+      "confidence": null
+    },
+    {
+      "name": "no isolated runner",
+      "preset": "state",
+      "property": "state.adapter",
+      "outcome": "executed",
+      "step": null,
+      "capabilities": {},
+      "fields": {
+        "account.vault.owner.after": {
+          "state": "observed",
+          "value": {
+            "type": "key",
+            "value": "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM"
+          }
+        }
+      },
+      "status": "unsupported",
+      "code": "adapter_runner_unavailable",
+      "at": null,
+      "confidence": null
+    }
+  ]
+}

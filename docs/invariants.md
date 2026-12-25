@@ -250,3 +250,8 @@ in `FnInvariant`. Register it with `InvariantRegistry::register`, then supply
 the registry through `Engine::with_invariants`. Cover held, violated, and
 inapplicable steps with synthetic traces. Keep custom checks outside the
 default catalogs unless changing the shared contract is intentional.
+
+## PROPERTY-1
+
+A v1 generic check can be restated as a PROPERTY-1 property. A quantity that was not recorded is then
+missing evidence, not zero. [Migration](r3/f08.md#migration-from-v1-checks)

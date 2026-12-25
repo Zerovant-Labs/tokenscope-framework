@@ -37,6 +37,12 @@ and restore ([backend guide](docs/r3/f02.md)), and can emit PROGRESS-1 updates.
 Assessment v2 projects saved campaign evidence into JSON, text, JUnit and SARIF
 ([report guide](docs/r3/f03.md)). No job service or command uses them yet.
 
+## R3 / Target assessment
+
+[PROPERTY-1](contracts/r3/PROPERTY-1.json) defines security properties as bounded
+data, with typed evidence needs, severity, confidence and explicit undecided
+verdicts. [Guide](docs/r3/f08.md). No command uses it yet.
+
 ## References
 
 - [Architecture and workspace crates](docs/architecture.md)

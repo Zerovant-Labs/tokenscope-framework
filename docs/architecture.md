@@ -106,6 +106,9 @@ engine still uses the v1 types. [Contract guide](r3/f01.md)
 ledgers. Consumers read them and do not recompute them. `tokenscope_executor::r3::progress` emits at
 the executor call boundary and cannot change a result. [Report guide](r3/f03.md)
 
+`tokenscope_adapter::r3::properties` reads property presets, evaluates them on decoded observations
+and reports every property. A preset cannot supply code. [Guide](r3/f08.md)
+
 ## Extension points
 
 - Register a custom `TargetAdapter` with `Engine::register_target` or a
