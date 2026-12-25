@@ -25,6 +25,8 @@ use tokenscope_model::{
     Totals,
 };
 
+pub mod r3;
+
 /// Version of the tool that produced a report.
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
