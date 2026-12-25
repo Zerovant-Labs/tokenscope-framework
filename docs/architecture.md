@@ -91,6 +91,14 @@ A run with no applicable verdicts records execution evidence. For the tested
 extension matrix and remaining assumptions, see the
 [supported extensions](supported-extensions.md) and [threat model](https://github.com/Zerovant-Labs/tokenscope/blob/main/docs/threat-model.md).
 
+## R3 execution and progress contracts
+
+`tokenscope_model::r3` holds the types of EXEC-1 and PROGRESS-1, and the traits that a backend and
+a progress sink implement (`ExecutionBackend`, `ExecutionControl`, `ProgressSink`). The schemas are in
+`contracts/r3` and the fixtures in `fixtures/r3`. A v2 runtime identity contains the v1 identity
+unchanged and has its own key, so a v1 expectation never applies to a v2 runtime. The current
+engine still uses the v1 types. [Contract guide](r3/f01.md)
+
 ## Extension points
 
 - Register a custom `TargetAdapter` with `Engine::register_target` or a

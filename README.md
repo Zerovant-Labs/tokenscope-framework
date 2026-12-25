@@ -25,12 +25,21 @@ detached, locked manifests. The faulty escrow and share-ledger variants
 are for controlled local tests. The product maintains its own installation
 and archive procedure.
 
+## R3 / Local operations
+
+The model crate defines two frozen contracts for local jobs:
+[EXEC-1](contracts/r3/EXEC-1.json) (runtime identity, capabilities, fixtures,
+requests and observations) and [PROGRESS-1](contracts/r3/PROGRESS-1.json)
+(engine progress). [Contract guide](docs/r3/f01.md). No backend, job service or
+command uses them yet. The v1 formats are unchanged.
+
 ## References
 
 - [Architecture and workspace crates](docs/architecture.md)
 - [Invariant catalog](docs/invariants.md) and [Token-2022 extension coverage](docs/supported-extensions.md)
 - [Fixture and demonstration setup](docs/toolchain.md)
 - [Generic targets](docs/guides/generic-targets.md)
+- [Changes](CHANGELOG.md)
 - [Benchmarks](docs/benchmarks.md) and [fuzz harness](fuzz/README.md)
 - [Product formats and schema](https://github.com/Zerovant-Labs/tokenscope/blob/main/FORMAT.md)
 
