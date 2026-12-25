@@ -1,0 +1,581 @@
+{
+ "contract": "CAMPAIGN-1",
+ "note": "cases: take the named record of valid.json, apply set (JSON pointer to value) and remove, then read it. raw: read the text.",
+ "cases": [
+  {
+   "name": "another schema",
+   "base": "plan_declared",
+   "error": "unsupported_schema",
+   "set": {
+    "/schema": "tokenscope.campaign.v2"
+   }
+  },
+  {
+   "name": "another version",
+   "base": "plan_declared",
+   "error": "unsupported_schema",
+   "set": {
+    "/schema_version": 2
+   }
+  },
+  {
+   "name": "another checkpoint version",
+   "base": "checkpoint",
+   "error": "unsupported_schema",
+   "set": {
+    "/schema_version": 2
+   }
+  },
+  {
+   "name": "checkpoint under the campaign schema",
+   "base": "checkpoint",
+   "error": "invalid",
+   "detail": "not the schema",
+   "set": {
+    "/schema": "tokenscope.campaign.v1"
+   }
+  },
+  {
+   "name": "plan under the checkpoint schema",
+   "base": "plan_declared",
+   "error": "invalid",
+   "detail": "not the schema",
+   "set": {
+    "/schema": "tokenscope.checkpoint.v1"
+   }
+  },
+  {
+   "name": "missing field",
+   "base": "plan_declared",
+   "error": "malformed",
+   "remove": [
+    "/body/record/identity/registry_sha256"
+   ]
+  },
+  {
+   "name": "unknown field",
+   "base": "plan_declared",
+   "error": "malformed",
+   "set": {
+    "/body/record/identity/label": "x"
+   }
+  },
+  {
+   "name": "unknown field beside a kind without fields",
+   "base": "round_first",
+   "error": "malformed",
+   "set": {
+    "/body/record/basis/label": "x"
+   }
+  },
+  {
+   "name": "unknown field beside a standing without fields",
+   "base": "corpus",
+   "error": "malformed",
+   "set": {
+    "/body/record/entries/0/disposition": {
+     "kind": "candidate",
+     "label": "x"
+    }
+   }
+  },
+  {
+   "name": "numeric seed",
+   "base": "plan_declared",
+   "error": "malformed",
+   "set": {
+    "/body/record/identity/root_seed": 7
+   }
+  },
+  {
+   "name": "seed with a leading zero",
+   "base": "plan_declared",
+   "error": "malformed",
+   "set": {
+    "/body/record/identity/root_seed": "07"
+   }
+  },
+  {
+   "name": "unknown mode",
+   "base": "plan_escrow_stateful",
+   "error": "malformed",
+   "set": {
+    "/body/record/identity/profile/mode": "random"
+   }
+  },
+  {
+   "name": "no steps",
+   "base": "plan_escrow_stateful",
+   "error": "invalid",
+   "detail": "max_steps",
+   "set": {
+    "/body/record/identity/profile/max_steps": 0
+   }
+  },
+  {
+   "name": "too many steps",
+   "base": "plan_escrow_stateful",
+   "error": "invalid",
+   "detail": "max_steps",
+   "set": {
+    "/body/record/identity/profile/max_steps": 65
+   }
+  },
+  {
+   "name": "cases is 0",
+   "base": "plan_escrow_stateful",
+   "error": "invalid",
+   "detail": "limits",
+   "set": {
+    "/body/record/limits/cases": 0
+   }
+  },
+  {
+   "name": "cases is 100001",
+   "base": "plan_escrow_stateful",
+   "error": "invalid",
+   "detail": "limits",
+   "set": {
+    "/body/record/limits/cases": 100001
+   }
+  },
+  {
+   "name": "round_cases is 101",
+   "base": "plan_escrow_stateful",
+   "error": "invalid",
+   "detail": "limits",
+   "set": {
+    "/body/record/limits/round_cases": 101
+   }
+  },
+  {
+   "name": "max_attempts is 0",
+   "base": "plan_escrow_stateful",
+   "error": "invalid",
+   "detail": "limits",
+   "set": {
+    "/body/record/limits/max_attempts": 0
+   }
+  },
+  {
+   "name": "max_attempts is 4",
+   "base": "plan_escrow_stateful",
+   "error": "invalid",
+   "detail": "limits",
+   "set": {
+    "/body/record/limits/max_attempts": 4
+   }
+  },
+  {
+   "name": "corpus_entries is 0",
+   "base": "plan_escrow_stateful",
+   "error": "invalid",
+   "detail": "limits",
+   "set": {
+    "/body/record/limits/corpus_entries": 0
+   }
+  },
+  {
+   "name": "corpus_bytes is 0",
+   "base": "plan_escrow_stateful",
+   "error": "invalid",
+   "detail": "limits",
+   "set": {
+    "/body/record/limits/corpus_bytes": "0"
+   }
+  },
+  {
+   "name": "elapsed_ms is 0",
+   "base": "plan_escrow_stateful",
+   "error": "invalid",
+   "detail": "limits",
+   "set": {
+    "/body/record/limits/elapsed_ms": "0"
+   }
+  },
+  {
+   "name": "checkpoint_cases is 0",
+   "base": "plan_escrow_stateful",
+   "error": "invalid",
+   "detail": "limits",
+   "set": {
+    "/body/record/limits/checkpoint_cases": 0
+   }
+  },
+  {
+   "name": "too many workers",
+   "base": "plan_escrow_stateful",
+   "error": "invalid",
+   "set": {
+    "/body/record/limits/execution/max_workers": 5
+   }
+  },
+  {
+   "name": "unsorted variables",
+   "base": "plan_declared",
+   "error": "invalid",
+   "detail": "variables",
+   "set": {
+    "/body/record/identity/profile/model/variables/0/name": "zero"
+   }
+  },
+  {
+   "name": "no transitions",
+   "base": "plan_declared",
+   "error": "invalid",
+   "detail": "transitions",
+   "set": {
+    "/body/record/identity/profile/model/transitions": []
+   }
+  },
+  {
+   "name": "unknown variable",
+   "base": "plan_declared",
+   "error": "invalid",
+   "detail": "preconditions",
+   "set": {
+    "/body/record/identity/profile/model/transitions/0/preconditions/0/left/name": "other"
+   }
+  },
+  {
+   "name": "argument that the call does not take",
+   "base": "plan_declared",
+   "error": "invalid",
+   "detail": "preconditions",
+   "set": {
+    "/body/record/identity/profile/model/transitions/0/preconditions/0/left": {
+     "kind": "argument"
+    }
+   }
+  },
+  {
+   "name": "no argument values",
+   "base": "plan_declared",
+   "error": "invalid",
+   "detail": "argument",
+   "set": {
+    "/body/record/identity/profile/model/transitions/1/argument": {
+     "boundaries": [],
+     "up_to": null
+    }
+   }
+  },
+  {
+   "name": "no accounts for a transition",
+   "base": "plan_declared",
+   "error": "invalid",
+   "detail": "bindings",
+   "set": {
+    "/body/record/identity/profile/model/transitions/0/bindings": []
+   }
+  },
+  {
+   "name": "slot used twice",
+   "base": "plan_declared",
+   "error": "invalid",
+   "detail": "bindings",
+   "set": {
+    "/body/record/identity/profile/model/transitions/0/bindings/0/slot": 0
+   }
+  },
+  {
+   "name": "effect on an unknown variable",
+   "base": "plan_declared",
+   "error": "invalid",
+   "detail": "effects",
+   "set": {
+    "/body/record/identity/profile/model/transitions/1/effects/0/variable": "other"
+   }
+  },
+  {
+   "name": "seed of another case",
+   "base": "round_first",
+   "error": "invalid",
+   "detail": "seed",
+   "set": {
+    "/body/record/cases/0/seed": "1"
+   }
+  },
+  {
+   "name": "skipped index",
+   "base": "round_first",
+   "error": "invalid",
+   "detail": "one case per index",
+   "remove": [
+    "/body/record/cases/1"
+   ]
+  },
+  {
+   "name": "first round after results",
+   "base": "round_first",
+   "error": "invalid",
+   "detail": "previous_results_sha256",
+   "set": {
+    "/body/record/previous_results_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "name": "later round after nothing",
+   "base": "round_observed",
+   "error": "invalid",
+   "detail": "previous_results_sha256",
+   "set": {
+    "/body/record/previous_results_sha256": null
+   }
+  },
+  {
+   "name": "first round with feedback",
+   "base": "round_first",
+   "error": "invalid",
+   "detail": "basis",
+   "set": {
+    "/body/record/basis": {
+     "kind": "observed"
+    }
+   }
+  },
+  {
+   "name": "executed without a run",
+   "base": "results_first",
+   "error": "invalid",
+   "detail": "run_sha256",
+   "set": {
+    "/body/record/results/0/run_sha256": null
+   }
+  },
+  {
+   "name": "verdict without an execution",
+   "base": "results_first",
+   "error": "invalid",
+   "detail": "outcome",
+   "set": {
+    "/body/record/results/1/outcome/execution": null
+   }
+  },
+  {
+   "name": "violated property without the outcome",
+   "base": "results_first",
+   "error": "invalid",
+   "detail": "properties",
+   "set": {
+    "/body/record/results/0/properties/0/status": "violated"
+   }
+  },
+  {
+   "name": "result listed twice",
+   "base": "results_first",
+   "error": "invalid",
+   "detail": "not sorted and unique",
+   "set": {
+    "/body/record/results/1": {
+     "case": {
+      "case_sha256": "322db23ffdda0aa96e02a9bdfb7371970069f94fcc19e397e32acdaf07a95707",
+      "index": 2,
+      "round": 0
+     },
+     "locations": {
+      "count": 42,
+      "sha256": "962ead2f2d6d36d43a0426205633bdfed0e439eb12b28fd31d1736360fafe70b",
+      "state": "observed"
+     },
+     "outcome": {
+      "execution": null,
+      "kind": "executed"
+     },
+     "properties": [
+      {
+       "definition_sha256": "f39f2c9f5d004dbd1c9384181557aaaa206bdddeabdc6e60f7fddda6f76d6f50",
+       "property_id": "vault-conservation",
+       "status": "held"
+      }
+     ],
+     "run_sha256": "32d8c6c9dff6239cb98bb54fda1d17ee8d1bdc94d02eeeb0e4434a055604a41d",
+     "transitions": [
+      "deposit"
+     ]
+    }
+   }
+  },
+  {
+   "name": "complete coverage from a truncated case",
+   "base": "results_first",
+   "error": "invalid",
+   "detail": "coverage",
+   "set": {
+    "/body/record/results/0/locations/state": "truncated"
+   }
+  },
+  {
+   "name": "more locations than the program has",
+   "base": "results_first",
+   "error": "invalid",
+   "detail": "coverage",
+   "set": {
+    "/body/record/coverage/0/executable": 56
+   }
+  },
+  {
+   "name": "duplicate corpus input",
+   "base": "corpus",
+   "error": "invalid",
+   "detail": "entries",
+   "set": {
+    "/body/record/entries/1": {
+     "case_file_sha256": "e10d0895015af118582107a20a457a617e33d1867936c38d54356f1381706ded",
+     "disposition": {
+      "kind": "candidate"
+     },
+     "finding_sha256": null,
+     "input_sha256": "03f1db6d736444df7dd213082966b1e8d168126919fe470654a79b3710d9209c",
+     "minimized_from": null,
+     "origin": {
+      "campaign_sha256": "a35ea0a43c0822881e14c8bb471fedd119052fb99198aa58b61d8aacd97c13bf",
+      "case": {
+       "case_sha256": "322db23ffdda0aa96e02a9bdfb7371970069f94fcc19e397e32acdaf07a95707",
+       "index": 2,
+       "round": 0
+      },
+      "kind": "campaign",
+      "profile_sha256": "a9ba86cb4fc2dc6c697dde8306589662e67b4195e48bf987cbf092cca0457228"
+     },
+     "reasons": [
+      "new_location"
+     ],
+     "runtime_sha256": "d50fa1b5c9299e5f5b8ecd359ee4c479446017f0a82a02d7766d15ae225da36e",
+     "seed": "3615742063759985321",
+     "size_bytes": "512",
+     "target_sha256": "abf27196724dac3ac585fe26c9a59887554cc250c987a3245c82ad4ec496d107"
+    }
+   }
+  },
+  {
+   "name": "corpus entry without a reason",
+   "base": "corpus",
+   "error": "invalid",
+   "detail": "reasons",
+   "set": {
+    "/body/record/entries/0/reasons": []
+   }
+  },
+  {
+   "name": "candidate from another runtime",
+   "base": "corpus",
+   "error": "invalid",
+   "detail": "not quarantined",
+   "set": {
+    "/body/record/entries/2/disposition": {
+     "kind": "candidate"
+    }
+   }
+  },
+  {
+   "name": "accepted regression without the reason",
+   "base": "corpus",
+   "error": "invalid",
+   "detail": "accepted regression",
+   "set": {
+    "/body/record/entries/1/reasons": [
+     "new_location"
+    ]
+   }
+  },
+  {
+   "name": "minimized from itself",
+   "base": "corpus",
+   "error": "invalid",
+   "detail": "minimized_from",
+   "set": {
+    "/body/record/entries/0/minimized_from": "03f1db6d736444df7dd213082966b1e8d168126919fe470654a79b3710d9209c"
+   }
+  },
+  {
+   "name": "attempt zero",
+   "base": "assignment",
+   "error": "invalid",
+   "detail": "attempt",
+   "set": {
+    "/body/record/attempt": 0
+   }
+  },
+  {
+   "name": "attempt over the bound",
+   "base": "assignment",
+   "error": "invalid",
+   "detail": "attempt",
+   "set": {
+    "/body/record/attempt": 4
+   }
+  },
+  {
+   "name": "cursor that skips a case",
+   "base": "checkpoint",
+   "error": "invalid",
+   "detail": "cases",
+   "set": {
+    "/body/record/next_case": 10
+   }
+  },
+  {
+   "name": "case both complete and pending",
+   "base": "checkpoint",
+   "error": "invalid",
+   "detail": "cases",
+   "set": {
+    "/body/record/cases/1": {
+     "case": {
+      "case_sha256": "12a80d42a245b9a7ae8b0234d12228ab2ff68fb45724156ee3f2042d6d117b7f",
+      "index": 0,
+      "round": 0
+     },
+     "standing": {
+      "kind": "rejected"
+     }
+    }
+   }
+  },
+  {
+   "name": "allocated cases without a round",
+   "base": "checkpoint",
+   "error": "invalid",
+   "detail": "round_sha256",
+   "set": {
+    "/body/record/round_sha256": null
+   }
+  },
+  {
+   "name": "pending after every attempt",
+   "base": "checkpoint",
+   "error": "invalid",
+   "detail": "attempts",
+   "set": {
+    "/body/record/cases/7/standing/attempts": 3
+   }
+  },
+  {
+   "name": "lost without an attempt",
+   "base": "checkpoint",
+   "error": "invalid",
+   "detail": "attempts",
+   "set": {
+    "/body/record/cases/8/standing/attempts": 0
+   }
+  }
+ ],
+ "raw": [
+  {
+   "name": "empty",
+   "text": "",
+   "error": "malformed"
+  },
+  {
+   "name": "duplicate key",
+   "text": "{\"body\":{\"kind\":\"assignment\",\"record\":{\"attempt\":2,\"attempt\":2,\"campaign_sha256\":\"a35ea0a43c0822881e14c8bb471fedd119052fb99198aa58b61d8aacd97c13bf\",\"case\":{\"case_sha256\":\"8ed224c79d607b7ed670bde41d0d738806677c6fac0d128272e7c492753423a0\",\"index\":0,\"round\":1},\"input_sha256\":\"03f1db6d736444df7dd213082966b1e8d168126919fe470654a79b3710d9209c\",\"lease\":\"lease-7\"}},\"evidence\":[],\"limitations\":[],\"producer\":{\"name\":\"tokenscope-scenarios\",\"revision\":{\"state\":\"unknown\"},\"version\":\"0.1.0\"},\"schema\":\"tokenscope.campaign.v1\",\"schema_version\":1}",
+   "error": "malformed"
+  },
+  {
+   "name": "float",
+   "text": "{\"body\":{\"kind\":\"assignment\",\"record\":{\"attempt\":2.0,\"campaign_sha256\":\"a35ea0a43c0822881e14c8bb471fedd119052fb99198aa58b61d8aacd97c13bf\",\"case\":{\"case_sha256\":\"8ed224c79d607b7ed670bde41d0d738806677c6fac0d128272e7c492753423a0\",\"index\":0,\"round\":1},\"input_sha256\":\"03f1db6d736444df7dd213082966b1e8d168126919fe470654a79b3710d9209c\",\"lease\":\"lease-7\"}},\"evidence\":[],\"limitations\":[],\"producer\":{\"name\":\"tokenscope-scenarios\",\"revision\":{\"state\":\"unknown\"},\"version\":\"0.1.0\"},\"schema\":\"tokenscope.campaign.v1\",\"schema_version\":1}",
+   "error": "malformed"
+  }
+ ]
+}

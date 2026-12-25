@@ -28,7 +28,7 @@ pub fn generate_stateful(seed: u64, count: usize, target: &str) -> Vec<Scenario>
         .collect()
 }
 
-fn stateful_one(seed: u64, index: u64, target: &str) -> Scenario {
+pub(crate) fn stateful_one(seed: u64, index: u64, target: &str) -> Scenario {
     let mut rng = SplitMix64::new(seed);
     let initial_balance = 1_000 + rng.below(1_000_000);
 

@@ -13,3 +13,6 @@ Notes for consumers of the Framework crates. Earlier changes are in the Git hist
   (`tokenscope_executor::r3::progress`). v1 reports are unchanged. [Guide](docs/r3/f03.md)
 - Add the PROPERTY-1 contract and `tokenscope_adapter::r3::properties`. v1 checks and formats are
   unchanged. [Guide](docs/r3/f08.md)
+- Add the CAMPAIGN-1 contract and reproducible campaign case generation
+  (`tokenscope_scenarios::r3::campaign_v1`). Cases whose preconditions do not hold are recorded and
+  not dispatched. Existing commands are unchanged. [Guide](docs/r3/f14.md)
