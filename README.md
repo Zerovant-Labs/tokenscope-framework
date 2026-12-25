@@ -87,6 +87,9 @@ undecided and refused case visible ([report guide](docs/r3/f25.md)).
 locations choose later cases and keeps a bounded corpus. It never reports a
 coverage percentage. [Guide](docs/r3/f15.md). No command uses it yet.
 
+`tokenscope_core::r3::checkpoint` runs a campaign in worker processes, survives killed workers,
+cancellation and a restart, and records lost cases. [Guide](docs/r3/f16.md). No command uses it yet.
+
 `tokenscope_shrinker::r3::semantic_replay` (feature `semantic-replay`) reduces a violating scenario
 only while its finding and a clean control stay the same. [Guide](docs/r3/f17.md). No command uses it
 yet.

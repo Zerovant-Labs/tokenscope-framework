@@ -901,11 +901,11 @@ impl IsolatedRun {
     }
 }
 
-fn journal_path(dir: &Path, scenario_id: &str) -> PathBuf {
+pub(crate) fn journal_path(dir: &Path, scenario_id: &str) -> PathBuf {
     dir.join(format!("{scenario_id}.run.json"))
 }
 
-fn read_journal(dir: &Path, scenario_id: &str) -> Option<RunRecord> {
+pub(crate) fn read_journal(dir: &Path, scenario_id: &str) -> Option<RunRecord> {
     let bytes = std::fs::read(journal_path(dir, scenario_id)).ok()?;
     let run: RunRecord = serde_json::from_slice(&bytes).ok()?;
     (run.scenario_id == scenario_id).then_some(run)

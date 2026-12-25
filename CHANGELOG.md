@@ -38,6 +38,8 @@ Notes for consumers of the Framework crates. Earlier changes are in the Git hist
 - Add `tokenscope_core::r3::feedback`: campaign rounds that select on observed instruction locations,
   and a bounded content-addressed corpus. `tokenscope-scenarios` is now a dependency of
   `tokenscope-core`. Existing commands are unchanged. [Guide](docs/r3/f15.md)
+- Add `tokenscope_core::r3::checkpoint`: a resumable campaign directory over isolated workers, with
+  bounded retries and recorded losses. [Guide](docs/r3/f16.md)
 - Add `tokenscope_shrinker::r3::semantic_replay` (feature `semantic-replay`): finding fingerprints and
   minimized regressions with a control. `shrink` is unchanged. [Guide](docs/r3/f17.md)
 - Add `tokenscope_adapter::r3::onboarding`: property assessment of a TARGET-1 manifest, with the
