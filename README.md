@@ -50,6 +50,12 @@ separate worker process. It checks signatures and blockhashes, and charges fees.
 [Guide](docs/r3/f04.md). `tokenscope_executor::r3::transactions` records the accounts, roles and
 balance changes of one such transaction ([guide](docs/r3/f06.md)). No command uses them yet.
 
+## R3 / Protocol packs
+
+[PACK-1](contracts/r3/PACK-1.json) describes protocol packs: coverage, properties, an independent
+reference model and fixtures, resolved by identifier and version. The owned demo escrow is the one
+pack so far. [Guide](docs/r3/f24.md). No command uses it yet.
+
 ## References
 
 - [Architecture and workspace crates](docs/architecture.md)

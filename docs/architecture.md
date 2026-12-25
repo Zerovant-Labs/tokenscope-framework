@@ -117,6 +117,10 @@ The LiteSVM backend starts one worker process per session and exchanges length-p
 envelopes with it. Worker output is untrusted. A crash, timeout or protocol error ends the session
 without an observation. The product workspace does not link LiteSVM. [Guide](r3/f04.md)
 
+`tokenscope_adapter::r3::pack_registry` resolves PACK-1 protocol packs and compares their reference
+models with observations. A pack is data and a model and has no engine of its own.
+[Guide](r3/f24.md)
+
 ## Extension points
 
 - Register a custom `TargetAdapter` with `Engine::register_target` or a

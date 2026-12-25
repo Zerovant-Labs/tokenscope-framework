@@ -20,3 +20,5 @@ Notes for consumers of the Framework crates. Earlier changes are in the Git hist
   not dispatched. Existing commands are unchanged. [Guide](docs/r3/f14.md)
 - Add `tokenscope_executor::r3::litesvm`: an EXEC-1 backend for full transactions on LiteSVM 0.15.2.
   The worker is the isolated workspace `runtimes/litesvm`. [Guide](docs/r3/f04.md)
+- Add the PACK-1 contract and `tokenscope_adapter::r3::pack_registry` with the owned escrow pack.
+  Existing commands and formats are unchanged. [Guide](docs/r3/f24.md)

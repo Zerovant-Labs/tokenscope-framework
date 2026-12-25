@@ -1,0 +1,500 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PACK-1",
+  "description": "Protocol pack descriptors, targets, plans and the catalog of registered packs. The schema states shape. x-rules states the checks that a reader also makes.",
+  "x-max-bytes": 1048576,
+  "x-contracts": {
+    "EXEC-1": "eaac4ab1b475325f0ac42207335aebe0b6773cc064a3644d335257b4cfebc032",
+    "PROPERTY-1": "11ce4a9e8088b0e577ae9725e2856b552e674fcff14aac5ec19afd593ef79983"
+  },
+  "x-compatibility": [
+    "Any change to a field, enumeration, bound, error code or rule needs a new schema version and a migration fixture. A reader rejects another schema string, another version and any unknown or missing field.",
+    "Duplicate keys are rejected. Canonical JSON has sorted keys, ordered arrays and no insignificant whitespace.",
+    "A pack version serves a requirement when it is not lower, has the same major number and, while major is 0, the same minor number.",
+    "A record digest is SHA-256 over its domain name and canonical JSON, each preceded by its length as a big-endian u64. The domains are tokenscope.pack.v1/interface, /descriptor and /property."
+  ],
+  "x-errors": [
+    "invalid",
+    "duplicate",
+    "missing_dependency",
+    "incompatible",
+    "unknown_pack",
+    "unsupported"
+  ],
+  "x-rules": [
+    "Encodings, roles, accounts and fixtures are sorted and unique. Instructions are sorted by name, dependencies and properties by id. Capabilities follow the EXEC-1 order.",
+    "A signing account of an instruction is a declared role. Any other account is a declared account.",
+    "schema_sha256 is the interface digest of encodings, roles, accounts and instructions, in that order as a JSON array.",
+    "A property is a PROPERTY-1 descriptor with at least one need. A step is an instruction name. The model decides it: held needs every need observed with its type and equal to the model.",
+    "A registry holds one version of a pack. Dependencies are registered first, so there is no cycle. A pack cannot need itself.",
+    "Fixtures of the pack match the descriptor in order and digest.",
+    "A plan is refused for another pack or version, an encoding the pack does not list, a missing instruction, or a pack capability that is unavailable or not reported.",
+    "A property whose own capabilities cannot be met stays in the plan with an undecided verdict. A plan holds no observation and no run verdict.",
+    "A model never calls the implementation under test."
+  ],
+  "oneOf": [
+    {
+      "$ref": "#/$defs/Descriptor"
+    },
+    {
+      "$ref": "#/$defs/Target"
+    },
+    {
+      "$ref": "#/$defs/Plan"
+    },
+    {
+      "$ref": "#/$defs/Catalog"
+    }
+  ],
+  "$defs": {
+    "Id": {
+      "type": "string",
+      "pattern": "^[!-~]{1,128}$"
+    },
+    "Text": {
+      "type": "string",
+      "pattern": "^[ -~]{1,512}$"
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "Version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+    },
+    "Requirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        }
+      }
+    },
+    "AccountUse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "writable",
+        "signer"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Id"
+        },
+        "writable": {
+          "type": "boolean"
+        },
+        "signer": {
+          "type": "boolean"
+        }
+      }
+    },
+    "Instruction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "data",
+        "accounts"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Id"
+        },
+        "data": {
+          "$ref": "#/$defs/Text"
+        },
+        "accounts": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/AccountUse"
+          }
+        }
+      }
+    },
+    "Model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version",
+        "manifest_sha256",
+        "assumptions"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        },
+        "manifest_sha256": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Sha256"
+            }
+          ]
+        },
+        "assumptions": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/Text"
+          }
+        }
+      }
+    },
+    "Fixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "sha256": {
+          "$ref": "#/$defs/Sha256"
+        }
+      }
+    },
+    "Property": {
+      "type": "object",
+      "description": "PROPERTY-1 #/$defs/Descriptor"
+    },
+    "Verdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reason"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "missing_evidence",
+            "unsupported"
+          ]
+        },
+        "reason": {
+          "type": "object",
+          "description": "PROPERTY-1 #/$defs/Reason"
+        }
+      }
+    },
+    "Planned": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version",
+        "title",
+        "undecided",
+        "limitations"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "version": {
+          "$ref": "#/$defs/Id"
+        },
+        "title": {
+          "$ref": "#/$defs/Text"
+        },
+        "undecided": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Verdict"
+            }
+          ]
+        },
+        "limitations": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/Text"
+          }
+        }
+      }
+    },
+    "Descriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "schema_version",
+        "kind",
+        "id",
+        "version",
+        "schema_sha256",
+        "encodings",
+        "roles",
+        "accounts",
+        "instructions",
+        "dependencies",
+        "capabilities",
+        "model",
+        "properties",
+        "fixtures",
+        "limits"
+      ],
+      "properties": {
+        "schema": {
+          "const": "tokenscope.pack.v1"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "kind": {
+          "const": "pack"
+        },
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        },
+        "schema_sha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "encodings": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "minItems": 1
+        },
+        "roles": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/Id"
+          }
+        },
+        "accounts": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/Id"
+          }
+        },
+        "instructions": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/Instruction"
+          },
+          "minItems": 1
+        },
+        "dependencies": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/Requirement"
+          }
+        },
+        "capabilities": {
+          "type": "array",
+          "maxItems": 17,
+          "items": {
+            "$ref": "#/$defs/Id"
+          }
+        },
+        "model": {
+          "$ref": "#/$defs/Model"
+        },
+        "properties": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/Property"
+          },
+          "minItems": 1
+        },
+        "fixtures": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/Fixture"
+          },
+          "minItems": 1
+        },
+        "limits": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/Text"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "Target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "schema_version",
+        "kind",
+        "pack",
+        "encoding",
+        "instructions",
+        "capabilities"
+      ],
+      "properties": {
+        "schema": {
+          "const": "tokenscope.pack.v1"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "kind": {
+          "const": "target"
+        },
+        "pack": {
+          "$ref": "#/$defs/Requirement"
+        },
+        "encoding": {
+          "$ref": "#/$defs/Id"
+        },
+        "instructions": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/Id"
+          }
+        },
+        "capabilities": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "maxItems": 17,
+              "items": {
+                "type": "object",
+                "description": "EXEC-1 capability"
+              },
+              "minItems": 17
+            }
+          ]
+        }
+      }
+    },
+    "Plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "schema_version",
+        "kind",
+        "pack",
+        "descriptor_sha256",
+        "model",
+        "dependencies",
+        "fixtures",
+        "properties",
+        "limits"
+      ],
+      "properties": {
+        "schema": {
+          "const": "tokenscope.pack.v1"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "kind": {
+          "const": "plan"
+        },
+        "pack": {
+          "$ref": "#/$defs/Requirement"
+        },
+        "descriptor_sha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "model": {
+          "$ref": "#/$defs/Model"
+        },
+        "dependencies": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/Requirement"
+          }
+        },
+        "fixtures": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/Fixture"
+          }
+        },
+        "properties": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/Planned"
+          }
+        },
+        "limits": {
+          "type": "array",
+          "maxItems": 145,
+          "items": {
+            "$ref": "#/$defs/Text"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "Catalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "schema_version",
+        "kind",
+        "packs"
+      ],
+      "properties": {
+        "schema": {
+          "const": "tokenscope.pack.v1"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "kind": {
+          "const": "catalog"
+        },
+        "packs": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "$ref": "#/$defs/Descriptor"
+          }
+        }
+      }
+    }
+  }
+}
