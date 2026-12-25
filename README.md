@@ -49,6 +49,9 @@ verdicts. [Guide](docs/r3/f08.md). No command uses it yet.
 separate worker process. It checks signatures and blockhashes, and charges fees.
 [Guide](docs/r3/f04.md). No command uses it yet.
 
+`tokenscope_executor::r3::agave` runs them on a local Agave `solana-test-validator` that is pinned by
+its digest, as a reference. [Guide](docs/r3/f05.md). No command uses it yet.
+
 ## References
 
 - [Architecture and workspace crates](docs/architecture.md)

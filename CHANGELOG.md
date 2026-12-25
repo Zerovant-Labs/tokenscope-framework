@@ -18,3 +18,5 @@ Notes for consumers of the Framework crates. Earlier changes are in the Git hist
   not dispatched. Existing commands are unchanged. [Guide](docs/r3/f14.md)
 - Add `tokenscope_executor::r3::litesvm`: an EXEC-1 backend for full transactions on LiteSVM 0.15.2.
   The worker is the isolated workspace `runtimes/litesvm`. [Guide](docs/r3/f04.md)
+- Add `tokenscope_executor::r3::agave`: an EXEC-1 backend on a pinned local Agave validator. The
+  worker is the isolated workspace `runtimes/agave-reference`. [Guide](docs/r3/f05.md)
