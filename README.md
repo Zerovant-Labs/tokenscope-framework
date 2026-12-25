@@ -30,8 +30,12 @@ and archive procedure.
 The model crate defines two frozen contracts for local jobs:
 [EXEC-1](contracts/r3/EXEC-1.json) (runtime identity, capabilities, fixtures,
 requests and observations) and [PROGRESS-1](contracts/r3/PROGRESS-1.json)
-(engine progress). [Contract guide](docs/r3/f01.md). No backend, job service or
-command uses them yet. The v1 formats are unchanged.
+(engine progress). [Contract guide](docs/r3/f01.md). The v1 formats are unchanged.
+
+The executor runs EXEC-1 requests on in-process Mollusk sessions with snapshot
+and restore ([backend guide](docs/r3/f02.md)), and can emit PROGRESS-1 updates.
+Assessment v2 projects saved campaign evidence into JSON, text, JUnit and SARIF
+([report guide](docs/r3/f03.md)). No job service or command uses them yet.
 
 ## References
 

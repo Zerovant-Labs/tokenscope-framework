@@ -99,6 +99,13 @@ a progress sink implement (`ExecutionBackend`, `ExecutionControl`, `ProgressSink
 unchanged and has its own key, so a v1 expectation never applies to a v2 runtime. The current
 engine still uses the v1 types. [Contract guide](r3/f01.md)
 
+`tokenscope_executor::r3::mollusk` implements `ExecutionBackend` over `Harness`. The engine still uses
+`Harness` directly. [Backend guide](r3/f02.md)
+
+`tokenscope_report::r3::assessment_v2` derives case status and conclusion from required-property
+ledgers. Consumers read them and do not recompute them. `tokenscope_executor::r3::progress` emits at
+the executor call boundary and cannot change a result. [Report guide](r3/f03.md)
+
 ## Extension points
 
 - Register a custom `TargetAdapter` with `Engine::register_target` or a
