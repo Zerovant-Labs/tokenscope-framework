@@ -47,7 +47,8 @@ verdicts. [Guide](docs/r3/f08.md). No command uses it yet.
 
 `tokenscope_executor::r3::litesvm` runs signed legacy and v0 transactions on LiteSVM 0.15.2 in a
 separate worker process. It checks signatures and blockhashes, and charges fees.
-[Guide](docs/r3/f04.md). No command uses it yet.
+[Guide](docs/r3/f04.md). `tokenscope_executor::r3::transactions` records the accounts, roles and
+balance changes of one such transaction ([guide](docs/r3/f06.md)). No command uses them yet.
 
 ## References
 

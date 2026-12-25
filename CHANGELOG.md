@@ -4,6 +4,8 @@ Notes for consumers of the Framework crates. Earlier changes are in the Git hist
 
 ## Unreleased
 
+- Add `tokenscope_executor::r3::transactions`: the accounts, signing roles, lookup sources and balance
+  changes of one executed transaction. [Guide](docs/r3/f06.md)
 - Add the EXEC-1 and PROGRESS-1 contracts: `tokenscope_model::r3`, their JSON Schemas in
   `contracts/r3` and fixtures in `fixtures/r3`. The v1 formats, runtime keys and APIs are unchanged.
   [Guide](docs/r3/f01.md)
