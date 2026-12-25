@@ -36,3 +36,5 @@ Notes for consumers of the Framework crates. Earlier changes are in the Git hist
   `tokenscope-core`. Existing commands are unchanged. [Guide](docs/r3/f15.md)
 - Add `tokenscope_shrinker::r3::semantic_replay` (feature `semantic-replay`): finding fingerprints and
   minimized regressions with a control. `shrink` is unchanged. [Guide](docs/r3/f17.md)
+- Add `tokenscope_adapter::r3::onboarding`: property assessment of a TARGET-1 manifest, with the
+  properties that need an undeclared name listed as omitted. [Guide](docs/r3/f13.md)
