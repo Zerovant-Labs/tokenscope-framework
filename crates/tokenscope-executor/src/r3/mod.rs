@@ -3,4 +3,5 @@
 pub mod litesvm;
 pub mod mollusk;
 pub mod progress;
+pub mod token_inventory;
 pub mod transactions;

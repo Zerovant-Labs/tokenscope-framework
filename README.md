@@ -50,6 +50,12 @@ separate worker process. It checks signatures and blockhashes, and charges fees.
 [Guide](docs/r3/f04.md). `tokenscope_executor::r3::transactions` records the accounts, roles and
 balance changes of one such transaction ([guide](docs/r3/f06.md)). No command uses them yet.
 
+## R3 / Token compatibility
+
+[TOKEN-1](contracts/r3/TOKEN-1.json) records the pinned Token-2022 extension inventory, the observed
+lifecycle of owned SPL Token and Token-2022 accounts and a compatibility disposition for one token
+profile. Missing evidence gives `indeterminate`. [Guide](docs/r3/f19.md). No command uses it yet.
+
 ## References
 
 - [Architecture and workspace crates](docs/architecture.md)
