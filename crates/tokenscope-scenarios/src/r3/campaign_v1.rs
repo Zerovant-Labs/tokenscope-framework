@@ -31,7 +31,8 @@ pub const CHECKPOINT_SCHEMA: &str = "tokenscope.checkpoint.v1";
 /// Version of both schemas.
 pub const CAMPAIGN_VERSION: u16 = 1;
 /// Manifest digest of the frozen CAMPAIGN-1 schema and fixtures.
-pub const CAMPAIGN_1_SHA256: &str = "3b54af0002bc9a7317f59eaa372ef418c400e81b1901b9014d5dbaa641ec6958";
+pub const CAMPAIGN_1_SHA256: &str =
+    "3b54af0002bc9a7317f59eaa372ef418c400e81b1901b9014d5dbaa641ec6958";
 /// Name of the generator in this crate.
 pub const GENERATOR_NAME: &str = "tokenscope-scenarios";
 /// Version of the generator. Raise it with any change that alters a generated case.
