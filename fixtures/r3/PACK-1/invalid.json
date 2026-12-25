@@ -1,0 +1,333 @@
+{
+  "contract": "PACK-1",
+  "note": "Take the named valid record, apply set (JSON pointer to value) and remove. Then read it, register it beside the built-in packs, or plan it. The refusal has this code and its message holds this text.",
+  "cases": [
+    {
+      "name": "newer schema version",
+      "base": "escrow",
+      "by": "read",
+      "set": {
+        "/schema_version": 2
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "version 2"
+    },
+    {
+      "name": "another schema",
+      "base": "escrow",
+      "by": "read",
+      "set": {
+        "/schema": "tokenscope.pack.v2"
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "tokenscope.pack.v2"
+    },
+    {
+      "name": "another kind",
+      "base": "escrow",
+      "by": "read",
+      "set": {
+        "/kind": "plan"
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "expected kind pack"
+    },
+    {
+      "name": "unknown field",
+      "base": "escrow",
+      "by": "read",
+      "set": {
+        "/script": "run.sh"
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "script"
+    },
+    {
+      "name": "missing limits",
+      "base": "escrow",
+      "by": "read",
+      "set": {},
+      "remove": [
+        "/limits"
+      ],
+      "error": "invalid",
+      "detail": "limits"
+    },
+    {
+      "name": "short version",
+      "base": "escrow",
+      "by": "read",
+      "set": {
+        "/version": "1.0"
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "major.minor.patch"
+    },
+    {
+      "name": "leading zero",
+      "base": "escrow",
+      "by": "read",
+      "set": {
+        "/version": "01.0.0"
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "major.minor.patch"
+    },
+    {
+      "name": "changed interface",
+      "base": "escrow",
+      "by": "read",
+      "set": {
+        "/encodings/0": "borsh"
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "schema_sha256"
+    },
+    {
+      "name": "unsorted accounts",
+      "base": "escrow",
+      "by": "read",
+      "set": {
+        "/accounts/0": "zzz"
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "accounts: expected"
+    },
+    {
+      "name": "undeclared account",
+      "base": "escrow",
+      "by": "read",
+      "set": {
+        "/instructions/0/accounts/0/name": "ghost"
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "not a declared account"
+    },
+    {
+      "name": "signer without a role",
+      "base": "escrow",
+      "by": "read",
+      "set": {
+        "/instructions/0/accounts/0/signer": true
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "not a declared role"
+    },
+    {
+      "name": "duplicate property",
+      "base": "escrow",
+      "by": "read",
+      "set": {
+        "/properties/1/id": "owned-escrow.custody"
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "properties: expected"
+    },
+    {
+      "name": "unknown step",
+      "base": "escrow",
+      "by": "read",
+      "set": {
+        "/properties/0/step": "swap"
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "step is not an instruction"
+    },
+    {
+      "name": "property without needs",
+      "base": "escrow",
+      "by": "read",
+      "set": {
+        "/properties/0/needs": []
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "needs is empty"
+    },
+    {
+      "name": "no scope limit",
+      "base": "escrow",
+      "by": "read",
+      "set": {
+        "/limits": []
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "limits need"
+    },
+    {
+      "name": "self dependency",
+      "base": "escrow",
+      "by": "read",
+      "set": {
+        "/dependencies": [
+          {
+            "id": "owned-escrow",
+            "version": "1.0.0"
+          }
+        ]
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "cannot need itself"
+    },
+    {
+      "name": "duplicate identity",
+      "base": "escrow",
+      "by": "register",
+      "set": {},
+      "remove": [],
+      "error": "duplicate",
+      "detail": "owned-escrow"
+    },
+    {
+      "name": "missing dependency",
+      "base": "escrow",
+      "by": "register",
+      "set": {
+        "/id": "owned-vault",
+        "/dependencies": [
+          {
+            "id": "ghost",
+            "version": "1.0.0"
+          }
+        ]
+      },
+      "remove": [],
+      "error": "missing_dependency",
+      "detail": "ghost"
+    },
+    {
+      "name": "incompatible dependency",
+      "base": "escrow",
+      "by": "register",
+      "set": {
+        "/id": "owned-vault",
+        "/dependencies": [
+          {
+            "id": "owned-escrow",
+            "version": "2.0.0"
+          }
+        ]
+      },
+      "remove": [],
+      "error": "incompatible",
+      "detail": "2.0.0"
+    },
+    {
+      "name": "changed fixture",
+      "base": "escrow",
+      "by": "register",
+      "set": {
+        "/id": "owned-vault",
+        "/fixtures/0/sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "fixtures differ"
+    },
+    {
+      "name": "unknown target field",
+      "base": "target",
+      "by": "read",
+      "set": {
+        "/script": "run.sh"
+      },
+      "remove": [],
+      "error": "invalid",
+      "detail": "script"
+    },
+    {
+      "name": "unknown pack",
+      "base": "target",
+      "by": "plan",
+      "set": {
+        "/pack/id": "ghost"
+      },
+      "remove": [],
+      "error": "unknown_pack",
+      "detail": "ghost"
+    },
+    {
+      "name": "newer requirement",
+      "base": "target",
+      "by": "plan",
+      "set": {
+        "/pack/version": "1.1.0"
+      },
+      "remove": [],
+      "error": "incompatible",
+      "detail": "1.1.0"
+    },
+    {
+      "name": "other major",
+      "base": "target",
+      "by": "plan",
+      "set": {
+        "/pack/version": "2.0.0"
+      },
+      "remove": [],
+      "error": "incompatible",
+      "detail": "2.0.0"
+    },
+    {
+      "name": "other encoding",
+      "base": "target",
+      "by": "plan",
+      "set": {
+        "/encoding": "borsh"
+      },
+      "remove": [],
+      "error": "unsupported",
+      "detail": "borsh"
+    },
+    {
+      "name": "missing instruction",
+      "base": "target",
+      "by": "plan",
+      "set": {
+        "/instructions": [
+          "swap"
+        ]
+      },
+      "remove": [],
+      "error": "unsupported",
+      "detail": "no instruction `deposit`"
+    },
+    {
+      "name": "capability unavailable",
+      "base": "target",
+      "by": "plan",
+      "set": {
+        "/capabilities/0/status": "unavailable",
+        "/capabilities/0/reason": "not offered"
+      },
+      "remove": [],
+      "error": "unsupported",
+      "detail": "transaction_legacy is unavailable"
+    },
+    {
+      "name": "capabilities not reported",
+      "base": "target",
+      "by": "plan",
+      "set": {
+        "/capabilities": null
+      },
+      "remove": [],
+      "error": "unsupported",
+      "detail": "was not reported"
+    }
+  ]
+}

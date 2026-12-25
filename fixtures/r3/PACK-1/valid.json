@@ -1,0 +1,660 @@
+{
+  "contract": "PACK-1",
+  "records": {
+    "catalog": {
+      "kind": "catalog",
+      "packs": [
+        {
+          "accounts": [
+            "authority",
+            "destination",
+            "mint",
+            "source",
+            "state",
+            "token_program",
+            "vault"
+          ],
+          "capabilities": [
+            "transaction_legacy"
+          ],
+          "dependencies": [],
+          "encodings": [
+            "tag-u8"
+          ],
+          "fixtures": [
+            {
+              "id": "fee-200bps",
+              "sha256": "75d4772e9e27b803bed8f1862f14a5fcb3545e6ab5ca22bb530fa416a71882aa"
+            }
+          ],
+          "id": "owned-escrow",
+          "instructions": [
+            {
+              "accounts": [
+                {
+                  "name": "state",
+                  "signer": false,
+                  "writable": true
+                },
+                {
+                  "name": "depositor",
+                  "signer": true,
+                  "writable": false
+                },
+                {
+                  "name": "source",
+                  "signer": false,
+                  "writable": true
+                },
+                {
+                  "name": "vault",
+                  "signer": false,
+                  "writable": true
+                },
+                {
+                  "name": "mint",
+                  "signer": false,
+                  "writable": false
+                },
+                {
+                  "name": "token_program",
+                  "signer": false,
+                  "writable": false
+                }
+              ],
+              "data": "[1, amount: u64 LE]",
+              "name": "deposit"
+            },
+            {
+              "accounts": [
+                {
+                  "name": "state",
+                  "signer": false,
+                  "writable": true
+                },
+                {
+                  "name": "depositor",
+                  "signer": true,
+                  "writable": false
+                },
+                {
+                  "name": "mint",
+                  "signer": false,
+                  "writable": false
+                },
+                {
+                  "name": "vault",
+                  "signer": false,
+                  "writable": false
+                }
+              ],
+              "data": "[0]",
+              "name": "init"
+            },
+            {
+              "accounts": [
+                {
+                  "name": "state",
+                  "signer": false,
+                  "writable": true
+                },
+                {
+                  "name": "depositor",
+                  "signer": true,
+                  "writable": false
+                },
+                {
+                  "name": "vault",
+                  "signer": false,
+                  "writable": true
+                },
+                {
+                  "name": "destination",
+                  "signer": false,
+                  "writable": true
+                },
+                {
+                  "name": "mint",
+                  "signer": false,
+                  "writable": false
+                },
+                {
+                  "name": "token_program",
+                  "signer": false,
+                  "writable": false
+                },
+                {
+                  "name": "authority",
+                  "signer": false,
+                  "writable": false
+                }
+              ],
+              "data": "[2]",
+              "name": "withdraw"
+            }
+          ],
+          "kind": "pack",
+          "limits": [
+            "one depositor, one Token-2022 mint with a transfer fee, deposit and withdraw",
+            "other mint extensions and account substitution are not modelled"
+          ],
+          "model": {
+            "assumptions": [
+              "fixture fee-200bps: the depositor starts with 10000 token units",
+              "every transfer withholds 2 percent, rounded up, without a cap",
+              "the escrow owes exactly what arrived in the vault"
+            ],
+            "id": "owned-escrow-ledger",
+            "manifest_sha256": null,
+            "version": "1.0.0"
+          },
+          "properties": [
+            {
+              "capabilities": [],
+              "confidence": {
+                "level": "high",
+                "rationale": "balances are read from the accounts"
+              },
+              "expected_outcome": "either",
+              "id": "owned-escrow.custody",
+              "limitations": [],
+              "needs": [
+                {
+                  "field": "vault.amount",
+                  "value": {
+                    "type": "integer",
+                    "unit": "token-units"
+                  }
+                },
+                {
+                  "field": "vault.withheld",
+                  "value": {
+                    "type": "integer",
+                    "unit": "token-units"
+                  }
+                }
+              ],
+              "severity": {
+                "impact": "high",
+                "rationale": "tokens can be lost or left unbacked"
+              },
+              "step": null,
+              "title": "the vault holds what the model says arrived",
+              "version": "1"
+            },
+            {
+              "capabilities": [],
+              "confidence": {
+                "level": "high",
+                "rationale": "balances are read from the accounts"
+              },
+              "expected_outcome": "either",
+              "id": "owned-escrow.liability",
+              "limitations": [],
+              "needs": [
+                {
+                  "field": "escrow.recorded",
+                  "value": {
+                    "type": "integer",
+                    "unit": "token-units"
+                  }
+                }
+              ],
+              "severity": {
+                "impact": "high",
+                "rationale": "tokens can be lost or left unbacked"
+              },
+              "step": null,
+              "title": "the escrow records only what arrived",
+              "version": "1"
+            },
+            {
+              "capabilities": [],
+              "confidence": {
+                "level": "high",
+                "rationale": "balances are read from the accounts"
+              },
+              "expected_outcome": "either",
+              "id": "owned-escrow.payout",
+              "limitations": [],
+              "needs": [
+                {
+                  "field": "depositor.balance",
+                  "value": {
+                    "type": "integer",
+                    "unit": "token-units"
+                  }
+                },
+                {
+                  "field": "destination.balance",
+                  "value": {
+                    "type": "integer",
+                    "unit": "token-units"
+                  }
+                }
+              ],
+              "severity": {
+                "impact": "high",
+                "rationale": "tokens can be lost or left unbacked"
+              },
+              "step": null,
+              "title": "depositor and destination hold their exact share",
+              "version": "1"
+            }
+          ],
+          "roles": [
+            "depositor"
+          ],
+          "schema": "tokenscope.pack.v1",
+          "schema_sha256": "d307f07ad5fff1a11f58ff4d96cb99b5a0a9b2c2c3ba57171ba0e84adc438ac4",
+          "schema_version": 1,
+          "version": "1.0.0"
+        }
+      ],
+      "schema": "tokenscope.pack.v1",
+      "schema_version": 1
+    },
+    "escrow": {
+      "accounts": [
+        "authority",
+        "destination",
+        "mint",
+        "source",
+        "state",
+        "token_program",
+        "vault"
+      ],
+      "capabilities": [
+        "transaction_legacy"
+      ],
+      "dependencies": [],
+      "encodings": [
+        "tag-u8"
+      ],
+      "fixtures": [
+        {
+          "id": "fee-200bps",
+          "sha256": "75d4772e9e27b803bed8f1862f14a5fcb3545e6ab5ca22bb530fa416a71882aa"
+        }
+      ],
+      "id": "owned-escrow",
+      "instructions": [
+        {
+          "accounts": [
+            {
+              "name": "state",
+              "signer": false,
+              "writable": true
+            },
+            {
+              "name": "depositor",
+              "signer": true,
+              "writable": false
+            },
+            {
+              "name": "source",
+              "signer": false,
+              "writable": true
+            },
+            {
+              "name": "vault",
+              "signer": false,
+              "writable": true
+            },
+            {
+              "name": "mint",
+              "signer": false,
+              "writable": false
+            },
+            {
+              "name": "token_program",
+              "signer": false,
+              "writable": false
+            }
+          ],
+          "data": "[1, amount: u64 LE]",
+          "name": "deposit"
+        },
+        {
+          "accounts": [
+            {
+              "name": "state",
+              "signer": false,
+              "writable": true
+            },
+            {
+              "name": "depositor",
+              "signer": true,
+              "writable": false
+            },
+            {
+              "name": "mint",
+              "signer": false,
+              "writable": false
+            },
+            {
+              "name": "vault",
+              "signer": false,
+              "writable": false
+            }
+          ],
+          "data": "[0]",
+          "name": "init"
+        },
+        {
+          "accounts": [
+            {
+              "name": "state",
+              "signer": false,
+              "writable": true
+            },
+            {
+              "name": "depositor",
+              "signer": true,
+              "writable": false
+            },
+            {
+              "name": "vault",
+              "signer": false,
+              "writable": true
+            },
+            {
+              "name": "destination",
+              "signer": false,
+              "writable": true
+            },
+            {
+              "name": "mint",
+              "signer": false,
+              "writable": false
+            },
+            {
+              "name": "token_program",
+              "signer": false,
+              "writable": false
+            },
+            {
+              "name": "authority",
+              "signer": false,
+              "writable": false
+            }
+          ],
+          "data": "[2]",
+          "name": "withdraw"
+        }
+      ],
+      "kind": "pack",
+      "limits": [
+        "one depositor, one Token-2022 mint with a transfer fee, deposit and withdraw",
+        "other mint extensions and account substitution are not modelled"
+      ],
+      "model": {
+        "assumptions": [
+          "fixture fee-200bps: the depositor starts with 10000 token units",
+          "every transfer withholds 2 percent, rounded up, without a cap",
+          "the escrow owes exactly what arrived in the vault"
+        ],
+        "id": "owned-escrow-ledger",
+        "manifest_sha256": null,
+        "version": "1.0.0"
+      },
+      "properties": [
+        {
+          "capabilities": [],
+          "confidence": {
+            "level": "high",
+            "rationale": "balances are read from the accounts"
+          },
+          "expected_outcome": "either",
+          "id": "owned-escrow.custody",
+          "limitations": [],
+          "needs": [
+            {
+              "field": "vault.amount",
+              "value": {
+                "type": "integer",
+                "unit": "token-units"
+              }
+            },
+            {
+              "field": "vault.withheld",
+              "value": {
+                "type": "integer",
+                "unit": "token-units"
+              }
+            }
+          ],
+          "severity": {
+            "impact": "high",
+            "rationale": "tokens can be lost or left unbacked"
+          },
+          "step": null,
+          "title": "the vault holds what the model says arrived",
+          "version": "1"
+        },
+        {
+          "capabilities": [],
+          "confidence": {
+            "level": "high",
+            "rationale": "balances are read from the accounts"
+          },
+          "expected_outcome": "either",
+          "id": "owned-escrow.liability",
+          "limitations": [],
+          "needs": [
+            {
+              "field": "escrow.recorded",
+              "value": {
+                "type": "integer",
+                "unit": "token-units"
+              }
+            }
+          ],
+          "severity": {
+            "impact": "high",
+            "rationale": "tokens can be lost or left unbacked"
+          },
+          "step": null,
+          "title": "the escrow records only what arrived",
+          "version": "1"
+        },
+        {
+          "capabilities": [],
+          "confidence": {
+            "level": "high",
+            "rationale": "balances are read from the accounts"
+          },
+          "expected_outcome": "either",
+          "id": "owned-escrow.payout",
+          "limitations": [],
+          "needs": [
+            {
+              "field": "depositor.balance",
+              "value": {
+                "type": "integer",
+                "unit": "token-units"
+              }
+            },
+            {
+              "field": "destination.balance",
+              "value": {
+                "type": "integer",
+                "unit": "token-units"
+              }
+            }
+          ],
+          "severity": {
+            "impact": "high",
+            "rationale": "tokens can be lost or left unbacked"
+          },
+          "step": null,
+          "title": "depositor and destination hold their exact share",
+          "version": "1"
+        }
+      ],
+      "roles": [
+        "depositor"
+      ],
+      "schema": "tokenscope.pack.v1",
+      "schema_sha256": "d307f07ad5fff1a11f58ff4d96cb99b5a0a9b2c2c3ba57171ba0e84adc438ac4",
+      "schema_version": 1,
+      "version": "1.0.0"
+    },
+    "plan": {
+      "dependencies": [],
+      "descriptor_sha256": "92e34d671ae97b24ccbac353f5ba0c182d05961407421488b25687024936f180",
+      "fixtures": [
+        {
+          "id": "fee-200bps",
+          "sha256": "75d4772e9e27b803bed8f1862f14a5fcb3545e6ab5ca22bb530fa416a71882aa"
+        }
+      ],
+      "kind": "plan",
+      "limits": [
+        "one depositor, one Token-2022 mint with a transfer fee, deposit and withdraw",
+        "other mint extensions and account substitution are not modelled"
+      ],
+      "model": {
+        "assumptions": [
+          "fixture fee-200bps: the depositor starts with 10000 token units",
+          "every transfer withholds 2 percent, rounded up, without a cap",
+          "the escrow owes exactly what arrived in the vault"
+        ],
+        "id": "owned-escrow-ledger",
+        "manifest_sha256": null,
+        "version": "1.0.0"
+      },
+      "pack": {
+        "id": "owned-escrow",
+        "version": "1.0.0"
+      },
+      "properties": [
+        {
+          "id": "owned-escrow.custody",
+          "limitations": [],
+          "title": "the vault holds what the model says arrived",
+          "undecided": null,
+          "version": "1"
+        },
+        {
+          "id": "owned-escrow.liability",
+          "limitations": [],
+          "title": "the escrow records only what arrived",
+          "undecided": null,
+          "version": "1"
+        },
+        {
+          "id": "owned-escrow.payout",
+          "limitations": [],
+          "title": "depositor and destination hold their exact share",
+          "undecided": null,
+          "version": "1"
+        }
+      ],
+      "schema": "tokenscope.pack.v1",
+      "schema_version": 1
+    },
+    "target": {
+      "capabilities": [
+        {
+          "id": "transaction_legacy",
+          "reason": null,
+          "status": "supported"
+        },
+        {
+          "id": "transaction_v0",
+          "reason": null,
+          "status": "supported"
+        },
+        {
+          "id": "lookup_tables",
+          "reason": null,
+          "status": "supported"
+        },
+        {
+          "id": "signing",
+          "reason": null,
+          "status": "supported"
+        },
+        {
+          "id": "signature_verification",
+          "reason": null,
+          "status": "supported"
+        },
+        {
+          "id": "blockhash_check",
+          "reason": null,
+          "status": "supported"
+        },
+        {
+          "id": "durable_nonce",
+          "reason": null,
+          "status": "supported"
+        },
+        {
+          "id": "fees",
+          "reason": null,
+          "status": "supported"
+        },
+        {
+          "id": "feature_control",
+          "reason": null,
+          "status": "supported"
+        },
+        {
+          "id": "compute_limit",
+          "reason": null,
+          "status": "supported"
+        },
+        {
+          "id": "clock_control",
+          "reason": null,
+          "status": "supported"
+        },
+        {
+          "id": "sysvar_control",
+          "reason": null,
+          "status": "supported"
+        },
+        {
+          "id": "cpi_detail",
+          "reason": null,
+          "status": "supported"
+        },
+        {
+          "id": "cpi_privileges",
+          "reason": null,
+          "status": "supported"
+        },
+        {
+          "id": "instruction_tracing",
+          "reason": null,
+          "status": "supported"
+        },
+        {
+          "id": "snapshot_restore",
+          "reason": null,
+          "status": "supported"
+        },
+        {
+          "id": "reference_mode",
+          "reason": null,
+          "status": "supported"
+        }
+      ],
+      "encoding": "tag-u8",
+      "instructions": [
+        "deposit",
+        "init",
+        "withdraw"
+      ],
+      "kind": "target",
+      "pack": {
+        "id": "owned-escrow",
+        "version": "1.0.0"
+      },
+      "schema": "tokenscope.pack.v1",
+      "schema_version": 1
+    }
+  }
+}

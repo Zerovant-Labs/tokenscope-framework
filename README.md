@@ -56,6 +56,12 @@ balance changes of one such transaction ([guide](docs/r3/f06.md)). No command us
 lifecycle of owned SPL Token and Token-2022 accounts and a compatibility disposition for one token
 profile. Missing evidence gives `indeterminate`. [Guide](docs/r3/f19.md). No command uses it yet.
 
+## R3 / Protocol packs
+
+[PACK-1](contracts/r3/PACK-1.json) describes protocol packs: coverage, properties, an independent
+reference model and fixtures, resolved by identifier and version. The owned demo escrow is the one
+pack so far. [Guide](docs/r3/f24.md). No command uses it yet.
+
 ## References
 
 - [Architecture and workspace crates](docs/architecture.md)
