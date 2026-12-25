@@ -43,6 +43,8 @@ Assessment v2 projects saved campaign evidence into JSON, text, JUnit and SARIF
 data, with typed evidence needs, severity, confidence and explicit undecided
 verdicts. [Guide](docs/r3/f08.md). No command uses it yet.
 
+Composition and lifecycle checks compare a declared plan with observed steps. [Guide](docs/r3/f11.md).
+
 ## R3 / Transactions and reference
 
 `tokenscope_executor::r3::litesvm` runs signed legacy and v0 transactions on LiteSVM 0.15.2 in a

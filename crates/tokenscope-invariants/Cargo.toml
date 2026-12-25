@@ -13,5 +13,9 @@ serde.workspace = true
 serde_json.workspace = true
 tokenscope-model = { path = "../tokenscope-model" }
 
+[dev-dependencies]
+# R3 F10 runs the owned share-ledger fixture.
+tokenscope-adapter = { path = "../tokenscope-adapter" }
+
 [lints]
 workspace = true
