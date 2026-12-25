@@ -62,6 +62,12 @@ profile. Missing evidence gives `indeterminate`. [Guide](docs/r3/f19.md). No com
 reference model and fixtures, resolved by identifier and version. The owned demo escrow is the one
 pack so far. [Guide](docs/r3/f24.md). No command uses it yet.
 
+## R3 / Campaigns
+
+`tokenscope_core::r3::feedback` runs campaign rounds, lets observed instruction
+locations choose later cases and keeps a bounded corpus. It never reports a
+coverage percentage. [Guide](docs/r3/f15.md). No command uses it yet.
+
 ## References
 
 - [Architecture and workspace crates](docs/architecture.md)

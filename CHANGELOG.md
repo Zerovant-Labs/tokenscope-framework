@@ -25,3 +25,6 @@ Notes for consumers of the Framework crates. Earlier changes are in the Git hist
   [Guide](docs/r3/f19.md)
 - Add the PACK-1 contract and `tokenscope_adapter::r3::pack_registry` with the owned escrow pack.
   Existing commands and formats are unchanged. [Guide](docs/r3/f24.md)
+- Add `tokenscope_core::r3::feedback`: campaign rounds that select on observed instruction locations,
+  and a bounded content-addressed corpus. `tokenscope-scenarios` is now a dependency of
+  `tokenscope-core`. Existing commands are unchanged. [Guide](docs/r3/f15.md)
